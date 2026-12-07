@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use serde_json::{Value, json};
 
 use crate::logic::{self, Opts};
-use crate::{config, files, mp4, ytdlp};
+use crate::{config, deezer, files, mp4, ytdlp};
 
 pub const NEED_LOGIN: i64 = -32001;
 pub const NOT_FOUND: i64 = -32002;
@@ -98,6 +98,8 @@ fn capabilities() -> Value {
              "collections": true, "playlists": true},
             {"id": "soundcloud", "title": "SoundCloud", "account": false, "search": true,
              "collections": false, "playlists": true},
+            {"id": "deezer", "title": "Deezer", "account": false, "search": true,
+             "collections": false, "playlists": true},
         ],
     })
 }
@@ -109,6 +111,9 @@ fn search(params: &Value) -> Result<Value, RpcError> {
         return Ok(json!({"tracks": []}));
     }
     let limit = logic::search_limit(params.get("limit"));
+    if service == "deezer" {
+        return deezer::search(query, limit);
+    }
     let exe = ytdlp::exe()?;
     let cfg = config::load(&config::path());
     let opts = Opts {
@@ -136,26 +141,52 @@ fn resolve(params: &Value) -> Result<Value, RpcError> {
     if tid.is_empty() {
         return Err(RpcError::new(NOT_FOUND, "пустой идентификатор"));
     }
-    let url = if service == "youtube" {
-        format!("https://www.youtube.com/watch?v={tid}")
-    } else {
-        tid.to_owned()
+    match service {
+        "youtube" => download(&format!("https://www.youtube.com/watch?v={tid}"), "youtube", "youtube-%(id)s"),
+        "deezer" => resolve_deezer(tid),
+        _ => download(tid, service, &format!("{service}-%(id)s")),
+    }
+}
+
+/// Deezer: сведения о треке из каталога → подбор видео на YouTube по длительности → скачивание.
+fn resolve_deezer(tid: &str) -> Result<Value, RpcError> {
+    let info = deezer::track_info(tid)?;
+    let exe = ytdlp::exe()?;
+    let cfg = config::load(&config::path());
+    let opts = Opts {
+        flat: true,
+        cookies: config::cookie_args(&cfg, "youtube"),
+        deno: ytdlp::deno(),
+        ..Default::default()
     };
+    let target = format!("ytsearch8:{}", deezer::youtube_query(&info));
+    let found = parse_output(&ytdlp::run_opts(&exe, &opts, &target)?)?;
+    let entries = found.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
+    let vid = deezer::pick_candidate(&info, &entries).ok_or_else(|| {
+        RpcError::new(NOT_FOUND, format!("Не нашёл на YouTube «{}» подходящей длительности", deezer::youtube_query(&info)))
+    })?;
+    log(format!("deezer {tid} -> youtube {vid}"));
+    let digits: String = tid.chars().filter(char::is_ascii_digit).collect();
+    download(&format!("https://www.youtube.com/watch?v={vid}"), "youtube", &format!("deezer-{digits}"))
+}
+
+/// Скачивает `url` в папку файлов адаптера (`<stem>.<ext>`); `cookie_service` — чьи cookies взять.
+fn download(url: &str, cookie_service: &str, stem: &str) -> Result<Value, RpcError> {
     let dir = files::files_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|e| RpcError::new(GENERAL, format!("не удалось создать папку: {e}")))?;
     files::cleanup_old_files(&dir, SystemTime::now());
     let exe = ytdlp::exe()?;
     let cfg = config::load(&config::path());
-    let outtmpl = dir.join(format!("{service}-%(id)s.%(ext)s"));
+    let outtmpl = dir.join(format!("{stem}.%(ext)s"));
     let opts = Opts {
-        format: Some(logic::format_for(service).to_owned()),
+        format: Some(logic::format_for(cookie_service).to_owned()),
         outtmpl: Some(outtmpl.to_string_lossy().into_owned()),
-        cookies: config::cookie_args(&cfg, service),
+        cookies: config::cookie_args(&cfg, cookie_service),
         deno: ytdlp::deno(),
         ..Default::default()
     };
-    let info = parse_output(last_line(&ytdlp::run_opts(&exe, &opts, &url)?))?;
+    let info = parse_output(last_line(&ytdlp::run_opts(&exe, &opts, url)?))?;
     let path = ["_filename", "filename"]
         .iter()
         .find_map(|k| info.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
@@ -255,6 +286,9 @@ fn collections(params: &Value) -> Result<Value, RpcError> {
 /// `adapter.playlist` (протокол 1.2): id коллекции или ссылка → `{title, tracks}`.
 fn playlist(params: &Value) -> Result<Value, RpcError> {
     let service = logic::check_service(params)?;
+    if service == "deezer" {
+        return deezer::playlist(str_field(params, "id_or_url"));
+    }
     // ссылку проверяем до запуска yt-dlp: мусор отсекается без процесса
     let url = logic::classify_playlist_ref(service, str_field(params, "id_or_url"))?;
     let exe = ytdlp::exe()?;
@@ -330,6 +364,24 @@ mod tests {
         let r = handle(r#"{"id":11,"method":"adapter.playlist","params":{"service":"youtube","id_or_url":"https://example.com/x"}}"#);
         assert_eq!(err_code(&r), UNKNOWN_SERVICE);
         assert_eq!(r["error"]["message"], logic::NOT_PLAYLIST);
+    }
+
+    #[test]
+    fn deezer_service_without_network() {
+        let r = handle(r#"{"id":12,"method":"adapter.capabilities"}"#);
+        let dz = &r["result"]["services"][2];
+        assert_eq!((dz["id"].clone(), dz["account"].clone(), dz["playlists"].clone()), (json!("deezer"), json!(false), json!(true)));
+        let r = handle(r#"{"id":13,"method":"adapter.account.status","params":{"service":"deezer"}}"#);
+        assert_eq!(err_code(&r), NO_METHOD);
+        let r = handle(r#"{"id":14,"method":"adapter.collections","params":{"service":"deezer"}}"#);
+        assert_eq!(err_code(&r), NO_METHOD);
+        let r = handle(r#"{"id":15,"method":"adapter.playlist","params":{"service":"deezer","id_or_url":"https://example.com/x"}}"#);
+        assert_eq!(err_code(&r), UNKNOWN_SERVICE);
+        assert_eq!(r["error"]["message"], deezer::NOT_PLAYLIST);
+        let r = handle(r#"{"id":16,"method":"adapter.resolve","params":{"service":"deezer","id":"../x"}}"#);
+        assert_eq!(err_code(&r), NOT_FOUND);
+        let r = handle(r#"{"id":17,"method":"adapter.search","params":{"service":"deezer","query":" "}}"#);
+        assert_eq!(r["result"]["tracks"], json!([]));
     }
 
     #[test]

@@ -29,7 +29,7 @@ export component Cover inherits Rectangle {
     in property <bool> has-image: false;
     in property <length> radius: Layout.radius-s;
     in property <length> icon-size: 20px;
-    // Значок источника в правом нижнем углу: «YouTube» / «SoundCloud»; иначе — нет.
+    // Значок источника в правом нижнем углу: «YouTube» / «SoundCloud» / «Deezer»; иначе — нет.
     in property <string> source-mark;
 
     background: Palette.pressed;
@@ -50,7 +50,7 @@ export component Cover inherits Rectangle {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
     }
-    if root.source-mark == "YouTube" || root.source-mark == "SoundCloud" : Rectangle {
+    if root.source-mark == "YouTube" || root.source-mark == "SoundCloud" || root.source-mark == "Deezer" : Rectangle {
         property <length> d: root.width >= 96px ? 20px : 16px;
         width: self.d;
         height: self.d;
@@ -61,7 +61,7 @@ export component Cover inherits Rectangle {
         accessible-role: image;
         accessible-label: root.source-mark;
         Image {
-            source: root.source-mark == "YouTube" ? Icons.monitor-play : Icons.cloud;
+            source: root.source-mark == "YouTube" ? Icons.monitor-play : (root.source-mark == "Deezer" ? Icons.disc : Icons.cloud);
             colorize: Palette.text;
             width: parent.d * 0.6;
             height: parent.d * 0.6;

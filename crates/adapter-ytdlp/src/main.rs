@@ -2,6 +2,7 @@
 //! Одна строка JSON-RPC в stdin, одна строка ответа в stdout.
 
 mod config;
+mod deezer;
 mod files;
 mod logic;
 mod mp4;

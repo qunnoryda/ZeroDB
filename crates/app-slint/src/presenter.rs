@@ -2330,12 +2330,13 @@ fn provider_label(p: &ProviderId) -> String {
     }
 }
 
-/// Название сервиса адаптера по его id: «YouTube», «SoundCloud», иначе id с заглавной буквы.
+/// Название сервиса адаптера по его id: «YouTube», «SoundCloud», «Deezer», иначе id с заглавной буквы.
 fn service_label(p: &ProviderId) -> String {
     let Some((_, service)) = split_adapter_provider(p) else { return "Адаптер".into() };
     match service {
         "youtube" => "YouTube".into(),
         "soundcloud" => "SoundCloud".into(),
+        "deezer" => "Deezer".into(),
         other => {
             let mut c = other.chars();
             c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()

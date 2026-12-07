@@ -25,14 +25,14 @@
 - **Тексты песен** из нескольких источников сразу (LRCLIB, Genius, NetEase, lyrics.ovh), в том числе синхронные.
 - **Обложки и метаданные** из MusicBrainz, Cover Art Archive, Deezer, iTunes.
 - **Сетевые источники:** Jamendo, Internet Archive, Audius, свой сервер Subsonic/Navidrome.
-- **YouTube и SoundCloud** — через необязательный адаптер на основе [yt-dlp](https://github.com/yt-dlp/yt-dlp) (ставится галочкой в установщике).
+- **YouTube, SoundCloud и Deezer** — через необязательный адаптер на основе [yt-dlp](https://github.com/yt-dlp/yt-dlp) (ставится галочкой в установщике). Deezer — поиск по каталогу и импорт плейлистов по ссылке, звук подбирается на YouTube.
 - **Эквалайзер** на 10 полос с пресетами, **мини-плеер** поверх окон.
 - **Трей:** закрытие окна оставляет музыку играть, у значка — маленький плеер с громкостью. Управление с медиаклавиш и из системного окна Windows.
 - **История прослушиваний** по реальному времени игры, избранное.
 
 ## Установка
 
-1. Скачайте `ZeroDB-Setup-1.0.0.exe` со страницы [Releases](https://github.com/qunnoryda/ZeroDB/releases/latest).
+1. Скачайте `ZeroDB-Setup-1.0.1.exe` со страницы [Releases](https://github.com/qunnoryda/ZeroDB/releases/latest).
 2. Запустите и пройдите мастер. Права администратора не нужны — программа ставится для текущего пользователя в `%LOCALAPPDATA%\Programs\Phonotheque`.
 3. Чтобы обновиться, просто запустите установщик новой версии: если ZeroDB открыт, установщик сам его закроет. Фонотека и настройки сохраняются.
 
@@ -78,7 +78,7 @@ pwsh -File tools/build-installer.ps1    # собрать установщик в
 | `crates/sources` | Subsonic/Navidrome, Jamendo, Internet Archive, Audius |
 | `crates/playlist-io` | M3U/M3U8, XSPF, CSV, кодировки |
 | `crates/transfer` | менеджер загрузок и кеш |
-| `crates/adapter-host`, `crates/adapter-ytdlp` | внешние адаптеры YouTube и SoundCloud |
+| `crates/adapter-host`, `crates/adapter-ytdlp` | внешние адаптеры YouTube, SoundCloud и Deezer |
 | `crates/installer` | мастер установки `zerodb-setup.exe` |
 
 Протокол внешних адаптеров — [`docs/adapters.md`](docs/adapters.md).

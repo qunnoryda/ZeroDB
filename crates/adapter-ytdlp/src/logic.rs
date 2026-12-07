@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::rpc::{GENERAL, NEED_LOGIN, NOT_FOUND, RpcError, UNKNOWN_SERVICE};
 
 pub const NAME: &str = "yt-dlp";
-pub const VERSION: &str = "1.2";
+pub const VERSION: &str = "1.3";
 /// ZeroDB играет m4a/mp4, mp3, ogg/opus, flac (без webm/mkv).
 pub const PLAYABLE_EXT: [&str; 9] = ["m4a", "mp4", "mp3", "ogg", "oga", "opus", "flac", "aac", "wav"];
 pub const BROWSERS: [&str; 6] = ["firefox", "chrome", "edge", "brave", "opera", "vivaldi"];
@@ -41,6 +41,7 @@ pub fn check_service(params: &Value) -> Result<&'static str, RpcError> {
     match params.get("service").and_then(Value::as_str) {
         Some("youtube") => Ok("youtube"),
         Some("soundcloud") => Ok("soundcloud"),
+        Some("deezer") => Ok("deezer"),
         other => Err(RpcError::new(
             UNKNOWN_SERVICE,
             format!("неизвестный сервис: {}", other.unwrap_or("None")),

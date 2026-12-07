@@ -390,7 +390,7 @@ export component PlaylistsScreen inherits Rectangle {
                     clicked => { root.import-clicked(); }
                 }
                 if root.service-import : Button {
-                    text: "Из YouTube / SoundCloud…";
+                    text: "Из YouTube, Deezer…";
                     kind: 1;
                     width: 252px;
                     clicked => { root.service-import-clicked(); }
@@ -460,7 +460,7 @@ export component PlaylistsScreen inherits Rectangle {
                         clicked => { root.import-clicked(); }
                     }
                     if root.service-import : Button {
-                        text: "Из YouTube / SoundCloud…";
+                        text: "Из YouTube, Deezer…";
                         kind: 1;
                         width: 252px;
                         clicked => { root.service-import-clicked(); }
@@ -2724,7 +2724,7 @@ export component ServiceImportDialog inherits Rectangle {
                     horizontal-stretch: 1;
                     alignment: center;
                     spacing: 2px;
-                    Text { text: "Импорт из YouTube и SoundCloud"; color: Palette.text; font-size: Type.h3; font-weight: Type.semibold; }
+                    Text { text: "Импорт из YouTube, SoundCloud и Deezer"; color: Palette.text; font-size: Type.h3; font-weight: Type.semibold; }
                     Text { text: "Плейлист появится в ZeroDB; треки играют через адаптер"; color: Palette.secondary; font-size: Type.cap; }
                 }
                 VerticalLayout {
@@ -2863,7 +2863,7 @@ export component ServiceImportDialog inherits Rectangle {
                     if root.link == "" : Text {
                         x: 10px;
                         height: parent.height;
-                        text: root.svc.service == "soundcloud" ? "soundcloud.com/…/sets/… или …/likes" : "youtube.com/playlist?list=…";
+                        text: root.svc.service == "soundcloud" ? "soundcloud.com/…/sets/… или …/likes" : (root.svc.service == "deezer" ? "deezer.com/playlist/… или deezer.com/album/…" : "youtube.com/playlist?list=…");
                         color: Palette.disabled-fg;
                         font-size: Type.body;
                         vertical-alignment: center;
