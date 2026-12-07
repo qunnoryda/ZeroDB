@@ -1,0 +1,7 @@
+{
+  "error": {
+    "type": "QuotaException",
+    "message": "Quota limit exceeded",
+    "code": 4
+  }
+}

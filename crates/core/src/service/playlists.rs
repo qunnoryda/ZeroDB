@@ -1,0 +1,732 @@
+//! Плейлисты и импорт. Дочерний модуль `service`: работает с полями `Core`.
+//!
+//! Импорт:
+//! 1. `ImportFile` — разбор файла в отдельном потоке (`playlist-io`) → `ImportMsg::Parsed`.
+//! 2. Ядро берёт снимок фонотеки (`local_match_pool`, `local_path_index`) и сохранённые сопоставления
+//!    и отдаёт их рабочему потоку (`import_match::match_all`): 500 строк не держат актор.
+//! 3. `ImportMsg::Matched` — запись плейлиста, строк «только метаданные» и `track_mappings`, отчёт.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use core_model::*;
+use serde::{Deserialize, Serialize};
+use storage::{NewPlaylistItem, TrackMapping, match_status};
+
+use super::{Core, Msg};
+use crate::import_match::{LineMatch, LocalIndex, Progress, match_all};
+
+/// Интервал между событиями прогресса импорта (≤ 4 Гц).
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+/// Номера поисков вариантов для строки отчёта: отдельный диапазон, чтобы не пересекаться с UI.
+const MATCH_SEARCH_BASE: u64 = 1 << 62;
+
+/// Сообщения потоков импорта в актор ядра.
+pub(super) enum ImportMsg {
+    Parsed { job: ImportJobId, path: String, name: Option<String>, parsed: ParsedPlaylist },
+    Failed { job: ImportJobId, message: String },
+    Progress { job: ImportJobId, progress: Progress },
+    Matched { job: ImportJobId, data: Box<MatchedImport> },
+}
+
+pub(super) struct MatchedImport {
+    name: String,
+    parsed: ParsedPlaylist,
+    keys: Vec<String>,
+    results: Vec<LineMatch>,
+}
+
+/// Активное задание импорта.
+pub(super) struct ImportJob {
+    id: ImportJobId,
+    cancel: Arc<AtomicBool>,
+}
+
+/// Состояние плейлистов в ядре.
+#[derive(Default)]
+pub(super) struct PlaylistState {
+    next_job: u64,
+    job: Option<ImportJob>,
+    /// Открытый в UI плейлист: после изменений ему шлётся `Detail`.
+    open: Option<PlaylistId>,
+    /// Поиск вариантов для строки отчёта.
+    match_search: Option<(SearchRequestId, PlaylistItemId)>,
+    next_search: u64,
+}
+
+/// Строка файла в `playlist_items.raw_import_ref` (JSON).
+#[derive(Serialize, Deserialize, Default)]
+struct RawLine {
+    #[serde(default)]
+    n: u32,
+    #[serde(default)]
+    t: String,
+    #[serde(default)]
+    a: String,
+    #[serde(default)]
+    al: String,
+    #[serde(default)]
+    d: Option<u32>,
+    #[serde(default)]
+    i: Option<String>,
+    #[serde(default)]
+    p: Option<String>,
+    #[serde(default)]
+    u: Option<String>,
+}
+
+impl From<&ImportedTrackLine> for RawLine {
+    fn from(l: &ImportedTrackLine) -> Self {
+        Self {
+            n: l.line_no,
+            t: l.title.clone(),
+            a: l.artist.clone(),
+            al: l.album.clone(),
+            d: l.duration_ms,
+            i: l.isrc.clone(),
+            p: l.path.clone(),
+            u: l.url.clone(),
+        }
+    }
+}
+
+impl From<RawLine> for ImportedTrackLine {
+    fn from(r: RawLine) -> Self {
+        Self {
+            line_no: r.n,
+            title: r.t,
+            artist: r.a,
+            album: r.al,
+            duration_ms: r.d,
+            isrc: r.i,
+            path: r.p,
+            url: r.u,
+        }
+    }
+}
+
+fn raw_to_line(raw: Option<&str>) -> ImportedTrackLine {
+    raw.and_then(|s| serde_json::from_str::<RawLine>(s).ok()).map(Into::into).unwrap_or_default()
+}
+
+impl Core {
+    fn emit_playlist(&self, e: PlaylistEvent) {
+        self.emit(CoreEvent::Playlist(e));
+    }
+
+    pub(super) fn handle_playlist(&mut self, cmd: PlaylistCommand) {
+        use PlaylistCommand as P;
+        match cmd {
+            P::List => self.send_playlists(),
+            P::Open { playlist_id } => {
+                self.playlists.open = Some(playlist_id);
+                self.send_playlist_detail(playlist_id);
+            }
+            P::Create { name, recordings } => {
+                let name = clean_name(&name);
+                match self.db.create_playlist(&name, PlaylistKind::Manual, None) {
+                    Ok(id) => {
+                        self.add_recordings(id, recordings);
+                        self.emit_playlist(PlaylistEvent::Created { playlist_id: id });
+                        self.playlist_changed(id);
+                    }
+                    Err(e) => self.error(format!("Плейлист не создан: {e}")),
+                }
+            }
+            P::Rename { playlist_id, name } => match self.db.rename_playlist(playlist_id, &clean_name(&name)) {
+                Ok(()) => self.playlist_changed(playlist_id),
+                Err(e) => self.error(format!("Плейлист не переименован: {e}")),
+            },
+            P::Delete { playlist_id } => match self.db.delete_playlist(playlist_id) {
+                Ok(()) => {
+                    if self.playlists.open == Some(playlist_id) {
+                        self.playlists.open = None;
+                    }
+                    self.emit_playlist(PlaylistEvent::Deleted { playlist_id });
+                    self.send_playlists();
+                }
+                Err(e) => self.error(format!("Плейлист не удалён: {e}")),
+            },
+            P::AddRecordings { playlist_id, recordings } => {
+                self.add_recordings(playlist_id, recordings);
+                self.playlist_changed(playlist_id);
+            }
+            P::RemoveItems { playlist_id, item_ids } => match self.db.remove_playlist_items(playlist_id, &item_ids) {
+                Ok(()) => self.playlist_changed(playlist_id),
+                Err(e) => self.error(format!("Треки не убраны из плейлиста: {e}")),
+            },
+            P::MoveItem { playlist_id, item_id, new_index } => {
+                match self.db.move_playlist_item(playlist_id, item_id, new_index) {
+                    Ok(()) => self.playlist_changed(playlist_id),
+                    Err(e) => self.error(format!("Трек не перемещён: {e}")),
+                }
+            }
+            P::ExportM3u { playlist_id, path } => self.export_m3u(playlist_id, path),
+            P::Play { playlist_id, start_item, shuffle } => self.play_playlist(playlist_id, start_item, shuffle),
+            P::ImportFile { path, name } => self.start_import(path, name),
+            P::CancelImport { job_id } => {
+                if let Some(job) = self.playlists.job.take_if(|j| j.id == job_id) {
+                    job.cancel.store(true, Ordering::Relaxed);
+                    self.emit_playlist(PlaylistEvent::ImportFailed { job_id, message: "Импорт отменён".into() });
+                }
+            }
+            P::GetImportReport { playlist_id } => match self.import_report(playlist_id) {
+                Some(report) => self.emit_playlist(PlaylistEvent::Report { report }),
+                None => self.error("Отчёт импорта недоступен"),
+            },
+            P::ConfirmMatch { item_id } => self.confirm_match(item_id),
+            P::RejectMatch { item_id } => self.reject_match(item_id),
+            P::FindMatches { item_id } => self.find_matches(item_id),
+            P::ChooseMatch { item_id, recording_id, candidate_id } => {
+                self.choose_match(item_id, recording_id, candidate_id)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ экспорт
+
+    /// M3U8 с локальными файлами строк; сетевые копии и «только метаданные» пропускаются.
+    fn export_m3u(&self, playlist_id: PlaylistId, path: String) {
+        let (row, items) = match (self.db.playlist_row(playlist_id), self.db.playlist_tracks(playlist_id)) {
+            (Ok(Some(row)), Ok(items)) => (row, items),
+            (Ok(None), _) => return self.error("Плейлист не найден"),
+            (Err(e), _) | (_, Err(e)) => return self.error(format!("Плейлист не экспортирован: {e}")),
+        };
+        let mut lines = Vec::with_capacity(items.len());
+        let mut skipped = 0u32;
+        for (i, t) in items.iter().enumerate() {
+            let local = t.candidate_id.and_then(|c| self.db.local_path_for_candidate(c).ok().flatten());
+            let Some(file) = local else {
+                skipped += 1;
+                continue;
+            };
+            lines.push(ImportedTrackLine {
+                line_no: (i + 1) as u32,
+                title: t.title.clone(),
+                artist: t.artist.clone(),
+                album: t.album.clone(),
+                duration_ms: t.duration_ms,
+                path: Some(file),
+                ..Default::default()
+            });
+        }
+        let text = playlist_io::write_m3u(&row.name, &lines);
+        match std::fs::write(&path, text) {
+            Ok(()) => self.emit_playlist(PlaylistEvent::Exported {
+                playlist_id,
+                path,
+                written: lines.len() as u32,
+                skipped,
+            }),
+            Err(e) => self.error(format!("Плейлист не сохранён в файл: {e}")),
+        }
+    }
+
+    // ------------------------------------------------------------------ списки
+
+    pub(super) fn send_playlists(&self) {
+        match self.db.list_playlists() {
+            Ok(rows) => self.emit_playlist(PlaylistEvent::List { rows }),
+            Err(e) => self.error(format!("Плейлисты не прочитаны: {e}")),
+        }
+    }
+
+    fn send_playlist_detail(&self, id: PlaylistId) {
+        let row = match self.db.playlist_row(id) {
+            Ok(Some(row)) => row,
+            Ok(None) => return self.emit_playlist(PlaylistEvent::Deleted { playlist_id: id }),
+            Err(e) => return self.error(format!("Плейлист не прочитан: {e}")),
+        };
+        match self.db.playlist_tracks(id) {
+            Ok(items) => self.emit_playlist(PlaylistEvent::Detail { playlist: row, items }),
+            Err(e) => self.error(format!("Плейлист не прочитан: {e}")),
+        }
+    }
+
+    /// После изменения плейлиста: список и (если открыт) содержимое.
+    fn playlist_changed(&self, id: PlaylistId) {
+        self.send_playlists();
+        if self.playlists.open == Some(id) {
+            self.send_playlist_detail(id);
+        }
+    }
+
+    fn add_recordings(&mut self, id: PlaylistId, recordings: Vec<(RecordingId, Option<CandidateId>)>) {
+        let mut items = Vec::with_capacity(recordings.len());
+        for (recording, candidate) in recordings {
+            let Some((recording_id, preferred_candidate_id)) = self.promote_for_queue(recording, candidate) else {
+                continue;
+            };
+            items.push(NewPlaylistItem { recording_id, preferred_candidate_id, source_key: None, raw_import_ref: None });
+        }
+        if items.is_empty() {
+            return;
+        }
+        if let Err(e) = self.db.add_playlist_items(id, &items) {
+            self.error(format!("Треки не добавлены в плейлист: {e}"));
+        }
+    }
+
+    fn play_playlist(&mut self, id: PlaylistId, start_item: Option<PlaylistItemId>, shuffle: bool) {
+        let tracks = match self.db.playlist_tracks(id) {
+            Ok(t) => t,
+            Err(e) => return self.error(format!("Плейлист не прочитан: {e}")),
+        };
+        let playable: Vec<&PlaylistTrackRow> =
+            tracks.iter().filter(|t| t.candidate_id.is_some() && t.badge != AvailabilityBadge::MetadataOnly).collect();
+        if playable.is_empty() {
+            return self.error("В плейлисте нет треков, которые можно сыграть");
+        }
+        self.handle_ui(UiCommand::ClearQueue { keep_active: false });
+        let mut start = None;
+        for t in &playable {
+            let entry = self.queue.append(t.recording_id, t.candidate_id);
+            if start_item == Some(t.item_id) {
+                start = Some(entry);
+            }
+        }
+        self.queue.set_shuffle(shuffle);
+        let start = start.or_else(|| {
+            let entries = self.queue.entries();
+            let index = if shuffle { pseudo_random(entries.len()) } else { 0 };
+            entries.get(index).map(|e| e.entry_id)
+        });
+        self.queue_reset();
+        if let Some(entry) = start {
+            self.play_entry(entry);
+        }
+        self.playback_changed();
+    }
+
+    // ------------------------------------------------------------------ импорт
+
+    fn start_import(&mut self, path: String, name: Option<String>) {
+        if let Some(old) = self.playlists.job.take() {
+            old.cancel.store(true, Ordering::Relaxed);
+            self.emit_playlist(PlaylistEvent::ImportFailed { job_id: old.id, message: "Импорт отменён".into() });
+        }
+        self.playlists.next_job += 1;
+        let job = ImportJobId(self.playlists.next_job);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.playlists.job = Some(ImportJob { id: job, cancel: cancel.clone() });
+        let tx = self.self_tx.clone();
+        let spawned = thread::Builder::new().name("playlist-parse".into()).spawn(move || {
+            let msg = match playlist_io::parse_file(std::path::Path::new(&path)) {
+                Ok(parsed) => ImportMsg::Parsed { job, path, name, parsed },
+                Err(e) => ImportMsg::Failed { job, message: e.to_string() },
+            };
+            if !cancel.load(Ordering::Relaxed) {
+                let _ = tx.send(Msg::Import(msg));
+            }
+        });
+        if let Err(e) = spawned {
+            self.playlists.job = None;
+            self.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message: format!("Импорт не запущен: {e}") });
+        }
+    }
+
+    fn is_current_job(&self, job: ImportJobId) -> bool {
+        self.playlists.job.as_ref().is_some_and(|j| j.id == job && !j.cancel.load(Ordering::Relaxed))
+    }
+
+    pub(super) fn handle_import(&mut self, msg: ImportMsg) {
+        match msg {
+            ImportMsg::Failed { job, message } => {
+                if self.is_current_job(job) {
+                    self.playlists.job = None;
+                    self.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message });
+                }
+            }
+            ImportMsg::Parsed { job, path, name, parsed } => {
+                if self.is_current_job(job) {
+                    self.begin_matching(job, path, name, parsed);
+                }
+            }
+            ImportMsg::Progress { job, progress } => {
+                if self.is_current_job(job) {
+                    self.emit_playlist(PlaylistEvent::ImportProgress {
+                        job_id: job,
+                        processed: progress.processed,
+                        total: progress.total,
+                        found: progress.found,
+                        doubtful: progress.doubtful,
+                        not_found: progress.not_found,
+                    });
+                }
+            }
+            ImportMsg::Matched { job, data } => {
+                if self.is_current_job(job) {
+                    self.playlists.job = None;
+                    self.finish_import(job, *data);
+                }
+            }
+        }
+    }
+
+    fn begin_matching(&mut self, job: ImportJobId, path: String, name: Option<String>, parsed: ParsedPlaylist) {
+        let total = parsed.lines.len() as u32;
+        let name = clean_name(name.as_deref().or(parsed.name.as_deref()).unwrap_or(""));
+        self.emit_playlist(PlaylistEvent::ImportStarted { job_id: job, path, total });
+        let keys: Vec<String> = parsed.lines.iter().map(playlist_io::source_key).collect();
+        let snapshot = (|| -> storage::Result<_> {
+            Ok((self.db.track_mappings_for(&keys)?, self.db.local_match_pool()?, self.db.local_path_index()?))
+        })();
+        let (existing, pool, paths) = match snapshot {
+            Ok(s) => s,
+            Err(e) => {
+                self.playlists.job = None;
+                let message = format!("Фонотека не прочитана: {e}");
+                return self.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message });
+            }
+        };
+        let Some(cancel) = self.playlists.job.as_ref().map(|j| j.cancel.clone()) else { return };
+        let tx = self.self_tx.clone();
+        let spawned = thread::Builder::new().name("playlist-match".into()).spawn(move || {
+            let index = LocalIndex::new(pool, paths);
+            let mut last = Instant::now();
+            let progress_tx = tx.clone();
+            let mut on_progress = |p: &Progress| {
+                if last.elapsed() >= PROGRESS_INTERVAL || p.processed == p.total {
+                    last = Instant::now();
+                    let progress = Progress { ..*p };
+                    let _ = progress_tx.send(Msg::Import(ImportMsg::Progress { job, progress }));
+                }
+            };
+            let Some(results) = match_all(&index, &parsed.lines, &keys, &existing, &cancel, &mut on_progress) else {
+                return;
+            };
+            let data = Box::new(MatchedImport { name, parsed, keys, results });
+            let _ = tx.send(Msg::Import(ImportMsg::Matched { job, data }));
+        });
+        if let Err(e) = spawned {
+            self.playlists.job = None;
+            self.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message: format!("Импорт не запущен: {e}") });
+        }
+    }
+
+    fn finish_import(&mut self, job: ImportJobId, data: MatchedImport) {
+        let MatchedImport { name, parsed, keys, results } = data;
+        let fail = |core: &Self, e: storage::StorageError| {
+            core.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message: format!("Плейлист не сохранён: {e}") });
+        };
+        let playlist_id = match self.db.create_playlist(&name, PlaylistKind::Imported, Some(parsed.format)) {
+            Ok(id) => id,
+            Err(e) => return fail(self, e),
+        };
+        // Одинаковые строки файла (один ключ) делят одну запись «только метаданные».
+        let mut placeholders: HashMap<&str, RecordingId> = HashMap::new();
+        let mut items = Vec::with_capacity(parsed.lines.len());
+        for ((line, key), result) in parsed.lines.iter().zip(&keys).zip(&results) {
+            let (recording_id, candidate_id) = match result.recording_id {
+                Some(r) if result.method != MatchMethod::None => (r, result.candidate_id),
+                reused => {
+                    let recording = match (reused, placeholders.get(key.as_str())) {
+                        // Сохранённое «не найдено» уже указывает на запись «только метаданные».
+                        (Some(r), _) if result.reused => r,
+                        (_, Some(r)) => *r,
+                        _ => match self.insert_placeholder(line, parsed.format) {
+                            Ok(r) => r,
+                            Err(e) => return fail(self, e),
+                        },
+                    };
+                    placeholders.insert(key, recording);
+                    (recording, None)
+                }
+            };
+            if !result.reused {
+                let mapping = TrackMapping {
+                    source_key: key.clone(),
+                    recording_id,
+                    confidence: result.confidence,
+                    method: result.method,
+                    verified_by_user: false,
+                };
+                if let Err(e) = self.db.upsert_track_mapping(&mapping, false) {
+                    log::warn!("сопоставление не сохранено: {e}");
+                }
+            }
+            items.push(NewPlaylistItem {
+                recording_id,
+                preferred_candidate_id: candidate_id,
+                source_key: Some(key.clone()),
+                raw_import_ref: serde_json::to_string(&RawLine::from(line)).ok(),
+            });
+        }
+        if let Err(e) = self.db.add_playlist_items(playlist_id, &items) {
+            let _ = self.db.delete_playlist(playlist_id);
+            return fail(self, e);
+        }
+        let report = self.import_report_with_skipped(playlist_id, parsed.skipped);
+        self.send_playlists();
+        self.emit_playlist(PlaylistEvent::Created { playlist_id });
+        match report {
+            Some(report) => self.emit_playlist(PlaylistEvent::ImportFinished { job_id: job, report }),
+            None => self.emit_playlist(PlaylistEvent::ImportFailed {
+                job_id: job,
+                message: "Плейлист сохранён, но отчёт не собран".into(),
+            }),
+        }
+    }
+
+    fn insert_placeholder(&self, line: &ImportedTrackLine, format: PlaylistImportFormat) -> storage::Result<RecordingId> {
+        let title = if line.title.trim().is_empty() { "Без названия" } else { line.title.trim() };
+        self.db.insert_placeholder_recording(
+            title,
+            line.artist.trim(),
+            line.album.trim(),
+            line.duration_ms,
+            line.isrc.as_deref(),
+            format,
+        )
+    }
+
+    // ------------------------------------------------------------------ отчёт
+
+    fn import_report(&self, id: PlaylistId) -> Option<ImportReport> {
+        self.import_report_with_skipped(id, 0)
+    }
+
+    fn import_report_with_skipped(&self, id: PlaylistId, skipped: u32) -> Option<ImportReport> {
+        let playlist = self.db.playlist_row(id).ok().flatten()?;
+        let format = playlist.import_format?;
+        let records = self.db.playlist_item_records(id).ok()?;
+        let tracks: HashMap<PlaylistItemId, PlaylistTrackRow> =
+            self.db.playlist_tracks(id).ok()?.into_iter().map(|t| (t.item_id, t)).collect();
+        let keys: Vec<String> = records.iter().filter_map(|r| r.source_key.clone()).collect();
+        let mappings = self.db.track_mappings_for(&keys).ok()?;
+        let mut report = ImportReport {
+            playlist_id: id,
+            playlist_name: playlist.name,
+            format,
+            total: 0,
+            found: 0,
+            doubtful: 0,
+            not_found: 0,
+            skipped,
+            rows: Vec::with_capacity(records.len()),
+        };
+        for record in &records {
+            let Some(row) = report_row(record, &mappings, &tracks) else { continue };
+            report.total += 1;
+            match row.status {
+                MatchStatus::Doubtful => report.doubtful += 1,
+                MatchStatus::NotFound => report.not_found += 1,
+                MatchStatus::Auto | MatchStatus::Confirmed => report.found += 1,
+            }
+            report.rows.push(row);
+        }
+        Some(report)
+    }
+
+    fn emit_report_row(&self, item_id: PlaylistItemId) {
+        let Some(record) = self.db.playlist_item(item_id).ok().flatten() else { return };
+        let playlist_id = record.playlist_id;
+        let keys: Vec<String> = record.source_key.iter().cloned().collect();
+        let mappings = self.db.track_mappings_for(&keys).unwrap_or_default();
+        let tracks: HashMap<PlaylistItemId, PlaylistTrackRow> = self
+            .db
+            .playlist_tracks(playlist_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.item_id == item_id)
+            .map(|t| (t.item_id, t))
+            .collect();
+        if let Some(row) = report_row(&record, &mappings, &tracks) {
+            self.emit_playlist(PlaylistEvent::ReportRowUpdated { playlist_id, row: Box::new(row) });
+        }
+        self.playlist_changed(playlist_id);
+    }
+
+    // ------------------------------------------------------------------ решения пользователя
+
+    /// Строка импорта и её ключ; `None` (с сообщением) — строка не из импорта.
+    fn imported_item(&self, item_id: PlaylistItemId) -> Option<(storage::PlaylistItemRecord, String)> {
+        let record = match self.db.playlist_item(item_id) {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                self.error("Строка плейлиста не найдена");
+                return None;
+            }
+            Err(e) => {
+                self.error(format!("Строка плейлиста не прочитана: {e}"));
+                return None;
+            }
+        };
+        let Some(key) = record.source_key.clone() else {
+            self.error("Строка добавлена вручную: сопоставлять нечего");
+            return None;
+        };
+        Some((record, key))
+    }
+
+    fn save_user_mapping(&self, mapping: TrackMapping) -> bool {
+        match self.db.upsert_track_mapping(&mapping, true) {
+            Ok(_) => true,
+            Err(e) => {
+                self.error(format!("Решение не сохранено: {e}"));
+                false
+            }
+        }
+    }
+
+    fn confirm_match(&mut self, item_id: PlaylistItemId) {
+        let Some((record, key)) = self.imported_item(item_id) else { return };
+        let current = self.db.track_mapping(&key).ok().flatten();
+        let mapping = match current {
+            Some(m) if m.recording_id == record.recording_id && m.method != MatchMethod::None => {
+                TrackMapping { verified_by_user: true, ..m }
+            }
+            _ => TrackMapping {
+                source_key: key,
+                recording_id: record.recording_id,
+                confidence: 1.0,
+                method: MatchMethod::Manual,
+                verified_by_user: true,
+            },
+        };
+        if self.save_user_mapping(mapping) {
+            self.emit_report_row(item_id);
+        }
+    }
+
+    fn reject_match(&mut self, item_id: PlaylistItemId) {
+        let Some((record, key)) = self.imported_item(item_id) else { return };
+        let line = raw_to_line(record.raw_import_ref.as_deref());
+        let format = self
+            .db
+            .playlist_row(record.playlist_id)
+            .ok()
+            .flatten()
+            .and_then(|p| p.import_format)
+            .unwrap_or(PlaylistImportFormat::Csv);
+        let placeholder = match self.insert_placeholder(&line, format) {
+            Ok(r) => r,
+            Err(e) => return self.error(format!("Решение не сохранено: {e}")),
+        };
+        if let Err(e) = self.db.set_playlist_item_recording(item_id, placeholder, None) {
+            return self.error(format!("Решение не сохранено: {e}"));
+        }
+        let mapping = TrackMapping {
+            source_key: key,
+            recording_id: placeholder,
+            confidence: 0.0,
+            method: MatchMethod::None,
+            verified_by_user: true,
+        };
+        if self.save_user_mapping(mapping) {
+            self.emit_report_row(item_id);
+        }
+    }
+
+    fn choose_match(&mut self, item_id: PlaylistItemId, recording: RecordingId, candidate: Option<CandidateId>) {
+        let Some((_, key)) = self.imported_item(item_id) else { return };
+        let Some((recording_id, candidate_id)) = self.promote_for_queue(recording, candidate) else { return };
+        if let Err(e) = self.db.set_playlist_item_recording(item_id, recording_id, candidate_id) {
+            return self.error(format!("Решение не сохранено: {e}"));
+        }
+        let mapping =
+            TrackMapping { source_key: key, recording_id, confidence: 1.0, method: MatchMethod::Manual, verified_by_user: true };
+        if self.save_user_mapping(mapping) {
+            self.emit_report_row(item_id);
+        }
+    }
+
+    /// Варианты для строки: обычный единый поиск по «исполнитель название», выдача уходит в `MatchOptions`.
+    fn find_matches(&mut self, item_id: PlaylistItemId) {
+        let Some((record, _)) = self.imported_item(item_id) else { return };
+        let line = raw_to_line(record.raw_import_ref.as_deref());
+        // Без «(Radio Edit)», «[Live]» и т.п.: поиск фонотеки требует все слова запроса, а другая
+        // версия трека — как раз то, что пользователь ищет здесь.
+        let query = format!("{} {}", first_artist(&line.artist), base_title(&line.title)).trim().to_string();
+        if query.is_empty() {
+            return self.emit_playlist(PlaylistEvent::MatchOptions { item_id, rows: Vec::new(), done: true });
+        }
+        self.playlists.next_search += 1;
+        let request_id = SearchRequestId(MATCH_SEARCH_BASE + self.playlists.next_search);
+        self.playlists.match_search = Some((request_id, item_id));
+        let events = self.remote.start_search(&self.db, request_id, &query, None, false);
+        self.emit_all(events);
+    }
+
+    /// Перехват выдачи поиска вариантов: `SearchBatch` с нашим номером превращается в `MatchOptions`.
+    pub(super) fn route_search_events(&self, events: Vec<CoreEvent>) -> Vec<CoreEvent> {
+        let Some((request, item_id)) = self.playlists.match_search else { return events };
+        events
+            .into_iter()
+            .map(|e| match e {
+                CoreEvent::SearchBatch { request_id, rows, all_providers_done, .. } if request_id == request => {
+                    CoreEvent::Playlist(PlaylistEvent::MatchOptions { item_id, rows, done: all_providers_done })
+                }
+                other => other,
+            })
+            .collect()
+    }
+}
+
+fn report_row(
+    record: &storage::PlaylistItemRecord,
+    mappings: &HashMap<String, TrackMapping>,
+    tracks: &HashMap<PlaylistItemId, PlaylistTrackRow>,
+) -> Option<ImportReportRow> {
+    let key = record.source_key.as_ref()?;
+    let line = raw_to_line(record.raw_import_ref.as_deref());
+    let (status, method, confidence) = match mappings.get(key) {
+        // Строка связана не с той записью, на которую указывает сопоставление (например, выбрана
+        // другая копия в другом плейлисте) — показываем её как выбранную пользователем.
+        Some(m) if m.recording_id != record.recording_id && m.method != MatchMethod::None => {
+            (MatchStatus::Confirmed, MatchMethod::Manual, 1.0)
+        }
+        Some(m) => (match_status(m.method, m.confidence, m.verified_by_user), m.method, m.confidence),
+        None => (MatchStatus::NotFound, MatchMethod::None, 0.0),
+    };
+    let matched = if status == MatchStatus::NotFound { None } else { tracks.get(&record.item_id).cloned() };
+    Some(ImportReportRow { item_id: record.item_id, line, status, method, confidence, matched })
+}
+
+fn clean_name(name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() { "Новый плейлист".to_string() } else { name.chars().take(200).collect() }
+}
+
+/// Название без частей в скобках и без хвоста « - …» (метки версии).
+fn base_title(title: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    for ch in title.chars() {
+        match ch {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let out = out.split(" - ").next().unwrap_or("").trim().to_string();
+    if out.is_empty() { title.trim().to_string() } else { out }
+}
+
+fn first_artist(artist: &str) -> &str {
+    artist.split([',', '&', ';']).next().unwrap_or("").trim()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::base_title;
+
+    #[test]
+    fn base_title_drops_version_parts() {
+        assert_eq!(base_title("One More Time (Radio Edit)"), "One More Time");
+        assert_eq!(base_title("Song [Live] - 2011 Remaster"), "Song");
+        assert_eq!(base_title("(Intro)"), "(Intro)");
+    }
+}
+
+fn pseudo_random(len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    nanos as usize % len
+}

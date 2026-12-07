@@ -1,0 +1,48 @@
+{
+  "resultCount": 2,
+  "results": [
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "artistId": 5468295,
+      "trackId": 1440876213,
+      "artistName": "Daft Punk",
+      "collectionName": "Discovery",
+      "trackName": "Harder, Better, Faster, Stronger",
+      "collectionCensoredName": "Discovery",
+      "trackCensoredName": "Harder, Better, Faster, Stronger",
+      "artistViewUrl": "https://music.apple.com/us/artist/daft-punk/5468295",
+      "trackViewUrl": "https://music.apple.com/us/album/harder-better-faster-stronger/1440876168?i=1440876213&uo=4",
+      "previewUrl": "https://audio-ssl.itunes.apple.com/itunes-assets/preview.m4a",
+      "artworkUrl30": "https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/aa/bb/cc/aabbcc-dd/source/30x30bb.jpg",
+      "artworkUrl60": "https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/aa/bb/cc/aabbcc-dd/source/60x60bb.jpg",
+      "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/aa/bb/cc/aabbcc-dd/source/100x100bb.jpg",
+      "collectionPrice": 9.99,
+      "trackPrice": 1.29,
+      "releaseDate": "2001-03-07T08:00:00Z",
+      "discNumber": 1,
+      "discCount": 1,
+      "trackNumber": 3,
+      "trackCount": 14,
+      "trackTimeMillis": 224160,
+      "country": "USA",
+      "currency": "USD",
+      "primaryGenreName": "Dance",
+      "isStreamable": true
+    },
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "artistId": 5468295,
+      "trackId": 1440880001,
+      "artistName": "Daft Punk",
+      "collectionName": "Alive 2007",
+      "trackName": "Harder Better Faster Stronger (Live)",
+      "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/11/22/33/112233/source/100x100bb.jpg",
+      "trackTimeMillis": 259000,
+      "country": "USA",
+      "currency": "USD",
+      "primaryGenreName": "Dance"
+    }
+  ]
+}

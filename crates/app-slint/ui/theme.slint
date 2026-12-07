@@ -1,0 +1,165 @@
+// Токены дизайна: цвета (светлая/тёмная), типографика, размеры, движение, форматирование.
+// Все цвета — непрозрачные hex (Software-рендерер).
+
+import { Palette as StdPalette } from "std-widgets.slint";
+
+export global Palette {
+    // 0 как в системе, 1 светлая, 2 тёмная (задаёт AppWindow из theme-mode)
+    in-out property <int> mode: 0;
+    out property <bool> dark: mode == 2 || (mode == 0 && StdPalette.color-scheme == ColorScheme.dark);
+
+    out property <color> canvas: dark ? #181A19 : #F6F4EF;
+    out property <color> surface: dark ? #232624 : #FFFFFF;
+    out property <color> hover: dark ? #2B302D : #F0EDE7;
+    out property <color> pressed: dark ? #353B37 : #E8E4DC;
+    out property <color> selected: dark ? #382D29 : #F2E3DB;
+    out property <color> text: dark ? #F2F1EB : #222522;
+    out property <color> secondary: dark ? #B7BDB7 : #555D58;
+    out property <color> accent: dark ? #F0A48D : #8C3826;
+    out property <color> accent-hover: dark ? #F6B59F : #7C3021;
+    out property <color> accent-down: dark ? #DD9983 : #6B2B1F;
+    out property <color> on-accent: dark ? #222522 : #FFFFFF;
+    out property <color> outline: dark ? #8B958C : #70766F;
+    out property <color> rule: dark ? #424842 : #D9DAD3;
+    out property <color> error: dark ? #FFA4AF : #962B36;
+    out property <color> success: dark ? #9AD5B1 : #316146;
+    out property <color> success-soft: dark ? #22362A : #E3EEE6;
+    out property <color> disabled-fg: dark ? #6F776F : #8B918C;
+    out property <color> disabled-bg: dark ? #2B2F2C : #E8E6E0;
+}
+
+// Подложка альбома и обложки-заглушки считаются в Rust; здесь только общие константы.
+export global Layout {
+    out property <length> sidebar-w: 208px;
+    out property <length> rail-w: 64px;
+    out property <length> topbar-h: 64px;
+    out property <length> toolbar-h: 52px;
+    out property <length> table-head-h: 32px;
+    out property <length> transport-h: 76px;
+    out property <length> queue-w: 304px;
+    out property <length> row-h: 48px;
+    out property <length> row-h-compact: 40px;
+    out property <length> control-h: 36px;
+    out property <length> icon: 20px;
+    out property <length> gutter: 24px;
+    out property <length> radius-s: 4px;
+    out property <length> radius-m: 8px;
+}
+
+// Колонки таблицы треков: ОДИН источник для заголовка (TracksScreen / SearchScreen) и строк (TrackRow).
+// Заголовок и строки берут одни и те же значения; «название» — единственная растягиваемая колонка
+// (horizontal-stretch: 1) в обоих местах, поэтому левые колонки совпадают при любом масштабе/DPI.
+// Режим (mode): 2 — полная, 1 — без альбома и источника, 0 — узкая (исполнитель в строке названия).
+export global TrackCols {
+    out property <length> pad: 12px;
+    out property <length> gap: 12px;
+    out property <length> num: 32px;
+    out property <length> cover: 40px;
+    out property <length> artist: 200px;
+    out property <length> album: 200px;
+    out property <length> source: 84px;
+    out property <length> action: 28px;
+    out property <length> duration: 48px;
+    out property <length> wide-from: 1000px;
+    out property <length> medium-from: 720px;
+
+    pure public function mode-for(w: length) -> int {
+        if (w >= TrackCols.wide-from) {
+            return 2;
+        }
+        if (w >= TrackCols.medium-from) {
+            return 1;
+        }
+        return 0;
+    }
+}
+
+// Шрифты. Slint 1.18 принимает у Text одно имя семейства (списка нет); после него движок сам
+// подставляет системные запасные (SansSerif → SystemUi → по скрипту). Поэтому метаданные (названия,
+// исполнители, альбомы) задают Microsoft YaHei явно: он покрывает китайские иероглифы, а интерфейс
+// остаётся на Inter (default-font-family окна). Японские кана и корейский хангыль YaHei не содержит —
+// для них остаётся системная подстановка.
+export global Fonts {
+    out property <string> ui: "Inter";
+    out property <string> meta: "Microsoft YaHei";
+}
+
+export global Type {
+    out property <length> h1: 32px;
+    out property <length> h2: 24px;
+    out property <length> h3: 18px;
+    out property <length> body: 15px;
+    out property <length> cap: 13px;
+    out property <int> semibold: 600;
+    out property <int> regular: 400;
+}
+
+// Длительности движения. reduced = «Уменьшить движение» (AppWindow.reduce-motion).
+export global Motion {
+    in property <bool> reduced: false;
+    // Прокрутка списка идёт: списки увеличивают scroll-tick, AppWindow ставит scrolling и сбрасывает его через 150 мс.
+    // Пока список движется, hover без анимации: иначе каждая строка под курсором запускает
+    // анимацию, и кадры рисуются без ограничения частоты (замер: ~300 кадров/с, ~1 ядро).
+    in-out property <bool> scrolling: false;
+    in-out property <int> scroll-tick: 0;
+    out property <duration> hover: (reduced || scrolling) ? 0ms : 100ms;
+    out property <duration> queue-open: reduced ? 0ms : 140ms;
+    out property <length> queue-offset: 8px;
+}
+
+// Смена значения = «запросить обложки видимых строк заново» (после восстановления окна):
+// строки с обложкой следят за свойством и перезапрашивают обложку (см. cover-timer в components.slint).
+export global CoverSync {
+    in-out property <int> epoch: 0;
+}
+
+export global Fmt {
+    // "m:ss", секунды с ведущим нулём
+    pure public function time(ms: int) -> string {
+        let total = Math.floor(Math.max(0, ms) / 1000);
+        let minutes = Math.floor(total / 60);
+        let seconds = total - minutes * 60;
+        let pad = seconds < 10 ? "0" : "";
+        return "\{minutes}:\{pad}\{seconds}";
+    }
+
+    // Русская форма слова по числу: 1 трек, 2 трека, 5 треков
+    pure public function plural(n: int, one: string, few: string, many: string) -> string {
+        let m10 = Math.mod(n, 10);
+        let m100 = Math.mod(n, 100);
+        if (m10 == 1 && m100 != 11) {
+            return one;
+        }
+        if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) {
+            return few;
+        }
+        return many;
+    }
+
+    // «3 трека», «1 альбом» (число и слово)
+    pure public function tracks-label(n: int) -> string {
+        let word = plural(n, "трек", "трека", "треков");
+        return "\{n} \{word}";
+    }
+
+    pure public function albums-label(n: int) -> string {
+        let word = plural(n, "альбом", "альбома", "альбомов");
+        return "\{n} \{word}";
+    }
+
+    pure public function artists-label(n: int) -> string {
+        let word = plural(n, "исполнитель", "исполнителя", "исполнителей");
+        return "\{n} \{word}";
+    }
+
+    // Число с пробелами-разрядами: 1240 -> "1 240"
+    pure public function grouped(n: int) -> string {
+        let thousands = Math.floor(n / 1000);
+        let rest = n - thousands * 1000;
+        if (thousands == 0) {
+            return "\{rest}";
+        }
+        let rest-text = rest < 10 ? "00\{rest}" : (rest < 100 ? "0\{rest}" : "\{rest}");
+        return "\{thousands} \{rest-text}";
+    }
+}

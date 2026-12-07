@@ -1,0 +1,11 @@
+{
+  "id": 1234567,
+  "name": "Harder, Better, Faster, Stronger",
+  "trackName": "Harder, Better, Faster, Stronger",
+  "artistName": "Daft Punk",
+  "albumName": "Discovery",
+  "duration": 224.0,
+  "instrumental": false,
+  "plainLyrics": "Work it harder, make it better\nDo it faster, makes us stronger",
+  "syncedLyrics": "[00:00.00] \n[00:12.34] Work it harder, make it better\n[00:16.80] Do it faster, makes us stronger\n[01:05.5] Harder, better, faster, stronger"
+}

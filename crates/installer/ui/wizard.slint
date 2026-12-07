@@ -1,0 +1,393 @@
+// Мастер установки и удаления ZeroDB. Цвета и размеры — из темы плеера (app-slint/ui/theme.slint).
+
+import { Palette as StdPalette } from "std-widgets.slint";
+
+global P {
+    out property <bool> dark: StdPalette.color-scheme == ColorScheme.dark;
+    out property <color> canvas: dark ? #181A19 : #F6F4EF;
+    out property <color> surface: dark ? #232624 : #FFFFFF;
+    out property <color> hover: dark ? #2B302D : #F0EDE7;
+    out property <color> pressed: dark ? #353B37 : #E8E4DC;
+    out property <color> text: dark ? #F2F1EB : #222522;
+    out property <color> secondary: dark ? #B7BDB7 : #555D58;
+    out property <color> accent: dark ? #F0A48D : #8C3826;
+    out property <color> accent-hover: dark ? #F6B59F : #7C3021;
+    out property <color> on-accent: dark ? #222522 : #FFFFFF;
+    out property <color> outline: dark ? #8B958C : #70766F;
+    out property <color> rule: dark ? #424842 : #D9DAD3;
+    out property <color> error: dark ? #FFA4AF : #962B36;
+    out property <color> warn-bg: dark ? #382D29 : #F2E3DB;
+    out property <color> disabled-fg: dark ? #6F776F : #8B918C;
+    out property <color> disabled-bg: dark ? #2B2F2C : #E8E6E0;
+}
+
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 36px;
+    min-width: 104px;
+    border-radius: 4px;
+    background: !root.enabled ? P.disabled-bg
+        : root.primary ? (ta.has-hover ? P.accent-hover : P.accent)
+        : (ta.pressed ? P.pressed : (ta.has-hover ? P.hover : P.surface));
+    border-width: root.primary ? 0px : 1px;
+    border-color: P.outline;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    Text {
+        text: root.text;
+        color: !root.enabled ? P.disabled-fg : (root.primary ? P.on-accent : P.text);
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Галочка 18 px с подписью и пояснением.
+component Check inherits Rectangle {
+    in-out property <bool> checked;
+    in property <string> text;
+    in property <string> hint;
+    callback toggled(bool);
+    min-height: root.hint == "" ? 28px : 46px;
+    accessible-role: checkbox;
+    accessible-checked: root.checked;
+    accessible-label: root.text;
+    accessible-action-default => { root.checked = !root.checked; root.toggled(root.checked); }
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 2px;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 3px;
+                border-width: root.checked ? 0px : 2px;
+                border-color: P.outline;
+                background: root.checked ? P.accent : P.surface;
+                if root.checked : Path {
+                    width: 12px;
+                    height: 12px;
+                    viewbox-width: 12;
+                    viewbox-height: 12;
+                    commands: "M 2 6.5 L 5 9.5 L 10.5 3";
+                    stroke: P.on-accent;
+                    stroke-width: 2px;
+                    fill: transparent;
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            Text { text: root.text; color: P.text; font-size: 14px; font-weight: 600; wrap: word-wrap; }
+            if root.hint != "" : Text { text: root.hint; color: P.secondary; font-size: 12px; wrap: word-wrap; }
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.checked = !root.checked; root.toggled(root.checked); }
+    }
+}
+
+component Title inherits Text {
+    color: P.text;
+    font-size: 20px;
+    font-weight: 700;
+    wrap: word-wrap;
+}
+
+component Body inherits Text {
+    color: P.secondary;
+    font-size: 14px;
+    wrap: word-wrap;
+}
+
+component Bar inherits Rectangle {
+    in property <float> value;
+    height: 6px;
+    border-radius: 3px;
+    background: P.rule;
+    Rectangle {
+        x: 0;
+        width: parent.width * Math.clamp(root.value, 0, 1);
+        height: parent.height;
+        border-radius: 3px;
+        background: P.accent;
+    }
+}
+
+export component Wizard inherits Window {
+    title: root.mode == 0 ? "Установка ZeroDB" : "Удаление ZeroDB";
+    icon: @image-url("../../app-slint/assets/app-icon/icon-256.png");
+    default-font-family: "Segoe UI";
+    width: 640px;
+    height: 460px;
+    background: P.canvas;
+
+    // 0 — установка, 1 — удаление
+    in property <int> mode: 0;
+    // установка: 0 приветствие, 1 папка, 2 адаптеры, 3 ход, 4 готово; удаление: 10 вопрос, 11 ход, 12 готово;
+    // 5 — ошибка
+    in-out property <int> page: 0;
+    in property <string> version;
+    in property <bool> updating: false;
+    in-out property <string> install-dir;
+    in-out property <bool> desktop-shortcut: true;
+    in-out property <bool> start-shortcut: true;
+    in-out property <bool> adapters: false;
+    in property <bool> adapters-installed: false;
+    in-out property <bool> launch: true;
+    in-out property <bool> remove-data: false;
+    in property <string> data-dir;
+    in property <float> progress: 0;
+    in property <string> progress-text;
+    in property <string> error-text;
+    // ошибка из-за запущенного ZeroDB: кнопка «Повторить»
+    in property <bool> can-retry: false;
+    in property <string> done-note;
+
+    callback browse();
+    callback start-install();
+    callback start-uninstall();
+    callback retry();
+    callback finish();
+    callback cancel();
+
+    property <bool> busy: root.page == 3 || root.page == 11;
+    property <int> step: root.page <= 2 ? root.page + 1 : 0;
+
+    // ----- шапка
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: 72px;
+        background: P.surface;
+        HorizontalLayout {
+            padding-left: 28px;
+            padding-right: 28px;
+            spacing: 14px;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../../app-slint/assets/app-icon/icon-256.png");
+                    width: 36px;
+                    height: 36px;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text { text: "ZeroDB " + root.version; color: P.text; font-size: 16px; font-weight: 700; }
+                Text {
+                    text: root.mode == 1 ? "Удаление" : (root.updating ? "Обновление" : "Установка") + " для текущего пользователя";
+                    color: P.secondary;
+                    font-size: 12px;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.mode == 0 && root.step > 0 : VerticalLayout {
+                alignment: center;
+                Text { text: "Шаг " + root.step + " из 3"; color: P.secondary; font-size: 12px; }
+            }
+        }
+        Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: P.rule; }
+    }
+
+    // ----- содержимое
+    content := Rectangle {
+        x: 0;
+        y: 72px;
+        width: root.width;
+        height: root.height - 72px - 68px;
+
+        if root.page == 0 : VerticalLayout {
+            padding: 28px;
+            spacing: 12px;
+            Title { text: root.updating ? "Обновление ZeroDB" : "Добро пожаловать в ZeroDB"; }
+            Body {
+                text: root.updating
+                    ? "Будет установлена версия " + root.version + " поверх текущей. Фонотека, плейлисты и настройки останутся на месте."
+                    : "Музыкальный плеер для вашей фонотеки и сетевых источников. Мастер установит ZeroDB для текущего пользователя — права администратора не нужны.";
+            }
+            Body { text: "Нажмите «Далее», чтобы продолжить."; }
+            Rectangle { vertical-stretch: 1; }
+        }
+
+        if root.page == 1 : VerticalLayout {
+            padding: 28px;
+            spacing: 14px;
+            Title { text: "Куда установить"; }
+            Body { text: "Папку можно оставить как есть. Фонотека хранится отдельно и при обновлении не трогается."; }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 36px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: P.outline;
+                    background: P.surface;
+                    dir := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text <=> root.install-dir;
+                        color: P.text;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accessible-label: "Папка установки";
+                    }
+                }
+                Btn { text: "Обзор…"; clicked => { root.browse(); } }
+            }
+            Rectangle { height: 4px; }
+            Check { text: "Ярлык на рабочем столе"; checked <=> root.desktop-shortcut; }
+            Check { text: "Ярлык в меню «Пуск»"; checked <=> root.start-shortcut; }
+            Rectangle { vertical-stretch: 1; }
+        }
+
+        if root.page == 2 : VerticalLayout {
+            padding: 28px;
+            spacing: 14px;
+            Title { text: "Дополнительно: YouTube и SoundCloud"; }
+            Body { text: "ZeroDB работает и без этого: локальная фонотека, Navidrome, Jamendo, Internet Archive, Audius. Отметьте, если хотите искать и слушать музыку из YouTube и SoundCloud."; }
+            Check {
+                text: root.adapters-installed ? "YouTube и SoundCloud (уже установлено, обновить)" : "YouTube и SoundCloud";
+                hint: "Скачать yt-dlp и deno с GitHub (около 60 МБ) и подключить адаптер. Аккаунт не нужен; вход в YouTube — по желанию, в настройках ZeroDB.";
+                checked <=> root.adapters;
+            }
+            if root.adapters : Rectangle {
+                border-radius: 4px;
+                background: P.warn-bg;
+                VerticalLayout {
+                    padding: 12px;
+                    Text {
+                        text: "Это сторонние программы. Слушать YouTube и SoundCloud через них может быть против правил этих сервисов; возможна блокировка аккаунта или адреса. SoundCloud — только слушать, без сохранения офлайн.";
+                        color: P.text;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+
+        if root.page == 3 || root.page == 11 : VerticalLayout {
+            padding: 28px;
+            spacing: 14px;
+            Title { text: root.page == 3 ? (root.updating ? "Обновление…" : "Установка…") : "Удаление…"; }
+            Rectangle { height: 8px; }
+            Bar { value: root.progress; }
+            Body { text: root.progress-text; }
+            Rectangle { vertical-stretch: 1; }
+        }
+
+        if root.page == 4 : VerticalLayout {
+            padding: 28px;
+            spacing: 14px;
+            Title { text: root.updating ? "ZeroDB обновлён" : "ZeroDB установлен"; }
+            Body { text: root.done-note != "" ? root.done-note : "Всё готово."; }
+            Check { text: "Запустить ZeroDB"; checked <=> root.launch; }
+            Rectangle { vertical-stretch: 1; }
+        }
+
+        if root.page == 5 : VerticalLayout {
+            padding: 28px;
+            spacing: 14px;
+            Title { text: "Не получилось"; color: P.error; }
+            Body { text: root.error-text; color: P.text; }
+            Rectangle { vertical-stretch: 1; }
+        }
+
+        if root.page == 10 : VerticalLayout {
+            padding: 28px;
+            spacing: 14px;
+            Title { text: "Удалить ZeroDB?"; }
+            Body { text: "Будут удалены программа, ярлыки и адаптеры из папки:"; }
+            Text { text: root.install-dir; color: P.text; font-size: 13px; overflow: elide; }
+            Check {
+                text: "Удалить также фонотеку, плейлисты, настройки и кеш";
+                hint: root.data-dir + ". Музыкальные файлы в ваших папках не удаляются.";
+                checked <=> root.remove-data;
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+
+        if root.page == 12 : VerticalLayout {
+            padding: 28px;
+            spacing: 14px;
+            Title { text: "ZeroDB удалён"; }
+            Body { text: root.done-note != "" ? root.done-note : "Спасибо, что пользовались ZeroDB."; }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+
+    // ----- нижняя панель
+    Rectangle {
+        x: 0;
+        y: root.height - 68px;
+        width: root.width;
+        height: 68px;
+        background: P.surface;
+        Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: P.rule; }
+        HorizontalLayout {
+            padding-left: 28px;
+            padding-right: 28px;
+            padding-top: 16px;
+            padding-bottom: 16px;
+            spacing: 8px;
+            alignment: end;
+
+            if root.page == 1 || root.page == 2 : Btn {
+                text: "Назад";
+                clicked => { root.page -= 1; }
+            }
+            if root.page == 0 || root.page == 1 : Btn {
+                text: "Далее";
+                primary: true;
+                enabled: root.page != 1 || root.install-dir != "";
+                clicked => { root.page += 1; }
+            }
+            if root.page == 2 : Btn {
+                text: root.updating ? "Обновить" : "Установить";
+                primary: true;
+                clicked => { root.start-install(); }
+            }
+            if root.page == 10 : Btn {
+                text: "Удалить";
+                primary: true;
+                clicked => { root.start-uninstall(); }
+            }
+            if root.page == 5 && root.can-retry : Btn {
+                text: "Повторить";
+                primary: true;
+                clicked => { root.retry(); }
+            }
+            if root.page == 4 || root.page == 12 : Btn {
+                text: "Готово";
+                primary: true;
+                clicked => { root.finish(); }
+            }
+            if root.page == 5 : Btn {
+                text: "Закрыть";
+                clicked => { root.cancel(); }
+            }
+            if root.page == 0 || root.page == 1 || root.page == 2 || root.page == 10 : Btn {
+                text: "Отмена";
+                clicked => { root.cancel(); }
+            }
+        }
+    }
+}

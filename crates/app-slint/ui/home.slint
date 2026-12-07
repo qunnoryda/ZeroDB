@@ -1,0 +1,752 @@
+// Экран «Главная»: поиск по центру, недавние плейлисты, исполнители (ряд с листанием),
+// лайкнутые и недавние песни (свёрнуто — 5 плиток, раскрыто — список строк).
+
+import { TrackRowData, ArtistData, PlaylistTileData } from "types.slint";
+import { Palette, Layout, Type, Fonts, Motion, CoverSync, TrackCols } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, IconButton, SearchField, TrackRow, Cover, CircleMask, EmptyState, Icon } from "components.slint";
+import { TrackMenu, TrackTableHead } from "screens.slint";
+
+// Запрос обложки: когда плитка постоит на месте 120 мс (как AlbumTile).
+component CoverAsk {
+    in property <int> index;
+    callback ask(int);
+    property <int> epoch: CoverSync.epoch;
+    // однократный таймер: взводится свойством, после срабатывания гаснет
+    property <bool> armed: true;
+    function arm() {
+        root.armed = true;
+        t.restart();
+    }
+    changed epoch => { root.arm(); }
+    changed index => { root.arm(); }
+    t := Timer {
+        interval: 120ms;
+        running: root.armed;
+        triggered => {
+            root.armed = false;
+            root.ask(root.index);
+        }
+    }
+}
+
+// Заголовок раздела 32: название (h3), счётчик, шеврон-переключатель; справа ссылка.
+component SectionHead inherits Rectangle {
+    in property <string> title;
+    in property <string> count;
+    in property <bool> toggle: false;
+    in property <bool> open: false;
+    in property <string> link;
+    callback toggled();
+    callback link-clicked();
+
+    height: 32px;
+
+    head := Rectangle {
+        x: 0;
+        width: row.preferred-width + 16px;
+        height: parent.height;
+        border-radius: Layout.radius-s;
+        background: root.toggle && head-area.pressed ? Palette.pressed : (root.toggle && head-area.has-hover ? Palette.hover : Palette.canvas);
+        accessible-role: button;
+        accessible-label: root.title + (root.count != "" ? ", " + root.count : "") + (root.toggle ? (root.open ? ", развёрнуто" : ", свёрнуто") : "");
+        accessible-action-default => { if (root.toggle) { root.toggled(); } }
+        row := HorizontalLayout {
+            x: 8px;
+            spacing: 8px;
+            alignment: start;
+            Text {
+                text: root.title;
+                color: Palette.text;
+                font-size: Type.h3;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+            if root.count != "" : Text {
+                text: root.count;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                vertical-alignment: center;
+            }
+            if root.toggle : Icon {
+                source: root.open ? Icons.chevron-up : Icons.chevron-down;
+                colorize: Palette.secondary;
+                size: 16px;
+            }
+        }
+        head-area := TouchArea {
+            enabled: root.toggle;
+            mouse-cursor: root.toggle ? pointer : default;
+            clicked => { root.toggled(); }
+        }
+    }
+
+    if root.link != "" : Rectangle {
+        x: parent.width - self.width;
+        width: link-row.preferred-width + 16px;
+        height: parent.height;
+        border-radius: Layout.radius-s;
+        background: link-area.has-hover ? Palette.hover : Palette.canvas;
+        accessible-role: button;
+        accessible-label: root.link;
+        accessible-action-default => { root.link-clicked(); }
+        link-row := HorizontalLayout {
+            x: 8px;
+            spacing: 4px;
+            Text {
+                text: root.link;
+                color: Palette.accent;
+                font-size: Type.body;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+            Icon {
+                source: Icons.chevron-right;
+                colorize: Palette.accent;
+                size: 16px;
+            }
+        }
+        link-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.link-clicked(); }
+        }
+    }
+}
+
+// Плитка 144: обложка 128 + название + подпись. Hover — заливка и кнопка «Играть» в углу обложки.
+component HomeTile inherits Rectangle {
+    in property <int> index;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    in property <bool> playlist-icon: false;   // заглушка без обложки — значок плейлиста
+    in property <bool> heart: false;
+    in property <string> source;   // бейдж источника: «YouTube»/«SoundCloud» — значок в углу обложки
+    in property <bool> playing: false;
+    in property <bool> show-play: true;
+    callback clicked();
+    callback play();
+    callback menu-requested(length, length);
+    callback cover-requested(int);
+
+    width: 144px;
+    height: root.subtitle != "" ? 188px : 168px;
+    border-radius: Layout.radius-m;
+    background: area.has-hover ? Palette.hover : Palette.canvas;
+    animate background { duration: Motion.hover; easing: linear; }
+    accessible-role: button;
+    accessible-label: root.title + (root.subtitle != "" ? " — " + root.subtitle : "") + (root.heart ? ", в избранном" : "");
+    accessible-action-default => { root.clicked(); }
+
+    CoverAsk {
+        index: root.index;
+        ask(i) => { root.cover-requested(i); }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                root.menu-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    Cover {
+        x: 8px;
+        y: 8px;
+        width: 128px;
+        height: 128px;
+        source: root.cover;
+        has-image: root.has-cover;
+        radius: 4px;
+        icon-size: 40px;
+        source-mark: root.source;
+    }
+    if !root.has-cover && root.playlist-icon : Rectangle {
+        x: 8px;
+        y: 8px;
+        width: 128px;
+        height: 128px;
+        border-radius: 4px;
+        background: Palette.pressed;
+        Image {
+            source: Icons.list-music;
+            colorize: Palette.secondary;
+            width: 40px;
+            height: 40px;
+        }
+    }
+    if root.heart : Rectangle {
+        x: 8px + 96px;
+        y: 8px + 8px;
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: Palette.surface;
+        Image {
+            source: Icons.heart-filled;
+            colorize: Palette.accent;
+            width: 14px;
+            height: 14px;
+        }
+    }
+    Rectangle {
+        visible: root.show-play && (area.has-hover || play-area.has-hover);
+        x: 8px + 80px;
+        y: 8px + 80px;
+        width: 40px;
+        height: 40px;
+        border-radius: 20px;
+        background: play-area.has-hover ? Palette.accent-hover : Palette.accent;
+        Image {
+            source: root.playing ? Icons.pause : Icons.play;
+            colorize: Palette.on-accent;
+            width: 18px;
+            height: 18px;
+        }
+        play-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.play(); }
+        }
+    }
+    Text {
+        x: 8px;
+        y: 8px + 128px + 6px;
+        width: 128px;
+        height: 20px;
+        text: root.title;
+        font-family: Fonts.meta;
+        color: root.playing ? Palette.accent : Palette.text;
+        font-size: Type.body;
+        font-weight: Type.semibold;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    if root.subtitle != "" : Text {
+        x: 8px;
+        y: 8px + 128px + 6px + 20px;
+        width: 128px;
+        height: 18px;
+        text: root.subtitle;
+        font-family: Fonts.meta;
+        color: Palette.secondary;
+        font-size: Type.cap;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+}
+
+// Плитка исполнителя 128: круглый аватар 112 + имя.
+component ArtistTile inherits Rectangle {
+    in property <int> index;
+    in property <string> name;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    callback clicked();
+    callback cover-requested(int);
+
+    width: 128px;
+    height: 160px;
+    border-radius: Layout.radius-m;
+    background: area.has-hover ? Palette.hover : Palette.canvas;
+    accessible-role: button;
+    accessible-label: root.name + ", исполнитель";
+    accessible-action-default => { root.clicked(); }
+
+    CoverAsk {
+        index: root.index;
+        ask(i) => { root.cover-requested(i); }
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        x: 8px;
+        y: 8px;
+        width: 112px;
+        height: 112px;
+        background: Palette.pressed;
+        if root.has-cover : Image {
+            source: root.cover;
+            width: parent.width;
+            height: parent.height;
+            image-fit: ImageFit.cover;
+        }
+        if !root.has-cover : Image {
+            source: Icons.mic;
+            colorize: Palette.secondary;
+            width: 40px;
+            height: 40px;
+        }
+        CircleMask {
+            size: 112px;
+            bg: root.background;
+        }
+    }
+    Text {
+        x: 4px;
+        y: 8px + 112px + 8px;
+        width: 120px;
+        height: 20px;
+        text: root.name;
+        font-family: Fonts.meta;
+        color: Palette.text;
+        font-size: Type.body;
+        horizontal-alignment: center;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+}
+
+// Круглая стрелка 36 поверх ряда исполнителей.
+component RowArrow inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    callback clicked();
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
+    border-width: 1px;
+    border-color: Palette.outline;
+    background: a.pressed ? Palette.pressed : (a.has-hover ? Palette.hover : Palette.surface);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Image {
+        source: root.icon;
+        colorize: Palette.text;
+        width: 20px;
+        height: 20px;
+    }
+    a := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Подвал раскрытого списка: «Показано N из M», «Показать ещё», «Свернуть».
+component ListFooter inherits Rectangle {
+    in property <int> shown;
+    in property <int> total;
+    callback more();
+    callback collapse();
+    height: 52px;
+    HorizontalLayout {
+        padding-left: 12px;
+        spacing: 8px;
+        alignment: start;
+        Text {
+            text: "Показано \{root.shown} из \{root.total}";
+            color: Palette.secondary;
+            font-size: Type.cap;
+            vertical-alignment: center;
+        }
+        if root.shown < root.total : VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Показать ещё";
+                kind: 1;
+                width: 172px;
+                clicked => { root.more(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Свернуть";
+                kind: 2;
+                has-icon: true;
+                icon: Icons.chevron-up;
+                width: 160px;
+                clicked => { root.collapse(); }
+            }
+        }
+    }
+}
+
+export component HomeScreen inherits Rectangle {
+    in property <[PlaylistTileData]> playlists;
+    in property <[ArtistData]> artists;
+    in property <[TrackRowData]> liked;
+    in property <[TrackRowData]> recent;
+    in property <bool> liked-open: false;
+    in property <bool> recent-open: false;
+    in property <int> liked-total: 0;
+    in property <int> recent-total: 0;
+    in property <int> track-count: 0;
+    in property <string> scan-status;
+    in property <bool> scanning: false;
+    in property <bool> online-metadata: false;
+
+    callback search-started(string);
+    callback open-playlist(int);
+    callback play-playlist(int);
+    callback show-playlists();
+    callback show-artists();
+    callback open-artist(int);
+    callback toggle-liked();
+    callback toggle-recent();
+    callback more-liked();
+    callback more-recent();
+    callback play-liked(int);
+    callback play-recent(int);
+    callback toggle-play();   // кнопка на плитке играющей песни — пауза/продолжить
+    callback open-favorites();
+    callback open-history();
+    callback toggle-favorite(int);
+    callback play-next-track(int);
+    callback enqueue-track(int);
+    callback refresh-metadata(int);
+    callback playlist-picker-requested(int, length, length);
+    callback request-cover(int, int);   // kind (0 плейлист, 1 исполнитель, 2 лайкнутая, 3 недавняя), индекс
+    callback add-folder();
+    callback open-sources();
+
+    background: Palette.canvas;
+    clip: true;
+    accessible-role: groupbox;
+    accessible-label: "Главная";
+
+    property <bool> all-empty: root.playlists.length == 0 && root.artists.length == 0 && root.liked.length == 0 && root.recent.length == 0;
+    // колонка: отступы 24 по бокам
+    property <length> col-w: root.width - 48px;
+    property <int> tiles: Math.max(1, Math.min(5, Math.floor((root.col-w + 16px) / 160px)));
+    property <int> row-mode: TrackCols.mode-for(root.col-w);
+    // ряд исполнителей: сдвиг (≤ 0) и его предел
+    property <length> artists-x: 0px;
+    property <length> artists-min-x: Math.min(0px, root.col-w - root.artists.length * 144px + 16px);
+    property <string> query;
+
+    property <int> menu-id: -1;
+    property <length> menu-x;
+    property <length> menu-y;
+    function open-menu(id: int, x: length, y: length) {
+        root.menu-id = id;
+        root.menu-x = x - root.absolute-position.x;
+        root.menu-y = y - root.absolute-position.y;
+        ctx-menu.show();
+    }
+    function scroll-artists(dir: int) {
+        // шаг — видимая ширина минус одна плитка, с прилипанием к границе плитки (шаг 144)
+        let step = Math.max(144px, Math.floor((root.col-w - 144px) / 144px) * 144px);
+        let target = root.artists-x - dir * step;
+        root.artists-x = Math.max(root.artists-min-x, Math.min(0px, Math.round(target / 144px) * 144px));
+        if (dir > 0 && root.artists-x < root.artists-min-x + 1px) {
+            root.artists-x = root.artists-min-x;
+        }
+    }
+
+    ctx-menu := TrackMenu {
+        x: root.menu-x;
+        y: root.menu-y;
+        play-next => { root.play-next-track(root.menu-id); }
+        enqueue => { root.enqueue-track(root.menu-id); }
+        playlist-item: true;
+        playlist-requested => {
+            root.playlist-picker-requested(root.menu-id, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+        }
+        online-metadata: root.online-metadata;
+        refresh-metadata => { root.refresh-metadata(root.menu-id); }
+    }
+
+    // ---------- топбар 64: заголовок слева (при ширине ≥ 800), поиск по центру
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: Layout.topbar-h;
+        background: Palette.canvas;
+        if root.width >= 800px : Text {
+            x: 32px;
+            height: parent.height;
+            text: "Главная";
+            color: Palette.text;
+            font-size: Type.h2;
+            font-weight: Type.semibold;
+            vertical-alignment: center;
+        }
+        SearchField {
+            width: root.width - 48px < 280px ? root.width - 48px : Math.min(520px, root.width - 48px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            placeholder: "Поиск по фонотеке и сетевым источникам";
+            text <=> root.query;
+            edited(t) => {
+                if (t != "") {
+                    root.search-started(t);
+                    root.query = "";
+                }
+            }
+        }
+    }
+
+    if root.all-empty : EmptyState {
+        x: 0;
+        y: Layout.topbar-h;
+        width: root.width;
+        height: root.height - Layout.topbar-h;
+        icon: Icons.house;
+        title: root.scanning ? "Сканирование…" : "Здесь появится ваша музыка";
+        body: root.scanning ? root.scan-status : "Добавьте папку с музыкой — и на главной появятся недавние плейлисты, исполнители и любимые песни. Пока можно найти трек в сетевых источниках: поиск — вверху.";
+        Button {
+            text: "Добавить папку с музыкой";
+            kind: 0;
+            has-icon: true;
+            icon: Icons.folder-plus;
+            width: 284px;
+            clicked => { root.add-folder(); }
+        }
+        Button {
+            text: "Подключить источник";
+            kind: 1;
+            width: 224px;
+            clicked => { root.open-sources(); }
+        }
+    }
+
+    if !root.all-empty : flick := Flickable {
+        x: 0;
+        y: Layout.topbar-h;
+        width: root.width;
+        height: root.height - Layout.topbar-h;
+        content-width: self.width;
+        content-height: col.preferred-height;
+        changed content-y => { Motion.scroll-tick += 1; }
+
+        col := VerticalLayout {
+            width: flick.width;
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 8px;
+            padding-bottom: 24px;
+            spacing: 24px;
+            alignment: start;
+
+            // ---------- Недавние плейлисты
+            if root.playlists.length > 0 : VerticalLayout {
+                spacing: 8px;
+                SectionHead {
+                    title: "Недавние плейлисты";
+                    link: "Все";
+                    link-clicked => { root.show-playlists(); }
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    alignment: start;
+                    height: 168px;
+                    for p[i] in root.playlists : HomeTile {
+                        visible: i < root.tiles;
+                        width: i < root.tiles ? 144px : 0px;
+                        index: i;
+                        title: p.name;
+                        subtitle: "";
+                        cover: p.cover;
+                        has-cover: p.has-cover;
+                        playlist-icon: true;
+                        show-play: true;
+                        clicked => { root.open-playlist(p.id); }
+                        play => { root.play-playlist(p.id); }
+                        cover-requested(idx) => { root.request-cover(0, idx); }
+                    }
+                }
+            }
+
+            // ---------- Исполнители: один ряд, листается стрелками
+            if root.artists.length > 0 : VerticalLayout {
+                spacing: 8px;
+                SectionHead {
+                    title: "Исполнители";
+                    link: "Все";
+                    link-clicked => { root.show-artists(); }
+                }
+                Rectangle {
+                    height: 160px;
+                    clip: true;
+                    // Shift+колесо и горизонтальная прокрутка листают ряд; обычное колесо — страницу
+                    TouchArea {
+                        scroll-event(e) => {
+                            let d = e.delta-x != 0px ? e.delta-x : (e.modifiers.shift ? e.delta-y : 0px);
+                            if (d == 0px) {
+                                return reject;
+                            }
+                            root.artists-x = Math.max(root.artists-min-x, Math.min(0px, root.artists-x + d));
+                            return accept;
+                        }
+                    }
+                    HorizontalLayout {
+                        x: root.artists-x;
+                        y: 0;
+                        width: root.artists.length * 144px;
+                        spacing: 16px;
+                        alignment: start;
+                        for a[i] in root.artists : ArtistTile {
+                            index: i;
+                            name: a.name;
+                            cover: a.cover;
+                            has-cover: a.has-cover;
+                            clicked => { root.open-artist(i); }
+                            cover-requested(idx) => { root.request-cover(1, idx); }
+                        }
+                    }
+                    if root.artists-x < 0px : RowArrow {
+                        x: 0;
+                        y: 8px + 56px - 18px;
+                        icon: Icons.chevron-left;
+                        label: "Предыдущие исполнители";
+                        clicked => { root.scroll-artists(-1); }
+                    }
+                    if root.artists-x > root.artists-min-x : RowArrow {
+                        x: parent.width - 36px;
+                        y: 8px + 56px - 18px;
+                        icon: Icons.chevron-right;
+                        label: "Следующие исполнители";
+                        clicked => { root.scroll-artists(1); }
+                    }
+                }
+            }
+
+            // ---------- Лайкнутые песни
+            if root.liked.length > 0 : liked-sec := VerticalLayout {
+                spacing: 8px;
+                SectionHead {
+                    title: "Лайкнутые песни";
+                    count: root.liked-total;
+                    toggle: true;
+                    open: root.liked-open;
+                    link: root.liked-open ? "Открыть «Избранное»" : "";
+                    toggled => {
+                        let opening = !root.liked-open;
+                        root.toggle-liked();
+                        // при раскрытии — заголовок раздела к верхней кромке области прокрутки
+                        if (opening) {
+                            flick.content-y = Math.max(flick.height - flick.content-height, -liked-sec.y + 8px);
+                        }
+                    }
+                    link-clicked => { root.open-favorites(); }
+                }
+                if !root.liked-open : HorizontalLayout {
+                    spacing: 16px;
+                    alignment: start;
+                    height: 188px;
+                    for t[i] in root.liked : HomeTile {
+                        visible: i < root.tiles;
+                        width: i < root.tiles ? 144px : 0px;
+                        index: i;
+                        title: t.title;
+                        subtitle: t.artist;
+                        cover: t.cover;
+                        has-cover: t.has-cover;
+                        heart: true;
+                        source: t.source;
+                        playing: t.playing;
+                        clicked => { root.play-liked(i); }
+                        play => { if (t.playing) { root.toggle-play(); } else { root.play-liked(i); } }
+                        menu-requested(x, y) => { root.open-menu(t.recording-id, x, y); }
+                        cover-requested(idx) => { root.request-cover(2, idx); }
+                    }
+                }
+                if root.liked-open : VerticalLayout {
+                    TrackTableHead { mode: root.row-mode; }
+                    for t[i] in root.liked : TrackRow {
+                        mode: root.row-mode;
+                        index: i;
+                        recording-id: t.recording-id;
+                        title: t.title;
+                        artist: t.artist;
+                        album: t.album;
+                        duration: t.duration;
+                        cover: t.cover;
+                        has-cover: t.has-cover;
+                        source: t.source;
+                        favorite: t.favorite;
+                        playing: t.playing;
+                        want-cover: true;
+                        base: Palette.canvas;
+                        play => { root.play-liked(i); }
+                        favorite-clicked(id) => { root.toggle-favorite(id); }
+                        menu-requested(id, x, y) => { root.open-menu(id, x, y); }
+                        cover-requested(idx) => { root.request-cover(2, idx); }
+                    }
+                    ListFooter {
+                        shown: root.liked.length;
+                        total: root.liked-total;
+                        more => { root.more-liked(); }
+                        collapse => { root.toggle-liked(); }
+                    }
+                }
+            }
+
+            // ---------- Недавние песни
+            if root.recent.length > 0 : recent-sec := VerticalLayout {
+                spacing: 8px;
+                SectionHead {
+                    title: "Недавние песни";
+                    toggle: true;
+                    open: root.recent-open;
+                    link: root.recent-open ? "Открыть «Историю»" : "";
+                    toggled => {
+                        let opening = !root.recent-open;
+                        root.toggle-recent();
+                        if (opening) {
+                            flick.content-y = Math.max(flick.height - flick.content-height, -recent-sec.y + 8px);
+                        }
+                    }
+                    link-clicked => { root.open-history(); }
+                }
+                if !root.recent-open : HorizontalLayout {
+                    spacing: 16px;
+                    alignment: start;
+                    height: 188px;
+                    for t[i] in root.recent : HomeTile {
+                        visible: i < root.tiles;
+                        width: i < root.tiles ? 144px : 0px;
+                        index: i;
+                        title: t.title;
+                        subtitle: t.artist;
+                        cover: t.cover;
+                        has-cover: t.has-cover;
+                        playing: t.playing;
+                        source: t.source;
+                        clicked => { root.play-recent(i); }
+                        play => { if (t.playing) { root.toggle-play(); } else { root.play-recent(i); } }
+                        menu-requested(x, y) => { root.open-menu(t.recording-id, x, y); }
+                        cover-requested(idx) => { root.request-cover(3, idx); }
+                    }
+                }
+                if root.recent-open : VerticalLayout {
+                    TrackTableHead { mode: root.row-mode; }
+                    for t[i] in root.recent : TrackRow {
+                        mode: root.row-mode;
+                        index: i;
+                        recording-id: t.recording-id;
+                        title: t.title;
+                        artist: t.artist;
+                        album: t.album;
+                        duration: t.duration;
+                        cover: t.cover;
+                        has-cover: t.has-cover;
+                        source: t.source;
+                        favorite: t.favorite;
+                        playing: t.playing;
+                        want-cover: true;
+                        base: Palette.canvas;
+                        play => { root.play-recent(i); }
+                        favorite-clicked(id) => { root.toggle-favorite(id); }
+                        menu-requested(id, x, y) => { root.open-menu(id, x, y); }
+                        cover-requested(idx) => { root.request-cover(3, idx); }
+                    }
+                    ListFooter {
+                        shown: root.recent.length;
+                        total: root.recent-total;
+                        more => { root.more-recent(); }
+                        collapse => { root.toggle-recent(); }
+                    }
+                }
+            }
+        }
+    }
+}

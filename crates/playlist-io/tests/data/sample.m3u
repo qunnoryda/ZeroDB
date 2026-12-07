@@ -1,0 +1,14 @@
+#EXTM3U
+#PLAYLIST:Вечерний микс
+#EXTINF:215,Artist One - Song Alpha
+#EXTALB:Album A
+F:\Music\Artist One\alpha.mp3
+#EXTINF:-1,Beta Only Title
+..\..\Music\beta.flac
+#EXTINF:187.5 tvg-id="x",Gamma - Gamma Song
+file:///F:/Music/Gamma%20Dir/gamma.ogg
+#EXTART:Delta Artist
+#EXTINF:-1,Delta Track
+https://example.com/stream/delta.mp3
+#EXTINF:200,Epsilon - Eps
+F:/Music/eps.m4a

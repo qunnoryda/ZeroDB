@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<playlist version="1" xmlns="http://xspf.org/ns/0/">
+  <title>Rock &amp; Roll &#1051;</title>
+  <trackList>
+    <track>
+      <location>file:///F:/Music/Rock%20Dir/one.mp3</location>
+      <title>Tom &amp; Jerry</title>
+      <creator>Band &lt;X&gt;</creator>
+      <album>Live</album>
+      <duration>215000</duration>
+      <identifier>isrc:GBUM70000001</identifier>
+    </track>
+    <track>
+      <location>relative/two.flac</location>
+      <title>Second</title>
+    </track>
+    <track>
+      <location>https://example.com/three.mp3</location>
+      <title>Three</title>
+    </track>
+    <track>
+      <creator>Nobody</creator>
+    </track>
+  </trackList>
+</playlist>

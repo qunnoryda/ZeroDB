@@ -1,0 +1,1578 @@
+//! Обогащение метаданных из сети.
+//!
+//! Структура:
+//! - [`MetadataSource`] — сетевые запросы (примитивы). Боевая реализация [`HttpSource`] оборачивает
+//!   клиенты крейта `metadata`; в тестах подставляется фейк. Кеш и стратегия живут в ядре.
+//! - [`find_lyrics`] и [`find_cover`] — конвейеры: сначала кеш (снимок `metadata_cache`, который
+//!   актор подготовил заранее), затем сеть. Результаты сети возвращаются как [`CachePut`].
+//! - [`Enricher`] — выделенный поток. Принимает задания из двух очередей (срочная для текущего трека,
+//!   фоновая — по одному заданию), выполняет их и отдаёт [`EnrichResult`] актору через `sink`.
+//!   Поток не владеет базой: все чтения и записи делает актор.
+//! - Эпоха (`epoch`): при выключении настройки или её переключении актор увеличивает эпоху.
+//!   Задания старой эпохи worker пропускает, а результаты старой эпохи актор не применяет к записям.
+
+use std::cmp::{Ordering, Reverse};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use core_model::RecordingId;
+use metadata::deezer::DzTrack;
+use metadata::itunes::ItTrack;
+use metadata::lrclib::parse_lrc;
+use metadata::musicbrainz::MbRecording;
+use metadata::{
+    Candidate, CoverArtArchive, DOUBTFUL_THRESHOLD, Deezer, Genius, GeniusSong, Http, Itunes, LyricsOvh, Lrclib,
+    MatchResult, MusicBrainz, NeSong, Netease, TrackQuery, Verdict, evaluate, match_score, normalize,
+};
+use providers::covers::CoverStore;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+/// Срок годности ответа сервиса и текста песни: 30 дней.
+pub const CACHE_TTL_MS: i64 = 30 * 24 * 3600 * 1000;
+
+pub const SVC_MUSICBRAINZ: &str = "musicbrainz";
+pub const SVC_DEEZER: &str = "deezer";
+pub const SVC_ITUNES: &str = "itunes";
+pub const SVC_LRCLIB: &str = "lrclib";
+pub const SVC_GENIUS: &str = "genius";
+pub const SVC_NETEASE: &str = "netease";
+pub const SVC_LYRICS_OVH: &str = "lyrics_ovh";
+
+/// Имена источников для `metadata_origin`; совпадают с вариантами `MetadataOrigin`.
+pub const SOURCE_CAA: &str = "CoverArtArchive";
+pub const SOURCE_DEEZER: &str = "DeezerPublic";
+pub const SOURCE_ITUNES: &str = "ITunesSearch";
+pub const SOURCE_LRCLIB: &str = "LRCLIB";
+pub const SOURCE_MUSICBRAINZ: &str = "MusicBrainz";
+/// Текст и обложка из Genius (не входит в `MetadataOrigin`: строка пишется как есть).
+pub const SOURCE_GENIUS: &str = "Genius";
+/// Текст из NetEase Cloud Music (синхронизированный LRC или обычный текст).
+pub const SOURCE_NETEASE: &str = "NetEase";
+/// Текст из lyrics.ovh (только обычный текст).
+pub const SOURCE_LYRICS_OVH: &str = "lyrics.ovh";
+
+/// Минимальный счёт совпадения с Genius. У Genius нет длительности, поэтому идеальное
+/// название и исполнитель дают не больше 0.8; 0.75 отсекает слабые совпадения.
+const GENIUS_MIN_SCORE: f32 = 0.75;
+/// Сколько вариантов запроса максимум отдаём в сеть за одно задание.
+const MAX_VARIANTS: usize = 6;
+/// Сколько лучших вариантов запроса текста опрашиваем параллельно (каждый — по всем источникам).
+const LYRICS_VARIANTS: usize = 2;
+/// Срок ожидания ответов источников текста. Ответ позже срока игнорируется.
+pub const LYRICS_DEADLINE: Duration = Duration::from_secs(8);
+
+/// Снимок свежих ответов из кеша: (сервис, ключ) → JSON.
+pub type Snapshot = HashMap<(String, String), String>;
+
+/// Ответ сервиса, который нужно записать в `metadata_cache`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CachePut {
+    pub service: &'static str,
+    pub key: String,
+    pub body: String,
+}
+
+/// Варианты пар (название, исполнитель) для сетевых запросов, от точного к менее точному.
+/// Не больше [`MAX_VARIANTS`].
+///
+/// Подпись «Неизвестный исполнитель» — не имя, в запросы она не идёт. Из названия убираем шум
+/// YouTube/SoundCloud (см. [`strip_noise_brackets`]), хвост « | …», «feat./ft. X»; исполнителю
+/// срезаем « - Topic». Если исполнителя нет, а название похоже на «A - B», пробуем обе пары
+/// (сначала «A — исполнитель», затем «B — исполнитель»). Если исполнитель есть, а в названии
+/// тоже есть « - », это может быть «Исполнитель - Название» от загрузчика: берём обе пары
+/// из названия, затем очищенное название с исходным исполнителем.
+pub fn title_artist_variants(title: &str, artist: &str) -> Vec<(String, String)> {
+    let raw = title.trim();
+    let base = strip_noise_brackets(cut_pipe(raw));
+    let base = base.trim();
+    let whole = clean_piece(base);
+    let artist = clean_artist(artist);
+    let split = split_dash(base)
+        .map(|(l, r)| (clean_piece(l), clean_piece(r)))
+        .filter(|(l, r)| !l.is_empty() && !r.is_empty());
+
+    let mut out: Vec<(String, String)> = Vec::new();
+    if artist.is_empty() {
+        match split {
+            Some((l, r)) => {
+                push_variant(&mut out, &r, &l);
+                push_variant(&mut out, &l, &r);
+            }
+            None => push_variant(&mut out, &whole, ""),
+        }
+    } else {
+        if let Some((l, r)) = &split {
+            push_variant(&mut out, l, r);
+            push_variant(&mut out, r, l);
+        }
+        push_variant(&mut out, &whole, &artist);
+        if out.is_empty() {
+            // Название состояло только из шума: отдаём как есть, лучше, чем ничего.
+            push_variant(&mut out, raw, &artist);
+        }
+    }
+    out.truncate(MAX_VARIANTS);
+    out
+}
+
+fn push_variant(out: &mut Vec<(String, String)>, title: &str, artist: &str) {
+    if !title.is_empty() && !out.iter().any(|(t, a)| t == title && a == artist) {
+        out.push((title.to_owned(), artist.to_owned()));
+    }
+}
+
+/// Исполнитель для запроса: без подписи «Неизвестный исполнитель», без « - Topic» и обрамления.
+fn clean_artist(artist: &str) -> String {
+    let a = artist.trim();
+    if a == providers::local::UNKNOWN_ARTIST {
+        return String::new();
+    }
+    let a = a.strip_suffix(" - Topic").or_else(|| a.strip_suffix(" – Topic")).unwrap_or(a);
+    clean_piece(a)
+}
+
+/// Отрезает хвост « | …» (часто «| Official Video» или название канала).
+fn cut_pipe(s: &str) -> &str {
+    s.split('|').next().unwrap_or(s)
+}
+
+/// Слова, по которым скобки считаются шумом и удаляются целиком (без учёта регистра).
+const NOISE_PHRASES: &[&str] = &[
+    "official video",
+    "official music video",
+    "official audio",
+    "official lyric video",
+    "lyric video",
+    "lyrics",
+    "lyric",
+    "audio",
+    "visualizer",
+    "visualiser",
+    "original version",
+    "original mix",
+    "remastered",
+    "remaster",
+    "hd",
+    "hq",
+    "explicit",
+    "feat",
+    "ft",
+    "featuring",
+];
+
+/// Удаляет скобочные группы `(…)` и `[…]`, содержащие шумовую фразу из [`NOISE_PHRASES`].
+/// Остальные скобки не трогаем: «(Live)» и «[Remix]» нужны для проверки версии.
+fn strip_noise_brackets(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(open) = rest.find(['(', '[']) {
+        out.push_str(&rest[..open]);
+        let close_ch = if rest.as_bytes()[open] == b'(' { ')' } else { ']' };
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(close_ch) else {
+            // Незакрытая скобка: хвост оставляем как есть.
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        if !is_noise_group(&after[..close]) {
+            out.push_str(&rest[open..=open + close + 1]);
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Совпадает ли содержимое скобок с шумовой фразой по целым словам.
+fn is_noise_group(inner: &str) -> bool {
+    let words: Vec<String> = inner
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let padded = format!(" {} ", words.join(" "));
+    NOISE_PHRASES.iter().any(|p| padded.contains(&format!(" {p} ")))
+}
+
+/// Делит по первому « - », « – » или « — » (любой из них). Пустые части не отбрасывает.
+fn split_dash(s: &str) -> Option<(&str, &str)> {
+    [" - ", " – ", " — "]
+        .iter()
+        .filter_map(|sep| s.find(sep).map(|at| (at, sep.len())))
+        .min_by_key(|(at, _)| *at)
+        .map(|(at, len)| (s[..at].trim(), s[at + len..].trim()))
+}
+
+/// Отрезает « feat.»/« ft.»/« featuring » и всё после них (исполнитель-гость не нужен), затем
+/// убирает обрамление и лишние пробелы.
+fn clean_piece(s: &str) -> String {
+    let lower = s.to_ascii_lowercase();
+    let cut = [" feat.", " feat ", " ft.", " ft ", " featuring "]
+        .iter()
+        .filter_map(|p| lower.find(p))
+        .min()
+        .unwrap_or(s.len());
+    let head = s[..cut].split_whitespace().collect::<Vec<_>>().join(" ");
+    trim_edges(&head).to_owned()
+}
+
+/// Срезает пробелы, кавычки и символы-пиктограммы (эмодзи, ♪, ★) по краям. Буквы любого
+/// алфавита, цифры и ASCII-знаки препинания остаются.
+fn trim_edges(s: &str) -> &str {
+    const QUOTES: &[char] = &['"', '\'', '`', '“', '”', '„', '«', '»', '‘', '’'];
+    s.trim_matches(|c: char| {
+        c.is_whitespace() || QUOTES.contains(&c) || (!c.is_alphanumeric() && !c.is_ascii() && !matches!(c, '¡' | '¿'))
+    })
+}
+
+/// Запрос текста песни.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LyricsQuery {
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub duration_ms: Option<u64>,
+}
+
+/// Текст песни в виде, пригодном для кеша и таблицы `lyrics`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LyricsSummary {
+    pub plain: Option<String>,
+    /// Сырой LRC.
+    pub synced: Option<String>,
+    pub instrumental: bool,
+    /// Источник, если это не LRCLIB (`SOURCE_GENIUS`, `SOURCE_NETEASE`, `SOURCE_LYRICS_OVH`); `None` значит LRCLIB.
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+/// Ответ одного источника текста вместе с записью, которую он вернул. По ней проверяется
+/// совпадение с запросом (название, исполнитель, длительность). Кешируется целиком.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LyricsCandidate {
+    pub title: String,
+    pub artist: String,
+    pub duration_ms: Option<u64>,
+    pub summary: LyricsSummary,
+}
+
+impl LyricsCandidate {
+    /// Кандидат без собственных метаданных: источник отвечает ровно на запрос.
+    fn of_query(q: &LyricsQuery, summary: LyricsSummary) -> Self {
+        Self { title: q.title.clone(), artist: q.artist.clone(), duration_ms: None, summary }
+    }
+}
+
+/// Сетевые примитивы обогащения. Методы берут `&self`: один источник делится между потоками
+/// (параллельный опрос источников текста). Состояние — только клиенты и общие лимиты запросов.
+pub trait MetadataSource: Send + Sync {
+    /// LRCLIB: только текст. Боевая реализация отдаёт и запись (см. [`MetadataSource::lyrics_lrclib`]).
+    fn lyrics(&self, q: &LyricsQuery) -> anyhow::Result<Option<LyricsSummary>>;
+    /// LRCLIB с записью (название, исполнитель, длительность) для проверки совпадения.
+    /// По умолчанию: текст из [`MetadataSource::lyrics`], совпадение считается по самому запросу.
+    fn lyrics_lrclib(&self, q: &LyricsQuery) -> anyhow::Result<Option<LyricsCandidate>> {
+        Ok(self.lyrics(q)?.map(|summary| LyricsCandidate::of_query(q, summary)))
+    }
+    /// NetEase Cloud Music: поиск песни, выбор лучшего совпадения и текст. По умолчанию — пусто.
+    fn lyrics_netease(&self, _q: &LyricsQuery) -> anyhow::Result<Option<LyricsCandidate>> {
+        Ok(None)
+    }
+    /// lyrics.ovh: текст по исполнителю и названию. По умолчанию — пусто.
+    fn lyrics_ovh(&self, _q: &LyricsQuery) -> anyhow::Result<Option<LyricsCandidate>> {
+        Ok(None)
+    }
+    fn mb_search(&self, title: &str, artist: &str, duration_ms: Option<u64>) -> anyhow::Result<Vec<MbRecording>>;
+    fn caa_front(&self, release_mbid: &str) -> anyhow::Result<Option<Vec<u8>>>;
+    fn dz_by_isrc(&self, isrc: &str) -> anyhow::Result<Option<DzTrack>>;
+    fn dz_search(&self, title: &str, artist: &str) -> anyhow::Result<Vec<DzTrack>>;
+    fn itunes_search(&self, title: &str, artist: &str) -> anyhow::Result<Vec<ItTrack>>;
+    /// Поиск песни в Genius (до 5 результатов).
+    fn genius_search(&self, title: &str, artist: &str) -> anyhow::Result<Vec<GeniusSong>>;
+    /// Текст песни со страницы Genius (обычный, без таймкодов).
+    fn genius_lyrics(&self, url: &str) -> anyhow::Result<Option<String>>;
+    /// Скачивает изображение по URL из ответа сервиса.
+    fn download(&self, url: &str) -> anyhow::Result<Option<Vec<u8>>>;
+}
+
+/// Боевая реализация поверх клиентов крейта `metadata` (с общими лимитами запросов).
+pub struct HttpSource {
+    http: Http,
+    mb: MusicBrainz,
+    caa: CoverArtArchive,
+    dz: Deezer,
+    it: Itunes,
+    lr: Lrclib,
+    ge: Genius,
+    ne: Netease,
+    ovh: LyricsOvh,
+}
+
+impl HttpSource {
+    pub fn new() -> Self {
+        let http = Http::new();
+        Self {
+            mb: MusicBrainz::new(http.clone()),
+            caa: CoverArtArchive::new(http.clone()),
+            dz: Deezer::new(http.clone()),
+            it: Itunes::new(http.clone()),
+            lr: Lrclib::new(http.clone()),
+            ge: Genius::new(http.clone()),
+            ne: Netease::new(http.clone()),
+            ovh: LyricsOvh::new(http.clone()),
+            http,
+        }
+    }
+}
+
+impl Default for HttpSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MetadataSource for HttpSource {
+    fn lyrics(&self, q: &LyricsQuery) -> anyhow::Result<Option<LyricsSummary>> {
+        Ok(self.lyrics_lrclib(q)?.map(|c| c.summary))
+    }
+    fn lyrics_lrclib(&self, q: &LyricsQuery) -> anyhow::Result<Option<LyricsCandidate>> {
+        let hit = self.lr.hit(&q.title, &q.artist, q.album.as_deref(), q.duration_ms)?;
+        Ok(hit.and_then(|h| {
+            let text = h.lyrics?;
+            Some(LyricsCandidate {
+                title: h.track_name,
+                artist: h.artist_name,
+                duration_ms: h.duration_ms,
+                summary: LyricsSummary { plain: text.plain, synced: text.synced, instrumental: text.instrumental, source: None },
+            })
+        }))
+    }
+    fn lyrics_netease(&self, q: &LyricsQuery) -> anyhow::Result<Option<LyricsCandidate>> {
+        let songs = self.ne.search_songs(&q.title, &q.artist)?;
+        let Some(song) = pick_netease(&songs, q) else {
+            return Ok(None);
+        };
+        let Some(lyric) = self.ne.lyric(song.id)? else {
+            return Ok(None);
+        };
+        Ok(Some(LyricsCandidate {
+            title: song.name.clone(),
+            artist: song.artist.clone(),
+            duration_ms: song.duration_ms,
+            summary: LyricsSummary {
+                plain: lyric.plain,
+                synced: lyric.synced,
+                instrumental: lyric.instrumental,
+                source: Some(SOURCE_NETEASE.to_owned()),
+            },
+        }))
+    }
+    fn lyrics_ovh(&self, q: &LyricsQuery) -> anyhow::Result<Option<LyricsCandidate>> {
+        // Сервис не отдаёт метаданных: кандидат совпадает с запросом (сверять не с чем).
+        Ok(self.ovh.lyrics(&q.title, &q.artist)?.map(|plain| LyricsCandidate {
+            title: q.title.clone(),
+            artist: q.artist.clone(),
+            duration_ms: None,
+            summary: LyricsSummary { plain: Some(plain), synced: None, instrumental: false, source: Some(SOURCE_LYRICS_OVH.to_owned()) },
+        }))
+    }
+    fn mb_search(&self, title: &str, artist: &str, duration_ms: Option<u64>) -> anyhow::Result<Vec<MbRecording>> {
+        Ok(self.mb.search_recordings(title, artist, duration_ms)?)
+    }
+    fn caa_front(&self, release_mbid: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(self.caa.front_cover(release_mbid, 500)?)
+    }
+    fn dz_by_isrc(&self, isrc: &str) -> anyhow::Result<Option<DzTrack>> {
+        Ok(self.dz.track_by_isrc(isrc)?)
+    }
+    fn dz_search(&self, title: &str, artist: &str) -> anyhow::Result<Vec<DzTrack>> {
+        Ok(self.dz.search_track(title, artist)?)
+    }
+    fn itunes_search(&self, title: &str, artist: &str) -> anyhow::Result<Vec<ItTrack>> {
+        Ok(self.it.search_song(title, artist)?)
+    }
+    fn genius_search(&self, title: &str, artist: &str) -> anyhow::Result<Vec<GeniusSong>> {
+        Ok(self.ge.search_song(title, artist)?)
+    }
+    fn genius_lyrics(&self, url: &str) -> anyhow::Result<Option<String>> {
+        Ok(self.ge.lyrics(url)?)
+    }
+    fn download(&self, url: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(self.http.get_image(url)?)
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Ключи кеша
+// ----------------------------------------------------------------------------
+
+fn mb_key(q: &TrackQuery) -> String {
+    let dur = q.duration_ms.map_or_else(|| "-".to_owned(), |d| d.to_string());
+    format!("search|{}|{}|{dur}", normalize(&q.title), normalize(&q.artist))
+}
+
+fn dz_isrc_key(isrc: &str) -> String {
+    format!("isrc|{}", isrc.to_ascii_uppercase())
+}
+
+fn dz_search_key(q: &TrackQuery) -> String {
+    format!("search|{}|{}", normalize(&q.title), normalize(&q.artist))
+}
+
+fn itunes_key(q: &TrackQuery) -> String {
+    format!("search|{}", normalize(&format!("{} {}", q.artist, q.title)))
+}
+
+fn lyrics_key(q: &LyricsQuery) -> String {
+    let secs = q.duration_ms.map_or_else(|| "-".to_owned(), |ms| ((ms + 500) / 1000).to_string());
+    format!(
+        "get|{}|{}|{}|{secs}",
+        normalize(&q.title),
+        normalize(&q.artist),
+        q.album.as_deref().map(normalize).unwrap_or_default()
+    )
+}
+
+/// Поиск Genius по названию и исполнителю (общий для обложки и текста).
+fn genius_search_key(title: &str, artist: &str) -> String {
+    format!("search|{}|{}", normalize(title), normalize(artist))
+}
+
+/// Текст песни Genius по названию и исполнителю (адрес страницы берётся из поиска).
+fn genius_lyrics_key(q: &LyricsQuery) -> String {
+    format!("lyrics|{}|{}", normalize(&q.title), normalize(&q.artist))
+}
+
+/// Ответ NetEase (поиск, выбор песни и текст) по названию, исполнителю и длительности.
+fn netease_key(q: &LyricsQuery) -> String {
+    let secs = q.duration_ms.map_or_else(|| "-".to_owned(), |ms| ((ms + 500) / 1000).to_string());
+    format!("lyrics|{}|{}|{secs}", normalize(&q.title), normalize(&q.artist))
+}
+
+/// Ответ lyrics.ovh по названию и исполнителю.
+fn ovh_key(q: &LyricsQuery) -> String {
+    format!("lyrics|{}|{}", normalize(&q.title), normalize(&q.artist))
+}
+
+/// Ключи, которые актор должен прочитать из кеша перед запуском конвейера обложки.
+pub fn cover_cache_keys(q: &TrackQuery) -> Vec<(&'static str, String)> {
+    let mut keys = vec![
+        (SVC_MUSICBRAINZ, mb_key(q)),
+        (SVC_DEEZER, dz_search_key(q)),
+        (SVC_ITUNES, itunes_key(q)),
+        (SVC_GENIUS, genius_search_key(&q.title, &q.artist)),
+    ];
+    if let Some(isrc) = q.isrc.as_deref().filter(|s| !s.is_empty()) {
+        keys.push((SVC_DEEZER, dz_isrc_key(isrc)));
+    }
+    keys
+}
+
+/// Ключ кеша текста песни (LRCLIB).
+pub fn lyrics_cache_key(q: &LyricsQuery) -> (&'static str, String) {
+    (SVC_LRCLIB, lyrics_key(q))
+}
+
+/// Все ключи кеша, которые нужны конвейеру текста: LRCLIB, Genius (поиск и текст), NetEase, lyrics.ovh.
+pub fn lyrics_cache_keys(q: &LyricsQuery) -> Vec<(&'static str, String)> {
+    vec![
+        (SVC_LRCLIB, lyrics_key(q)),
+        (SVC_GENIUS, genius_search_key(&q.title, &q.artist)),
+        (SVC_GENIUS, genius_lyrics_key(q)),
+        (SVC_NETEASE, netease_key(q)),
+        (SVC_LYRICS_OVH, ovh_key(q)),
+    ]
+}
+
+// ----------------------------------------------------------------------------
+// Конвейеры
+// ----------------------------------------------------------------------------
+
+/// Контекст одного задания: снимок кеша и накопленные записи для кеша.
+struct Ctx<'a> {
+    snapshot: &'a Snapshot,
+    puts: Vec<CachePut>,
+}
+
+/// Кеш-обёртка: снимок → иначе сеть; результат сети (даже пустой) попадает в `puts`.
+/// Ошибка сети не кешируется.
+fn cached<T>(
+    ctx: &mut Ctx<'_>,
+    service: &'static str,
+    key: String,
+    fetch: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T>
+where
+    T: Serialize + DeserializeOwned,
+{
+    if let Some(body) = ctx.snapshot.get(&(service.to_owned(), key.clone()))
+        && let Ok(value) = serde_json::from_str::<T>(body)
+    {
+        return Ok(value);
+    }
+    let value = fetch()?;
+    ctx.puts.push(CachePut { service, key, body: serde_json::to_string(&value)? });
+    Ok(value)
+}
+
+/// Ошибку одного шага логируем и идём дальше: сбой Deezer не должен мешать iTunes.
+fn attempt<T>(step: &str, result: anyhow::Result<T>) -> Option<T> {
+    match result {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::warn!("обогащение ({step}): {e:#}");
+            None
+        }
+    }
+}
+
+/// Лучший кандидат по `evaluate` (наибольший счёт).
+fn best_match<'a, T>(
+    items: &'a [T],
+    q: &TrackQuery,
+    to_candidate: impl Fn(&T) -> Candidate,
+) -> Option<(&'a T, MatchResult)> {
+    items
+        .iter()
+        .map(|it| (it, evaluate(q, &to_candidate(it))))
+        .max_by(|a, b| a.1.score.partial_cmp(&b.1.score).unwrap_or(Ordering::Equal))
+}
+
+/// Обложка, принятая в хранилище миниатюр.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredCover {
+    pub cover_key: String,
+    pub accent_rgb: u32,
+    pub source: &'static str,
+}
+
+/// Что именно нужно от конвейера: обложка и/или определение названия и исполнителя.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Want {
+    pub cover: bool,
+    pub identity: bool,
+}
+
+/// Название и исполнитель, которые источник подтвердил уверенным совпадением (вердикт Auto).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub title: String,
+    pub artist: String,
+    /// Имя источника для `metadata_origin` (`MusicBrainz`, `DeezerPublic`, `ITunesSearch`).
+    pub source: &'static str,
+}
+
+fn identity(title: &str, artist: &str, source: &'static str) -> Option<Identity> {
+    let (title, artist) = (title.trim(), artist.trim());
+    (!title.is_empty() && !artist.is_empty()).then(|| Identity { title: title.to_owned(), artist: artist.to_owned(), source })
+}
+
+/// Результат конвейера обложки.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CoverFound {
+    /// Обложка из сети (None — ни один источник не дал уверенного совпадения или картинки).
+    pub cover: Option<StoredCover>,
+    /// MBID записи MusicBrainz при уверенном совпадении.
+    pub mb_recording_id: Option<String>,
+    /// ISRC, полученный от источника при уверенном совпадении.
+    pub isrc: Option<String>,
+    /// Название и исполнитель из первого уверенного совпадения (только если запрошено `Want::identity`).
+    pub identity: Option<Identity>,
+    pub cache: Vec<CachePut>,
+}
+
+impl CoverFound {
+    /// Дополняет результат по следующему варианту запроса: первые найденные значения сохраняются.
+    fn absorb(&mut self, attempt: CoverFound) {
+        if self.cover.is_none() {
+            self.cover = attempt.cover;
+        }
+        if self.mb_recording_id.is_none() {
+            self.mb_recording_id = attempt.mb_recording_id;
+        }
+        if self.isrc.is_none() {
+            self.isrc = attempt.isrc;
+        }
+        if self.identity.is_none() {
+            self.identity = attempt.identity;
+        }
+    }
+}
+
+fn store_image(store: &CoverStore, bytes: Option<Vec<u8>>, source: &'static str) -> Option<StoredCover> {
+    let bytes = bytes?;
+    match store.store(&bytes) {
+        Ok((key, accent)) => Some(StoredCover { cover_key: key.0, accent_rgb: accent, source }),
+        Err(e) => {
+            log::warn!("обложка из {source} не принята: {e:#}");
+            None
+        }
+    }
+}
+
+/// Стратегия: MusicBrainz → CAA; затем Deezer (ISRC или поиск) → cover_xl; затем iTunes → 600;
+/// последним Genius (song_art_image_url, только при уверенном совпадении по счёту).
+/// Берётся только совпадение с вердиктом `Auto`; сомнительное (0.65–0.85) не применяется.
+pub fn find_cover(
+    src: &dyn MetadataSource,
+    store: &CoverStore,
+    q: &TrackQuery,
+    want: Want,
+    snapshot: &Snapshot,
+) -> CoverFound {
+    let mut ctx = Ctx { snapshot, puts: Vec::new() };
+    let mut out = CoverFound::default();
+    let cover = cover_steps(src, store, q, want, &mut ctx, &mut out);
+    out.cover = cover;
+    out.cache = ctx.puts;
+    out
+}
+
+/// Определение названия и исполнителя имеет смысл только с известным исполнителем в запросе.
+/// Дальше источников идём, пока не нужна обложка или пока не найдено определение.
+fn cover_steps(
+    src: &dyn MetadataSource,
+    store: &CoverStore,
+    q: &TrackQuery,
+    want: Want,
+    ctx: &mut Ctx<'_>,
+    out: &mut CoverFound,
+) -> Option<StoredCover> {
+    let identify = want.identity && !q.artist.trim().is_empty();
+    let done = |out: &CoverFound| !want.cover && (!identify || out.identity.is_some());
+
+    // 1. MusicBrainz → релиз → Cover Art Archive (front 500).
+    let mbs = attempt(
+        "MusicBrainz",
+        cached(ctx, SVC_MUSICBRAINZ, mb_key(q), || src.mb_search(&q.title, &q.artist, q.duration_ms)),
+    )
+    .unwrap_or_default();
+    if let Some((rec, res)) = best_match(&mbs, q, |m| Candidate::from(m))
+        && res.verdict == Verdict::Auto
+    {
+        out.mb_recording_id = Some(rec.id.clone());
+        if identify && out.identity.is_none() {
+            out.identity = identity(&rec.title, &rec.artist_credit, SOURCE_MUSICBRAINZ);
+        }
+        if want.cover
+            && let Some(release) = rec.releases.first()
+        {
+            let bytes = attempt("CoverArtArchive", src.caa_front(&release.id)).flatten();
+            if let Some(c) = store_image(store, bytes, SOURCE_CAA) {
+                return Some(c);
+            }
+        }
+    }
+    if done(out) {
+        return None;
+    }
+
+    // 2. Deezer: точный ISRC, иначе поиск; cover_xl → big → medium.
+    let mut dz_pick: Option<DzTrack> = None;
+    if let Some(isrc) = q.isrc.as_deref().filter(|s| !s.is_empty()) {
+        let by_isrc = attempt(
+            "Deezer ISRC",
+            cached(ctx, SVC_DEEZER, dz_isrc_key(isrc), || src.dz_by_isrc(isrc)),
+        )
+        .flatten();
+        if let Some(t) = by_isrc
+            && evaluate(q, &Candidate::from(&t)).verdict == Verdict::Auto
+        {
+            dz_pick = Some(t);
+        }
+    }
+    if dz_pick.is_none() {
+        let list = attempt(
+            "Deezer search",
+            cached(ctx, SVC_DEEZER, dz_search_key(q), || src.dz_search(&q.title, &q.artist)),
+        )
+        .unwrap_or_default();
+        dz_pick = best_match(&list, q, |t| Candidate::from(t))
+            .filter(|(_, r)| r.verdict == Verdict::Auto)
+            .map(|(t, _)| t.clone());
+    }
+    if let Some(t) = dz_pick {
+        out.isrc = t.isrc.clone();
+        if identify && out.identity.is_none() {
+            out.identity = identity(&t.title, &t.artist, SOURCE_DEEZER);
+        }
+        if want.cover
+            && let Some(url) = t.cover_xl.or(t.cover_big).or(t.cover_medium)
+        {
+            let bytes = attempt("Deezer cover", src.download(&url)).flatten();
+            if let Some(c) = store_image(store, bytes, SOURCE_DEEZER) {
+                return Some(c);
+            }
+        }
+    }
+    if done(out) {
+        return None;
+    }
+
+    // 3. iTunes: artwork 600. Совпадение берём только с вердиктом Auto (и для названия, и для обложки).
+    let its = attempt(
+        "iTunes",
+        cached(ctx, SVC_ITUNES, itunes_key(q), || src.itunes_search(&q.title, &q.artist)),
+    )
+    .unwrap_or_default();
+    if let Some((it, res)) = best_match(&its, q, |t| Candidate::from(t))
+        && res.verdict == Verdict::Auto
+    {
+        if identify && out.identity.is_none() {
+            out.identity = identity(&it.track_name, &it.artist_name, SOURCE_ITUNES);
+        }
+        if want.cover
+            && let Some(url) = it.artwork_600()
+        {
+            let bytes = attempt("iTunes artwork", src.download(&url)).flatten();
+            if let Some(c) = store_image(store, bytes, SOURCE_ITUNES) {
+                return Some(c);
+            }
+        }
+    }
+
+    // 4. Genius (крайний случай): картинка песни, только при уверенном по названию и исполнителю совпадении.
+    if want.cover && !q.artist.trim().is_empty() {
+        let hits = attempt(
+            "Genius",
+            cached(ctx, SVC_GENIUS, genius_search_key(&q.title, &q.artist), || src.genius_search(&q.title, &q.artist)),
+        )
+        .unwrap_or_default();
+        if let Some(url) = pick_genius(&hits, &q.title, &q.artist).and_then(|s| s.song_art_image_url.clone()) {
+            let bytes = attempt("Genius cover", src.download(&url)).flatten();
+            if let Some(c) = store_image(store, bytes, SOURCE_GENIUS) {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
+/// Источники текста, которые опрашиваются параллельно. Порядок объявления — приоритет
+/// (LRCLIB, Genius, NetEase, lyrics.ovh): `Ord` выведен по нему.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum LyricsKind {
+    Lrclib,
+    Genius,
+    NetEase,
+    LyricsOvh,
+}
+
+const LYRICS_KINDS: [LyricsKind; 4] = [LyricsKind::Lrclib, LyricsKind::Genius, LyricsKind::NetEase, LyricsKind::LyricsOvh];
+
+/// Ответ одного источника, уже без ошибки, с вариантом запроса, который он обслуживал.
+#[derive(Debug)]
+struct Found {
+    kind: LyricsKind,
+    query: LyricsQuery,
+    cand: LyricsCandidate,
+}
+
+/// Ответ потока: источник, его вариант запроса, результат сети и записи для кеша.
+struct Answer {
+    kind: LyricsKind,
+    query: LyricsQuery,
+    result: Result<Option<LyricsCandidate>, String>,
+    puts: Vec<CachePut>,
+}
+
+/// Одна стадия конвейера текста: кеш или сеть для источника `kind`.
+fn fetch_lyrics(
+    kind: LyricsKind,
+    src: &dyn MetadataSource,
+    q: &LyricsQuery,
+    ctx: &mut Ctx<'_>,
+) -> anyhow::Result<Option<LyricsCandidate>> {
+    match kind {
+        LyricsKind::Lrclib => cached(ctx, SVC_LRCLIB, lyrics_key(q), || src.lyrics_lrclib(q)),
+        LyricsKind::Genius => genius_candidate(ctx, src, q),
+        LyricsKind::NetEase => cached(ctx, SVC_NETEASE, netease_key(q), || src.lyrics_netease(q)),
+        LyricsKind::LyricsOvh => cached(ctx, SVC_LYRICS_OVH, ovh_key(q), || src.lyrics_ovh(q)),
+    }
+}
+
+/// Genius: поиск, уверенное совпадение по названию и исполнителю, затем текст со страницы песни.
+fn genius_candidate(ctx: &mut Ctx<'_>, src: &dyn MetadataSource, q: &LyricsQuery) -> anyhow::Result<Option<LyricsCandidate>> {
+    // Без исполнителя совпадение по названию не проверить: лучше не искать.
+    if q.artist.trim().is_empty() {
+        return Ok(None);
+    }
+    let hits = cached(ctx, SVC_GENIUS, genius_search_key(&q.title, &q.artist), || {
+        src.genius_search(&q.title, &q.artist)
+    })?;
+    let Some(song) = pick_genius(&hits, &q.title, &q.artist) else {
+        return Ok(None);
+    };
+    let Some(url) = song.url.clone() else {
+        return Ok(None);
+    };
+    let text = cached(ctx, SVC_GENIUS, genius_lyrics_key(q), || src.genius_lyrics(&url))?;
+    Ok(text.map(|plain| LyricsCandidate {
+        title: song.title.clone().unwrap_or_default(),
+        artist: song.artist.clone().unwrap_or_default(),
+        duration_ms: None,
+        summary: LyricsSummary { plain: Some(plain), synced: None, instrumental: false, source: Some(SOURCE_GENIUS.to_owned()) },
+    }))
+}
+
+/// Счёт совпадения кандидата с запросом (название, исполнитель, длительность если известна).
+fn lyrics_score(q: &LyricsQuery, title: &str, artist: &str, duration_ms: Option<u64>) -> f32 {
+    let want = TrackQuery { title: q.title.clone(), artist: q.artist.clone(), duration_ms: q.duration_ms, isrc: None };
+    let got = Candidate { title: title.to_owned(), artist: artist.to_owned(), duration_ms, isrc: None };
+    match_score(&want, &got)
+}
+
+/// Порог счёта: без длительности источника — [`GENIUS_MIN_SCORE`] (0.75); с длительностью —
+/// [`DOUBTFUL_THRESHOLD`] (0.65), потому что по длительности счёт уже подтверждён.
+fn lyrics_threshold(duration_ms: Option<u64>) -> f32 {
+    if duration_ms.is_some() { DOUBTFUL_THRESHOLD } else { GENIUS_MIN_SCORE }
+}
+
+fn lyrics_match_ok(q: &LyricsQuery, cand: &LyricsCandidate) -> bool {
+    let score = lyrics_score(q, &cand.title, &cand.artist, cand.duration_ms);
+    score >= lyrics_threshold(cand.duration_ms)
+}
+
+/// Лучшая песня NetEase по счёту (с учётом порога). Песни ниже порога не запрашиваем.
+fn pick_netease<'a>(songs: &'a [NeSong], q: &LyricsQuery) -> Option<&'a NeSong> {
+    songs
+        .iter()
+        .filter_map(|s| {
+            let score = lyrics_score(q, &s.name, &s.artist, s.duration_ms);
+            (score >= lyrics_threshold(s.duration_ms)).then_some((s, score))
+        })
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal))
+        .map(|(s, _)| s)
+}
+
+/// Выбор текста из ответов источников (чистая функция). Сначала отбрасываются слабые совпадения.
+/// Затем: синхронизированный текст (LRCLIB, NetEase) выигрывает у обычного; среди синхронных
+/// берётся ближайший по последней метке времени к длительности трека, при равенстве — приоритет
+/// источника. Обычный текст: приоритет источника (LRCLIB, Genius, NetEase, lyrics.ovh), при
+/// одном источнике — более длинный текст. Инструментал — только если текста нет ни у кого.
+fn choose_lyrics(found: Vec<Found>) -> Option<LyricsSummary> {
+    let ok: Vec<Found> = found.into_iter().filter(|f| lyrics_match_ok(&f.query, &f.cand)).collect();
+
+    let mut synced: Vec<(u64, &Found)> = ok
+        .iter()
+        .filter_map(|f| {
+            let text = f.cand.summary.synced.as_deref()?.trim();
+            let last = parse_lrc(text).last()?.0;
+            Some((last, f))
+        })
+        .collect();
+    synced.sort_by_key(|&(last, f)| {
+        let target = f.query.duration_ms.or(f.cand.duration_ms);
+        (target.map_or(0, |t| last.abs_diff(t)), f.kind)
+    });
+    if let Some((_, f)) = synced.first() {
+        return Some(f.cand.summary.clone());
+    }
+
+    let plain = ok
+        .iter()
+        .filter(|f| f.cand.summary.plain.as_deref().is_some_and(|t| !t.trim().is_empty()))
+        .min_by_key(|f| (f.kind, Reverse(f.cand.summary.plain.as_deref().map_or(0, str::len))));
+    if let Some(f) = plain {
+        return Some(f.cand.summary.clone());
+    }
+
+    ok.iter().filter(|f| f.cand.summary.instrumental).min_by_key(|f| f.kind).map(|f| f.cand.summary.clone())
+}
+
+/// Параллельный опрос источников текста. Опрашиваются первые [`LYRICS_VARIANTS`] вариантов
+/// запроса, каждый — по всем источникам [`LYRICS_KINDS`], одновременно (отдельный поток на пару).
+/// Ждём до `deadline`: ответы позже срока игнорируются (поток доработает, в кеш не попадёт).
+/// Возвращает выбор (см. [`choose_lyrics`]) и записи для кеша.
+///
+/// Ошибка или таймаут источника без найденного текста даёт `Err`: тогда «текста нет» не
+/// кешируется. Если текст найден, ошибки других источников не мешают.
+fn run_lyrics(
+    src: &Arc<dyn MetadataSource>,
+    queries: &[LyricsQuery],
+    snapshot: &Snapshot,
+    deadline: Duration,
+) -> (Result<Option<LyricsSummary>, String>, Vec<CachePut>) {
+    let variants: Vec<LyricsQuery> = queries.iter().take(LYRICS_VARIANTS).cloned().collect();
+    if variants.is_empty() {
+        return (Ok(None), Vec::new());
+    }
+    let snap = Arc::new(snapshot.clone());
+    let (tx, rx) = mpsc::channel::<Answer>();
+    let mut expected = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+
+    for q in &variants {
+        for kind in LYRICS_KINDS {
+            let (src, snap, tx, q) = (Arc::clone(src), Arc::clone(&snap), tx.clone(), q.clone());
+            let spawned = thread::Builder::new().name(format!("lyrics-{kind:?}")).spawn(move || {
+                let mut ctx = Ctx { snapshot: &snap, puts: Vec::new() };
+                let result = fetch_lyrics(kind, src.as_ref(), &q, &mut ctx).map_err(|e| format!("{e:#}"));
+                // Получатель мог уйти по сроку: тогда ответ просто не нужен.
+                let _ = tx.send(Answer { kind, query: q, result, puts: ctx.puts });
+            });
+            match spawned {
+                Ok(_) => expected += 1,
+                Err(e) => errors.push(format!("{kind:?}: {e}")),
+            }
+        }
+    }
+    drop(tx);
+
+    let until = Instant::now() + deadline;
+    let mut found: Vec<Found> = Vec::new();
+    let mut cache: Vec<CachePut> = Vec::new();
+    let mut received = 0usize;
+    while received < expected {
+        let left = until.saturating_duration_since(Instant::now());
+        let Ok(answer) = rx.recv_timeout(left) else {
+            break;
+        };
+        received += 1;
+        cache.extend(answer.puts);
+        match answer.result {
+            Ok(Some(cand)) => found.push(Found { kind: answer.kind, query: answer.query, cand }),
+            Ok(None) => {}
+            Err(e) => errors.push(format!("{:?}: {e}", answer.kind)),
+        }
+    }
+    if received < expected {
+        errors.push(format!("{} источн. не ответили за {} с", expected - received, deadline.as_secs()));
+    }
+
+    match choose_lyrics(found) {
+        Some(summary) => (Ok(Some(summary)), cache),
+        None if errors.is_empty() => (Ok(None), cache),
+        None => (Err(errors.join("; ")), cache),
+    }
+}
+
+/// Лучшее попадание Genius с адресом и счётом не ниже [`GENIUS_MIN_SCORE`].
+/// Длительности у Genius нет, поэтому счёт считаем по названию и исполнителю (`match_score`).
+fn pick_genius<'a>(hits: &'a [GeniusSong], title: &str, artist: &str) -> Option<&'a GeniusSong> {
+    let want = TrackQuery { title: title.to_owned(), artist: artist.to_owned(), ..Default::default() };
+    hits.iter()
+        .filter(|s| s.url.is_some())
+        .map(|s| {
+            let cand = Candidate {
+                title: s.title.clone().unwrap_or_default(),
+                artist: s.artist.clone().unwrap_or_default(),
+                duration_ms: None,
+                isrc: None,
+            };
+            (s, match_score(&want, &cand))
+        })
+        .filter(|(_, score)| *score >= GENIUS_MIN_SCORE)
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal))
+        .map(|(s, _)| s)
+}
+
+// ----------------------------------------------------------------------------
+// Очередь заданий и поток
+// ----------------------------------------------------------------------------
+
+#[derive(Debug)]
+pub enum JobKind {
+    /// `queries` — варианты запроса по порядку (см. `title_artist_variants`); берётся первый найденный.
+    Lyrics { recording_id: RecordingId, queries: Vec<LyricsQuery>, snapshot: Snapshot },
+    /// `background` — номер фонового прохода (None для срочного задания). `want` — что искать.
+    Cover { recording_id: RecordingId, queries: Vec<TrackQuery>, snapshot: Snapshot, background: Option<u64>, want: Want },
+}
+
+#[derive(Debug)]
+pub struct Job {
+    pub epoch: u64,
+    pub kind: JobKind,
+}
+
+#[derive(Debug)]
+pub enum EnrichResult {
+    Lyrics {
+        epoch: u64,
+        recording_id: RecordingId,
+        outcome: Result<Option<LyricsSummary>, String>,
+        cache: Vec<CachePut>,
+    },
+    Cover {
+        epoch: u64,
+        recording_id: RecordingId,
+        background: Option<u64>,
+        found: CoverFound,
+    },
+}
+
+#[derive(Default)]
+struct Queues {
+    urgent: VecDeque<Job>,
+    background: VecDeque<Job>,
+    closed: bool,
+}
+
+struct Shared {
+    queues: Mutex<Queues>,
+    ready: Condvar,
+    epoch: AtomicU64,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Queues> {
+        self.queues.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Ручка выделенного потока обогащения. Ядро владеет ею; поток завершается после `Drop`
+/// (текущий сетевой запрос доработает, новые задания не берутся).
+pub struct Enricher {
+    shared: Arc<Shared>,
+}
+
+impl Enricher {
+    /// Запускает поток. `sink` получает результаты (обычно пересылает их актору ядра).
+    pub fn start(
+        source: Box<dyn MetadataSource>,
+        covers_dir: PathBuf,
+        sink: Box<dyn Fn(EnrichResult) + Send>,
+    ) -> std::io::Result<Self> {
+        let shared = Arc::new(Shared {
+            queues: Mutex::new(Queues::default()),
+            ready: Condvar::new(),
+            epoch: AtomicU64::new(0),
+        });
+        let worker = shared.clone();
+        thread::Builder::new()
+            .name("metadata-enrich".into())
+            .spawn(move || worker_loop(&worker, source, covers_dir, sink))?;
+        Ok(Self { shared })
+    }
+
+    /// Ставит задание в очередь. Срочные задания идут раньше фоновых; новое срочное задание
+    /// о тексте заменяет ещё не начатые задания о тексте (нужен только текущий трек).
+    pub fn submit(&self, job: Job, urgent: bool) {
+        let mut q = self.shared.lock();
+        if q.closed {
+            return;
+        }
+        if urgent {
+            if matches!(job.kind, JobKind::Lyrics { .. }) {
+                q.urgent.retain(|j| !matches!(j.kind, JobKind::Lyrics { .. }));
+            }
+            q.urgent.push_back(job);
+        } else {
+            q.background.push_back(job);
+        }
+        drop(q);
+        self.shared.ready.notify_one();
+    }
+
+    /// Устанавливает эпоху: задания прежней эпохи не выполняются. Фоновая очередь очищается.
+    pub fn set_epoch(&self, epoch: u64) {
+        self.shared.epoch.store(epoch, AtomicOrdering::SeqCst);
+        self.shared.lock().background.clear();
+    }
+
+    /// Снимает все ещё не начатые фоновые задания.
+    pub fn clear_background(&self) {
+        self.shared.lock().background.clear();
+    }
+}
+
+impl Drop for Enricher {
+    fn drop(&mut self) {
+        self.shared.lock().closed = true;
+        self.shared.ready.notify_all();
+    }
+}
+
+fn worker_loop(
+    shared: &Shared,
+    source: Box<dyn MetadataSource>,
+    covers_dir: PathBuf,
+    sink: Box<dyn Fn(EnrichResult) + Send>,
+) {
+    let store = match CoverStore::new(&covers_dir) {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("обогащение отключено: {e:#}");
+            return;
+        }
+    };
+    // Общий источник: запросы текста уходят в отдельные потоки.
+    let source: Arc<dyn MetadataSource> = Arc::from(source);
+    loop {
+        let job = {
+            let mut q = shared.lock();
+            loop {
+                if q.closed {
+                    return;
+                }
+                if let Some(j) = q.urgent.pop_front() {
+                    break j;
+                }
+                if let Some(j) = q.background.pop_front() {
+                    break j;
+                }
+                q = shared.ready.wait(q).unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        if job.epoch != shared.epoch.load(AtomicOrdering::SeqCst) {
+            continue;
+        }
+        let result = run_job(&source, &store, job);
+        sink(result);
+    }
+}
+
+fn run_job(source: &Arc<dyn MetadataSource>, store: &CoverStore, job: Job) -> EnrichResult {
+    let epoch = job.epoch;
+    match job.kind {
+        JobKind::Lyrics { recording_id, queries, snapshot } => {
+            let (outcome, cache) = run_lyrics(source, &queries, &snapshot, LYRICS_DEADLINE);
+            EnrichResult::Lyrics { epoch, recording_id, outcome, cache }
+        }
+        JobKind::Cover { recording_id, queries, snapshot, background, want } => {
+            let mut found = CoverFound::default();
+            let mut cache = Vec::new();
+            for query in &queries {
+                let mut attempt = find_cover(source.as_ref(), store, query, want, &snapshot);
+                cache.append(&mut attempt.cache);
+                found.absorb(attempt);
+                if found.cover.is_some() || (!want.cover && found.identity.is_some()) {
+                    break;
+                }
+            }
+            found.cache = cache;
+            EnrichResult::Cover { epoch, recording_id, background, found }
+        }
+    }
+}
+
+/// Свежесть записи кеша: моложе 30 дней относительно `now_ms`.
+pub fn is_fresh(fetched_at_ms: i64, now_ms: i64) -> bool {
+    now_ms.saturating_sub(fetched_at_ms) < CACHE_TTL_MS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ttl_is_thirty_days() {
+        let now = 1_000_000_000_000i64;
+        assert!(is_fresh(now - CACHE_TTL_MS + 1, now));
+        assert!(!is_fresh(now - CACHE_TTL_MS, now));
+    }
+
+    #[test]
+    fn cover_keys_cover_all_services() {
+        assert_eq!(
+            title_artist_variants("Just Your Doll - Snow Strippers", providers::local::UNKNOWN_ARTIST),
+            vec![
+                ("Snow Strippers".to_owned(), "Just Your Doll".to_owned()),
+                ("Just Your Doll".to_owned(), "Snow Strippers".to_owned()),
+            ]
+        );
+        assert_eq!(title_artist_variants("Song", "Band"), vec![("Song".to_owned(), "Band".to_owned())]);
+        assert_eq!(title_artist_variants("Song", ""), vec![("Song".to_owned(), String::new())]);
+        let q = TrackQuery { title: "Song".into(), artist: "Band".into(), duration_ms: Some(1000), isrc: Some("usabc".into()) };
+        let keys = cover_cache_keys(&q);
+        assert!(keys.iter().any(|(s, _)| *s == SVC_MUSICBRAINZ));
+        assert!(keys.iter().any(|(s, k)| *s == SVC_DEEZER && k == "isrc|USABC"));
+        assert!(keys.iter().any(|(s, _)| *s == SVC_ITUNES));
+        assert!(keys.iter().any(|(s, _)| *s == SVC_GENIUS));
+    }
+
+    fn has(v: &[(String, String)], t: &str, a: &str) -> bool {
+        v.iter().any(|(x, y)| x == t && y == a)
+    }
+
+    #[test]
+    fn variants_clean_uploader_titles() {
+        let v = title_artist_variants("Get Lucky [Original Version] - Daft Punk", "DJ KB");
+        assert!(has(&v, "Get Lucky", "Daft Punk"), "{v:?}");
+        assert!(v.len() <= MAX_VARIANTS);
+
+        let v = title_artist_variants("Around The World (Official Music Video Remastered)", "Daft Punk");
+        assert_eq!(v[0], ("Around The World".to_owned(), "Daft Punk".to_owned()));
+        assert_eq!(v.len(), 1);
+
+        let v = title_artist_variants("Instant Crush (Official Video) ft. Julian Casablancas", "Daft Punk");
+        assert_eq!(v[0], ("Instant Crush".to_owned(), "Daft Punk".to_owned()));
+        assert_eq!(v.len(), 1);
+    }
+
+    #[test]
+    fn variants_strip_topic_pipe_quotes_and_emoji() {
+        assert_eq!(
+            title_artist_variants("Song | Official Channel", "Band - Topic"),
+            vec![("Song".to_owned(), "Band".to_owned())]
+        );
+        assert_eq!(
+            title_artist_variants("\"Song\" 🔥", "Band"),
+            vec![("Song".to_owned(), "Band".to_owned())]
+        );
+        assert_eq!(
+            title_artist_variants("Song (Lyric Video) [HD]", "Band"),
+            vec![("Song".to_owned(), "Band".to_owned())]
+        );
+    }
+
+    #[test]
+    fn variants_keep_version_brackets() {
+        // «Live» нужен для проверки версии, его нельзя вырезать.
+        assert_eq!(
+            title_artist_variants("Song (Live)", "Band"),
+            vec![("Song (Live)".to_owned(), "Band".to_owned())]
+        );
+    }
+
+    #[test]
+    fn variants_split_unknown_artist_both_ways() {
+        assert_eq!(
+            title_artist_variants("Just Your Doll - Snow Strippers", providers::local::UNKNOWN_ARTIST),
+            vec![
+                ("Snow Strippers".to_owned(), "Just Your Doll".to_owned()),
+                ("Just Your Doll".to_owned(), "Snow Strippers".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn variants_are_deduplicated_and_short() {
+        let v = title_artist_variants("A - B (Official Video) | x - B", "A");
+        assert!(v.len() <= MAX_VARIANTS);
+        let mut seen = std::collections::HashSet::new();
+        assert!(v.iter().all(|p| seen.insert(p.clone())), "{v:?}");
+    }
+
+    fn genius(title: &str, artist: &str, url: Option<&str>) -> GeniusSong {
+        GeniusSong {
+            title: Some(title.to_owned()),
+            artist: Some(artist.to_owned()),
+            url: url.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn genius_pick_accepts_exact_and_rejects_weak() {
+        let hits = vec![
+            genius("Random Song", "Other", Some("https://genius.com/r")),
+            genius("Get Lucky", "Daft Punk", None),
+            genius("Get Lucky", "Daft Punk", Some("https://genius.com/g")),
+        ];
+        let best = pick_genius(&hits, "Get Lucky", "Daft Punk").unwrap();
+        assert_eq!(best.url.as_deref(), Some("https://genius.com/g"));
+
+        // Live-версия у Genius не должна подменять студийную запись.
+        let live = vec![genius("Get Lucky (Live)", "Daft Punk", Some("https://genius.com/l"))];
+        assert!(pick_genius(&live, "Get Lucky", "Daft Punk").is_none());
+        assert!(pick_genius(&hits, "Something Else", "Nobody").is_none());
+    }
+
+    /// Фейк для проверки порядка LRCLIB → Genius. Сетевые методы, которые тут не нужны, пустые.
+    #[derive(Default)]
+    struct GeniusFake {
+        lrclib: Option<LyricsSummary>,
+        songs: Vec<GeniusSong>,
+        text: Option<String>,
+    }
+
+    impl MetadataSource for GeniusFake {
+        fn lyrics(&self, _: &LyricsQuery) -> anyhow::Result<Option<LyricsSummary>> {
+            Ok(self.lrclib.clone())
+        }
+        fn mb_search(&self, _: &str, _: &str, _: Option<u64>) -> anyhow::Result<Vec<MbRecording>> {
+            Ok(Vec::new())
+        }
+        fn caa_front(&self, _: &str) -> anyhow::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn dz_by_isrc(&self, _: &str) -> anyhow::Result<Option<DzTrack>> {
+            Ok(None)
+        }
+        fn dz_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<DzTrack>> {
+            Ok(Vec::new())
+        }
+        fn itunes_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<ItTrack>> {
+            Ok(Vec::new())
+        }
+        fn genius_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<GeniusSong>> {
+            Ok(self.songs.clone())
+        }
+        fn genius_lyrics(&self, _: &str) -> anyhow::Result<Option<String>> {
+            Ok(self.text.clone())
+        }
+        fn download(&self, _: &str) -> anyhow::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    fn lyrics_q() -> LyricsQuery {
+        LyricsQuery { title: "Get Lucky".into(), artist: "Daft Punk".into(), album: None, duration_ms: None }
+    }
+
+    /// Запускает конвейер текста с боевым сроком для фейка (ответы мгновенные).
+    fn run(src: impl MetadataSource + 'static, queries: &[LyricsQuery]) -> (Result<Option<LyricsSummary>, String>, Vec<CachePut>) {
+        let src: Arc<dyn MetadataSource> = Arc::new(src);
+        run_lyrics(&src, queries, &Snapshot::new(), LYRICS_DEADLINE)
+    }
+
+    #[test]
+    fn lyrics_fall_back_to_genius_after_lrclib_miss() {
+        let src = GeniusFake {
+            songs: vec![genius("Get Lucky", "Daft Punk", Some("https://genius.com/g"))],
+            text: Some("Like the sun".into()),
+            ..Default::default()
+        };
+        let (outcome, cache) = run(src, &[lyrics_q()]);
+        let found = outcome.unwrap().expect("Genius должен дать текст");
+        assert_eq!(found.plain.as_deref(), Some("Like the sun"));
+        assert_eq!(found.source.as_deref(), Some(SOURCE_GENIUS));
+        assert!(cache.iter().any(|p| p.service == SVC_GENIUS));
+    }
+
+    #[test]
+    fn lrclib_plain_beats_genius_plain() {
+        let src = GeniusFake {
+            lrclib: Some(LyricsSummary { plain: Some("from lrclib".into()), ..Default::default() }),
+            songs: vec![genius("Get Lucky", "Daft Punk", Some("https://genius.com/g"))],
+            text: Some("Like the sun".into()),
+        };
+        let (outcome, _) = run(src, &[lyrics_q()]);
+        let found = outcome.unwrap().unwrap();
+        assert_eq!(found.plain.as_deref(), Some("from lrclib"));
+        assert_eq!(found.source, None);
+    }
+
+    #[test]
+    fn no_match_anywhere_is_negative_not_error() {
+        let (outcome, _) = run(GeniusFake::default(), &[lyrics_q()]);
+        assert_eq!(outcome, Ok(None));
+    }
+
+    fn cand(title: &str, artist: &str, duration_ms: Option<u64>, summary: LyricsSummary) -> LyricsCandidate {
+        LyricsCandidate { title: title.into(), artist: artist.into(), duration_ms, summary }
+    }
+
+    fn plain_of(text: &str) -> LyricsSummary {
+        LyricsSummary { plain: Some(text.into()), ..Default::default() }
+    }
+
+    fn synced_of(lrc: &str) -> LyricsSummary {
+        LyricsSummary { synced: Some(lrc.into()), ..Default::default() }
+    }
+
+    fn found(kind: LyricsKind, q: &LyricsQuery, c: LyricsCandidate) -> Found {
+        Found { kind, query: q.clone(), cand: c }
+    }
+
+    /// Запрос «Get Lucky — Daft Punk», длительность 248 с.
+    fn lucky() -> LyricsQuery {
+        LyricsQuery { title: "Get Lucky".into(), artist: "Daft Punk".into(), album: None, duration_ms: Some(248_000) }
+    }
+
+    #[test]
+    fn chooser_prefers_synced_over_plain() {
+        let q = lucky();
+        let out = choose_lyrics(vec![
+            found(LyricsKind::Lrclib, &q, cand("Get Lucky", "Daft Punk", None, plain_of("plain words"))),
+            found(
+                LyricsKind::NetEase,
+                &q,
+                cand("Get Lucky", "Daft Punk", Some(248_000), synced_of("[00:10.00] a\n[04:05.00] b")),
+            ),
+        ])
+        .expect("текст выбран");
+        assert_eq!(out.synced.as_deref(), Some("[00:10.00] a\n[04:05.00] b"));
+        assert!(out.plain.is_none());
+    }
+
+    #[test]
+    fn chooser_rejects_weak_match() {
+        let q = lucky();
+        let weak = cand("Completely Other Song", "Nobody", None, plain_of("wrong words"));
+        assert_eq!(choose_lyrics(vec![found(LyricsKind::Lrclib, &q, weak.clone())]), None);
+
+        let good = cand("Get Lucky", "Daft Punk", None, plain_of("right words"));
+        let out = choose_lyrics(vec![
+            found(LyricsKind::Lrclib, &q, weak),
+            found(LyricsKind::LyricsOvh, &q, good),
+        ])
+        .unwrap();
+        assert_eq!(out.plain.as_deref(), Some("right words"));
+    }
+
+    #[test]
+    fn chooser_uses_duration_to_break_synced_tie() {
+        let q = lucky();
+        // Последняя метка LRCLIB — 2:00, NetEase — 4:05: трек 4:08, значит берём NetEase.
+        let out = choose_lyrics(vec![
+            found(
+                LyricsKind::Lrclib,
+                &q,
+                cand("Get Lucky", "Daft Punk", None, synced_of("[00:10.00] a\n[02:00.00] b")),
+            ),
+            found(
+                LyricsKind::NetEase,
+                &q,
+                cand("Get Lucky", "Daft Punk", Some(248_000), synced_of("[00:10.00] a\n[04:05.00] b")),
+            ),
+        ])
+        .unwrap();
+        assert_eq!(out.synced.as_deref(), Some("[00:10.00] a\n[04:05.00] b"));
+    }
+
+    #[test]
+    fn chooser_gives_instrumental_only_without_text() {
+        let q = lucky();
+        let instrumental = LyricsSummary { instrumental: true, ..Default::default() };
+        let with_text = choose_lyrics(vec![
+            found(LyricsKind::Lrclib, &q, cand("Get Lucky", "Daft Punk", None, instrumental.clone())),
+            found(LyricsKind::Genius, &q, cand("Get Lucky", "Daft Punk", None, plain_of("words"))),
+        ])
+        .unwrap();
+        assert!(!with_text.instrumental);
+        assert_eq!(with_text.plain.as_deref(), Some("words"));
+
+        let only = choose_lyrics(vec![found(LyricsKind::Lrclib, &q, cand("Get Lucky", "Daft Punk", None, instrumental))])
+            .unwrap();
+        assert!(only.instrumental);
+        assert!(only.plain.is_none() && only.synced.is_none());
+    }
+
+    #[test]
+    fn plain_choice_follows_source_priority() {
+        let q = lucky();
+        let out = choose_lyrics(vec![
+            found(LyricsKind::LyricsOvh, &q, cand("Get Lucky", "Daft Punk", None, plain_of("ovh"))),
+            found(LyricsKind::NetEase, &q, cand("Get Lucky", "Daft Punk", Some(248_000), plain_of("netease"))),
+            found(LyricsKind::Genius, &q, cand("Get Lucky", "Daft Punk", None, plain_of("genius"))),
+        ])
+        .unwrap();
+        assert_eq!(out.plain.as_deref(), Some("genius"));
+    }
+
+    #[test]
+    fn netease_pick_skips_weak_songs() {
+        let q = lucky();
+        let songs = vec![
+            NeSong { id: 1, name: "Get Lucky (Live)".into(), artist: "Daft Punk".into(), duration_ms: Some(248_000) },
+            NeSong { id: 2, name: "Get Lucky".into(), artist: "Daft Punk".into(), duration_ms: Some(248_500) },
+        ];
+        assert_eq!(pick_netease(&songs, &q).map(|s| s.id), Some(2));
+        assert!(pick_netease(&songs[..1], &q).is_none());
+    }
+
+    /// Фейк с задержками и заранее заданными ответами по каждому источнику.
+    #[derive(Default)]
+    struct DelayFake {
+        lrclib: Option<(Duration, Option<LyricsCandidate>)>,
+        netease: Option<(Duration, Option<LyricsCandidate>)>,
+        ovh_fail: bool,
+    }
+
+    impl MetadataSource for DelayFake {
+        fn lyrics(&self, _: &LyricsQuery) -> anyhow::Result<Option<LyricsSummary>> {
+            Ok(None)
+        }
+        fn lyrics_lrclib(&self, _: &LyricsQuery) -> anyhow::Result<Option<LyricsCandidate>> {
+            Ok(self.lrclib.clone().and_then(|(delay, c)| {
+                std::thread::sleep(delay);
+                c
+            }))
+        }
+        fn lyrics_netease(&self, _: &LyricsQuery) -> anyhow::Result<Option<LyricsCandidate>> {
+            Ok(self.netease.clone().and_then(|(delay, c)| {
+                std::thread::sleep(delay);
+                c
+            }))
+        }
+        fn lyrics_ovh(&self, _: &LyricsQuery) -> anyhow::Result<Option<LyricsCandidate>> {
+            if self.ovh_fail {
+                return Err(anyhow::anyhow!("сеть недоступна"));
+            }
+            Ok(None)
+        }
+        fn mb_search(&self, _: &str, _: &str, _: Option<u64>) -> anyhow::Result<Vec<MbRecording>> {
+            Ok(Vec::new())
+        }
+        fn caa_front(&self, _: &str) -> anyhow::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn dz_by_isrc(&self, _: &str) -> anyhow::Result<Option<DzTrack>> {
+            Ok(None)
+        }
+        fn dz_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<DzTrack>> {
+            Ok(Vec::new())
+        }
+        fn itunes_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<ItTrack>> {
+            Ok(Vec::new())
+        }
+        fn genius_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<GeniusSong>> {
+            Ok(Vec::new())
+        }
+        fn genius_lyrics(&self, _: &str) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        fn download(&self, _: &str) -> anyhow::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn slow_source_is_ignored_after_deadline() {
+        let fast = cand("Get Lucky", "Daft Punk", None, plain_of("fast words"));
+        let slow = cand("Get Lucky", "Daft Punk", Some(248_000), synced_of("[04:05.00] late"));
+        let src: Arc<dyn MetadataSource> = Arc::new(DelayFake {
+            lrclib: Some((Duration::ZERO, Some(fast))),
+            netease: Some((Duration::from_millis(800), Some(slow))),
+            ovh_fail: false,
+        });
+        let started = Instant::now();
+        let (outcome, _) = run_lyrics(&src, &[lucky()], &Snapshot::new(), Duration::from_millis(150));
+        assert!(started.elapsed() < Duration::from_millis(700), "не дождались медленного источника");
+        let found = outcome.unwrap().expect("быстрый LRCLIB должен победить");
+        assert_eq!(found.plain.as_deref(), Some("fast words"));
+        assert!(found.synced.is_none(), "опоздавший синхронный ответ не используется");
+    }
+
+    #[test]
+    fn source_error_without_text_is_error_not_negative() {
+        let src: Arc<dyn MetadataSource> = Arc::new(DelayFake { ovh_fail: true, ..Default::default() });
+        let (outcome, _) = run_lyrics(&src, &[lucky()], &Snapshot::new(), LYRICS_DEADLINE);
+        assert!(outcome.is_err(), "ошибка сети не должна стать «текста нет»");
+
+        let ok_src = DelayFake { lrclib: Some((Duration::ZERO, None)), ..Default::default() };
+        assert_eq!(run(ok_src, &[lucky()]).0, Ok(None));
+    }
+
+    /// Живой запрос: все источники текста параллельно для «Daft Punk — Get Lucky».
+    /// Запуск: `cargo test -p phono-core -- --ignored lyrics_live_parallel --nocapture`.
+    #[test]
+    #[ignore = "живые запросы к LRCLIB, NetEase, Genius, lyrics.ovh"]
+    fn lyrics_live_parallel() {
+        let src: Arc<dyn MetadataSource> = Arc::new(HttpSource::new());
+        let q = LyricsQuery { title: "Get Lucky".into(), artist: "Daft Punk".into(), album: None, duration_ms: Some(248_000) };
+        let started = Instant::now();
+        let (outcome, cache) = run_lyrics(&src, &[q], &Snapshot::new(), LYRICS_DEADLINE);
+        let elapsed = started.elapsed();
+        let mut answered: Vec<&str> = cache.iter().map(|p| p.service).collect();
+        answered.sort_unstable();
+        answered.dedup();
+        println!("live: записанные ответы (сервисы) = {answered:?}, время = {elapsed:?}");
+        let picked = outcome.expect("без ошибок").expect("текст выбран");
+        println!(
+            "live: выбран {} строк plain={} synced={} instrumental={}",
+            picked.plain.as_deref().or(picked.synced.as_deref()).map_or(0, |t| t.lines().count()),
+            picked.plain.is_some(),
+            picked.synced.is_some(),
+            picked.instrumental
+        );
+        println!("live: источник = {:?}", picked.source.as_deref().unwrap_or(SOURCE_LRCLIB));
+    }
+}

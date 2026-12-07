@@ -1,0 +1,4 @@
+"Track URI","Track Name","Artist URI(s)","Artist Name(s)","Album URI","Album Name","Album Artist URI(s)","Album Artist Name(s)","Album Release Date","Album Image URL","Disc Number","Track Number","Track Duration (ms)","Track Preview URL","Explicit","Popularity","ISRC","Added By","Added At"
+"spotify:track:1abc","Hello, World","spotify:artist:a1","Alpha, Beta","spotify:album:b1","Big Album","spotify:artist:a1","Alpha, Beta","2020-01-01","https://i.scdn.co/x","1","1","215000","","false","50","USQX91500001","user","2024-01-01T00:00:00Z"
+"spotify:track:2def","Multi
+Line Title","spotify:artist:a2","Gamma","spotify:album:b2","Single","spotify:artist:a2","Gamma","2021-05-05","","1","2","187500","","false","40","GBAAA2100002","user","2024-01-02T00:00:00Z"

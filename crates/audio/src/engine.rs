@@ -1,0 +1,2698 @@
+//! Audio playback engine.
+//!
+//! Threads:
+//! - `audio-engine-ctrl`: control loop; owns the cpal stream and track state.
+//! - `audio-decode`: decoder thread (MMCSS "Pro Audio"); resamples, applies gain and
+//!   pushes f32 samples into an rtrb ring.
+//! - cpal callback: only pops from the ring (no locks, no allocations on the hot path).
+
+use anyhow::{Context, Result, anyhow};
+use audioadapter_buffers::direct::InterleavedSlice;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{BufferSize, ErrorKind as CpalErrorKind, SampleFormat, Stream, StreamConfig};
+use rtrb::{Consumer, Producer, RingBuffer};
+use rubato::{
+    Async, Fft, FixedAsync, FixedSync, Resampler, SincInterpolationParameters,
+    SincInterpolationType, WindowFunction,
+};
+use std::collections::VecDeque;
+
+use crate::eq::{EqControl, EqSettings, EqState};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::registry::CodecRegistry;
+use symphonia::core::common::{Limit, Tier};
+use symphonia::core::errors::Error as SymphoniaError;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::Time;
+use symphonia_opus::OpusDecoder;
+
+use crate::device_watch::DeviceWatcher;
+use crate::live_source::LiveSource;
+use crate::mmcss::MmcssGuard;
+use core_model::live::LiveFile;
+
+const RESAMPLE_CHUNK_FRAMES: usize = 1024;
+const RING_DURATION_MS: usize = 200;
+const SINC_TAPS: usize = 64;
+const SINC_OVERSAMPLING: usize = 128;
+/// Maximum relative rate change rubato must be able to handle.
+const SINC_MAX_RELATIVE_RATIO: f64 = 1.05;
+/// Minimum ring capacity in samples, regardless of rate/channels.
+const MIN_RING_SAMPLES: usize = 8192;
+/// Short head-start for the decoder before cpal starts pulling from the ring.
+const PREFILL_DELAY: Duration = Duration::from_millis(25);
+
+/// Sample-rate conversion strategy used when the track rate differs from the device rate.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
+pub enum ResamplerMode {
+    /// Windowed sinc, 64 taps, Blackman window, 128x oversampling, linear interpolation.
+    /// Recommended default (about 0.39% CPU for stereo FLAC 44.1 -> 48 kHz).
+    #[default]
+    Sinc64,
+    /// Synchronous FFT resampler (`Fft<f32>`, chunk 1024). Alternative for higher accuracy.
+    Fft,
+}
+
+impl ResamplerMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sinc64 => "sinc64",
+            Self::Fft => "fft",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseReason {
+    /// Paused by the user, or by a non-device-loss stream error.
+    User,
+    /// No usable output device; position is preserved and the engine waits for a device.
+    /// Never auto-starts when a device returns.
+    NoDevice,
+    /// Track played to the end.
+    Ended,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioState {
+    Idle,
+    Playing,
+    Paused(PauseReason),
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamLossKind {
+    DeviceNotAvailable,
+    StreamInvalidated,
+    /// `BackendError` caused by device removal / missing endpoint, e.g.
+    /// WASAPI `Failed to get current padding` with HRESULT `0x80070490` (`-2147023728`, `ERROR_NOT_FOUND`)
+    /// or `0x88890004` (`AUDCLNT_E_DEVICE_INVALIDATED`).
+    BackendDeviceNotFound,
+    FatalBackend,
+}
+
+impl StreamLossKind {
+    pub fn is_device_loss(self) -> bool {
+        matches!(
+            self,
+            Self::DeviceNotAvailable | Self::StreamInvalidated | Self::BackendDeviceNotFound
+        )
+    }
+}
+
+pub fn is_device_loss_backend_error(msg: &str) -> bool {
+    let lower = msg.to_lowercase();
+    lower.contains("-2147023728")
+        || lower.contains("80070490")
+        || lower.contains("error_not_found")
+        || lower.contains("failed to get current padding")
+        || lower.contains("элемент не найден")
+        || lower.contains("element not found")
+        || lower.contains("-2004287484")
+        || lower.contains("88890004")
+        || lower.contains("audclnt_e_device_invalidated")
+}
+
+pub fn classify_stream_error(kind: CpalErrorKind, msg: &str) -> StreamLossKind {
+    match kind {
+        CpalErrorKind::DeviceNotAvailable => StreamLossKind::DeviceNotAvailable,
+        CpalErrorKind::StreamInvalidated => StreamLossKind::StreamInvalidated,
+        _ => {
+            if is_device_loss_backend_error(msg) {
+                StreamLossKind::BackendDeviceNotFound
+            } else {
+                StreamLossKind::FatalBackend
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TrackInfo {
+    /// Identity of this open (or preloaded) track. Every successful `open` and every `preload`
+    /// gets a new, strictly increasing value; the track's events carry it (see [`AudioEvent`]).
+    pub seq: u64,
+    pub path: PathBuf,
+    pub codec_name: String,
+    pub source_sample_rate: u32,
+    pub source_channels: usize,
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub enum AudioEvent {
+    /// `seq` is the track the event refers to (0 before any track was opened). Events of an
+    /// earlier track keep its older `seq`, so a consumer can drop them after a new `open`.
+    StateChanged {
+        seq: u64,
+        state: AudioState,
+        position_ms: u64,
+        duration_ms: Option<u64>,
+    },
+    /// Emitted at most every `EngineConfig::position_interval_ms` (>= 100 ms) while playing,
+    /// and once after each seek.
+    Position {
+        seq: u64,
+        position_ms: u64,
+        duration_ms: Option<u64>,
+    },
+    /// Emitted once while in `Paused(NoDevice)` when a usable output device reappears.
+    /// The engine does NOT resume automatically; the caller must call `play()`.
+    DeviceAvailable {
+        device_name: String,
+    },
+    DeviceRecovered {
+        device_name: String,
+        recovery_ms: f64,
+    },
+    /// One loss episode (a burst of device-loss errors is reported once).
+    StreamErrorDeduplicated {
+        kind: StreamLossKind,
+        message: String,
+        suppressed_count: u64,
+    },
+    FirstSound {
+        seq: u64,
+        first_sound_ms: f64,
+        cpal_setup_ms: f64,
+    },
+    EndOfTrack {
+        seq: u64,
+    },
+    /// Playback crossed from the current track into the preloaded one (see
+    /// `AudioEngine::preload`). Emitted when the output has rendered the old track's last frame,
+    /// so the position restarts from 0 for the new track. The stream is not restarted.
+    TrackChanged {
+        seq: u64,
+        duration_ms: Option<u64>,
+    },
+    /// Stream or decoder failure of the track `seq`.
+    Error {
+        seq: u64,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    pub resampler_mode: ResamplerMode,
+    /// Requested output channel count (WASAPI shared mode converts PCM as needed).
+    /// If the stream cannot be built with it, the device default channel count is used.
+    pub preferred_channels: Option<u16>,
+    /// Symphonia embedded-artwork byte limit. `Some(0)` keeps no artwork in memory
+    /// (Symphonia #619 vendor patch; see `vendor/PATCHES.md`). `None` keeps Symphonia's default.
+    pub limit_visual_bytes: Option<usize>,
+    /// Position event interval while playing; clamped to `>= 100 ms`.
+    pub position_interval_ms: u64,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            resampler_mode: ResamplerMode::Sinc64,
+            preferred_channels: Some(2),
+            limit_visual_bytes: Some(0),
+            position_interval_ms: 125,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EngineTelemetry {
+    pub state: AudioState,
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+    pub device_name: String,
+    pub device_sample_rate: u32,
+    pub device_channels: usize,
+    pub resampler_active: bool,
+    pub resampler_label: String,
+    pub mmcss_active: bool,
+    pub event_driven_device_watch: bool,
+    pub cpal_setup_ms: f64,
+    pub first_sound_ms: f64,
+    pub underruns: u64,
+    pub recoveries: u64,
+    pub no_device_pauses: u64,
+    pub loss_episodes: u64,
+    pub deduplicated_errors: u64,
+    pub last_recovery_ms: Option<f64>,
+    pub stream_errors: Vec<String>,
+}
+
+/// Upper bound for the per-track gain factor (about +24 dB of headroom).
+const MAX_TRACK_GAIN: f32 = 16.0;
+
+/// Length of the gain ramp applied after a volume, mute or track-gain change, in seconds.
+const GAIN_RAMP_SECONDS: f64 = 0.120;
+
+/// Error text of `preload`/`clear_preload` while a gapless switch is in flight. The preload slot
+/// is left unchanged in that case, so the caller's record of it stays valid.
+pub const SWITCH_BUSY: &str = "track switch in progress";
+
+/// NaN becomes 0.0; other values are clamped to `0.0..=MAX_TRACK_GAIN`.
+fn sanitize_track_gain(gain: f32) -> f32 {
+    if gain.is_nan() {
+        0.0
+    } else {
+        gain.clamp(0.0, MAX_TRACK_GAIN)
+    }
+}
+
+/// Whether the resampler/feeder must be rebuilt when the source changes from `old` to `new`
+/// (`(sample_rate, channels)`). The output device format never changes within a stream.
+fn needs_feeder_rebuild(old: (u32, usize), new: (u32, usize)) -> bool {
+    old != new
+}
+
+/// Output gain shared between the control thread (writer) and the decoder thread (reader).
+/// Lock-free: the decoder applies it before pushing samples into the ring.
+///
+/// Effective gain is `muted ? 0 : volume² * track_gain`: the square makes the slider follow
+/// perceived loudness (a linear slider is almost silent only at the very bottom and barely
+/// changes in the upper half).
+#[derive(Debug)]
+struct VolumeControl {
+    volume_bits: AtomicU32,
+    track_gain_bits: AtomicU32,
+    muted: AtomicBool,
+    /// Equalizer settings, applied before the gain.
+    eq: EqControl,
+}
+
+impl VolumeControl {
+    fn new() -> Self {
+        Self {
+            volume_bits: AtomicU32::new(1.0f32.to_bits()),
+            track_gain_bits: AtomicU32::new(1.0f32.to_bits()),
+            muted: AtomicBool::new(false),
+            eq: EqControl::new(),
+        }
+    }
+
+    fn set_volume(&self, volume: f32) {
+        let v = if volume.is_nan() {
+            0.0
+        } else {
+            volume.clamp(0.0, 1.0)
+        };
+        self.volume_bits.store(v.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Linear per-track factor (ReplayGain and similar). NaN becomes 0.0; the value is clamped
+    /// to `0.0..=MAX_TRACK_GAIN`.
+    fn set_track_gain(&self, gain: f32) {
+        self.track_gain_bits.store(sanitize_track_gain(gain).to_bits(), Ordering::Relaxed);
+    }
+
+    fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    fn gain(&self) -> f32 {
+        if self.muted.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            let volume = f32::from_bits(self.volume_bits.load(Ordering::Relaxed));
+            let track = f32::from_bits(self.track_gain_bits.load(Ordering::Relaxed));
+            volume * volume * track
+        }
+    }
+}
+
+/// Number of frames in the gain ramp for an output rate: `round(rate * GAIN_RAMP_SECONDS)`.
+fn gain_ramp_frames(dst_rate: u32) -> usize {
+    (f64::from(dst_rate) * GAIN_RAMP_SECONDS).round() as usize
+}
+
+/// Per-frame linear gain ramp owned by the decoder thread. Plain data, no atomics or locks.
+///
+/// `set_target` starts a ramp of `ramp_frames` frames from the current value; `next_frame_gain`
+/// advances one frame and returns the gain to apply to it. After the ramp the gain equals the
+/// target exactly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GainRamp {
+    current: f32,
+    target: f32,
+    step: f32,
+    frames_left: usize,
+    ramp_frames: usize,
+}
+
+impl GainRamp {
+    fn new(gain: f32, ramp_frames: usize) -> Self {
+        Self {
+            current: gain,
+            target: gain,
+            step: 0.0,
+            frames_left: 0,
+            ramp_frames,
+        }
+    }
+
+    /// Jumps to `gain` immediately, without a ramp (track open, seek).
+    fn snap(&mut self, gain: f32) {
+        self.current = gain;
+        self.target = gain;
+        self.step = 0.0;
+        self.frames_left = 0;
+    }
+
+    /// Sets a new target. A ramp starts from the current value, even when it is mid-ramp.
+    fn set_target(&mut self, target: f32) {
+        if target == self.target {
+            return;
+        }
+        if self.ramp_frames == 0 {
+            self.snap(target);
+            return;
+        }
+        self.target = target;
+        self.frames_left = self.ramp_frames;
+        self.step = (target - self.current) / self.ramp_frames as f32;
+    }
+
+    /// Advances one frame and returns its gain.
+    fn next_frame_gain(&mut self) -> f32 {
+        if self.frames_left > 0 {
+            self.frames_left -= 1;
+            self.current = if self.frames_left == 0 {
+                self.target
+            } else {
+                self.current + self.step
+            };
+        }
+        self.current
+    }
+}
+
+fn build_registry() -> CodecRegistry {
+    let mut registry = CodecRegistry::new();
+    symphonia::default::register_enabled_codecs(&mut registry);
+    registry.register_audio_decoder_at_tier::<OpusDecoder>(Tier::Fallback);
+    registry
+}
+
+/// Расширение для подсказки Symphonia. Для растущего файла `123.mp3.part` берём `mp3`.
+fn hint_extension(path: &Path) -> Option<&str> {
+    if path.extension().and_then(|e| e.to_str()) == Some("part") {
+        Path::new(path.file_stem()?).extension().and_then(|e| e.to_str())
+    } else {
+        path.extension().and_then(|e| e.to_str())
+    }
+}
+
+/// Открывает `path` и пробует формат. С `live` читает растущий файл через [`LiveSource`].
+fn open_format(
+    path: &Path,
+    limit_visual_bytes: Option<usize>,
+    live: Option<Arc<LiveFile>>,
+) -> Result<Box<dyn FormatReader>> {
+    let source: Box<dyn MediaSource> = match live {
+        Some(feed) => Box::new(
+            LiveSource::open(path, feed).with_context(|| format!("failed to open {}", path.display()))?,
+        ),
+        None => Box::new(File::open(path).with_context(|| format!("failed to open {}", path.display()))?),
+    };
+    let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
+
+    let mut hint = Hint::new();
+    if let Some(ext) = hint_extension(path) {
+        hint.with_extension(ext);
+    }
+
+    let mut meta_opts = MetadataOptions::default();
+    if let Some(limit) = limit_visual_bytes {
+        meta_opts = meta_opts.limit_visual_bytes(Limit::Maximum(limit));
+    }
+
+    let format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), meta_opts)
+        .with_context(|| format!("symphonia probe failed for {}", path.display()))?;
+    Ok(format)
+}
+
+fn adapt_channels_interleaved(src: &[f32], src_ch: usize, dst_ch: usize, out: &mut Vec<f32>) {
+    out.clear();
+    if src_ch == dst_ch {
+        out.extend_from_slice(src);
+        return;
+    }
+    let frames = src.len() / src_ch.max(1);
+    out.reserve(frames * dst_ch);
+    for frame in src.chunks_exact(src_ch) {
+        for c in 0..dst_ch {
+            let sample = if src_ch == 1 {
+                // Mono source: duplicate into the first two channels.
+                if c < 2 { frame[0] } else { 0.0 }
+            } else {
+                frame.get(c).copied().unwrap_or(0.0)
+            };
+            out.push(sample);
+        }
+    }
+}
+
+struct SampleFeeder {
+    resampler: Option<Box<dyn Resampler<f32> + Send>>,
+    resampler_in_frames: usize,
+    mode: ResamplerMode,
+    src_rate: u32,
+    dst_rate: u32,
+    src_channels: usize,
+    dst_channels: usize,
+    in_scratch: Vec<f32>,
+    in_cursor: usize,
+    out_scratch: Vec<f32>,
+    adapted_scratch: Vec<f32>,
+    ramp: GainRamp,
+    eq: EqState,
+    /// Resampler output delay in output frames (0 without a resampler).
+    delay_frames: u64,
+    /// Source frames fed since the last reset or feeder rebuild.
+    src_frames: u64,
+    /// Resampler output frames written to the ring since the last reset or feeder rebuild.
+    out_frames: u64,
+    /// Output frames of the earlier feeders of this stream (set by `switch_source`).
+    base_frames: u64,
+}
+
+impl SampleFeeder {
+    fn new(
+        src_rate: u32,
+        dst_rate: u32,
+        src_channels: usize,
+        dst_channels: usize,
+        mode: ResamplerMode,
+    ) -> Result<Self> {
+        if src_rate == dst_rate {
+            return Ok(Self {
+                resampler: None,
+                resampler_in_frames: 0,
+                mode,
+                src_rate,
+                dst_rate,
+                src_channels,
+                dst_channels,
+                in_scratch: Vec::new(),
+                in_cursor: 0,
+                out_scratch: Vec::new(),
+                adapted_scratch: Vec::new(),
+                ramp: GainRamp::new(1.0, gain_ramp_frames(dst_rate)),
+                eq: EqState::new(dst_rate, dst_channels),
+                delay_frames: 0,
+                src_frames: 0,
+                out_frames: 0,
+                base_frames: 0,
+            });
+        }
+
+        let resampler: Box<dyn Resampler<f32> + Send> = match mode {
+            ResamplerMode::Fft => Box::new(
+                Fft::<f32>::new(
+                    src_rate as usize,
+                    dst_rate as usize,
+                    RESAMPLE_CHUNK_FRAMES,
+                    src_channels,
+                    FixedSync::Input,
+                )
+                .context("failed to initialize rubato Fft resampler")?,
+            ),
+            ResamplerMode::Sinc64 => {
+                let params = SincInterpolationParameters::new(SINC_TAPS, WindowFunction::Blackman)
+                    .oversampling_factor(SINC_OVERSAMPLING)
+                    .interpolation(SincInterpolationType::Linear);
+                let ratio = f64::from(dst_rate) / f64::from(src_rate);
+                Box::new(
+                    Async::<f32>::new_sinc(
+                        ratio,
+                        SINC_MAX_RELATIVE_RATIO,
+                        &params,
+                        RESAMPLE_CHUNK_FRAMES,
+                        src_channels,
+                        FixedAsync::Input,
+                    )
+                    .context("failed to initialize rubato Sinc64 resampler")?,
+                )
+            }
+        };
+        let in_frames = resampler.input_frames_next();
+        let out_frames = resampler.output_frames_max();
+        let delay_frames = resampler.output_delay() as u64;
+        Ok(Self {
+            resampler: Some(resampler),
+            resampler_in_frames: in_frames,
+            mode,
+            src_rate,
+            dst_rate,
+            src_channels,
+            dst_channels,
+            in_scratch: Vec::with_capacity(in_frames * src_channels * 4),
+            in_cursor: 0,
+            out_scratch: vec![0.0f32; out_frames * src_channels],
+            adapted_scratch: Vec::with_capacity(out_frames * dst_channels),
+            ramp: GainRamp::new(1.0, gain_ramp_frames(dst_rate)),
+            eq: EqState::new(dst_rate, dst_channels),
+            delay_frames,
+            src_frames: 0,
+            out_frames: 0,
+            base_frames: 0,
+        })
+    }
+
+    fn reset_buffers(&mut self) {
+        self.in_scratch.clear();
+        self.in_cursor = 0;
+        if let Some(r) = self.resampler.as_mut() {
+            r.reset();
+        }
+        self.src_frames = 0;
+        self.out_frames = 0;
+        self.base_frames = 0;
+    }
+
+    /// Output frame (relative to this feeder) where the samples fed so far end.
+    fn local_boundary(&self) -> u64 {
+        if self.resampler.is_none() {
+            return self.src_frames;
+        }
+        let ratio = f64::from(self.dst_rate) / f64::from(self.src_rate);
+        (self.src_frames as f64 * ratio).round() as u64 + self.delay_frames
+    }
+
+    /// Output frame of the stream (counted from its start) where the samples fed so far end.
+    /// Exact after `finish`; without it this is the resampler lag estimate (about a frame).
+    fn boundary_frames(&self) -> u64 {
+        self.base_frames + self.local_boundary()
+    }
+
+    /// Prepares the feeder for a track with `(src_rate, src_channels)`. Returns the stream output
+    /// frame where the previous track ends.
+    ///
+    /// Same format: nothing is flushed. The resampler keeps its history, so the next track's
+    /// samples continue the old signal and the handover adds no gap. The boundary is then the
+    /// lag estimate from `boundary_frames`.
+    /// Different format: the old resampler is drained exactly up to the boundary, then a new
+    /// feeder is built for the new source. The gain ramp state carries over.
+    fn switch_source(
+        &mut self,
+        src_rate: u32,
+        src_channels: usize,
+        producer: &mut Producer<f32>,
+        shared: &DecoderWaitState,
+        my_gen: u64,
+    ) -> Result<u64> {
+        if !needs_feeder_rebuild((self.src_rate, self.src_channels), (src_rate, src_channels)) {
+            return Ok(self.boundary_frames());
+        }
+        self.finish(producer, shared, my_gen)?;
+        let boundary = self.boundary_frames();
+        let mut next =
+            SampleFeeder::new(src_rate, self.dst_rate, src_channels, self.dst_channels, self.mode)?;
+        next.ramp = self.ramp;
+        next.eq = self.eq.clone();
+        next.base_frames = boundary;
+        *self = next;
+        Ok(boundary)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_source_samples(
+        src_pcm: &[f32],
+        src_channels: usize,
+        dst_channels: usize,
+        adapted_scratch: &mut Vec<f32>,
+        ramp: &mut GainRamp,
+        eq: &mut EqState,
+        producer: &mut Producer<f32>,
+        shared: &DecoderWaitState,
+        my_gen: u64,
+    ) {
+        if src_channels == dst_channels {
+            push_all_ring(src_pcm, producer, shared, my_gen, ramp, eq, dst_channels);
+        } else {
+            adapt_channels_interleaved(src_pcm, src_channels, dst_channels, adapted_scratch);
+            push_all_ring(adapted_scratch, producer, shared, my_gen, ramp, eq, dst_channels);
+        }
+    }
+
+    fn push_and_drain(
+        &mut self,
+        interleaved_src: &[f32],
+        producer: &mut Producer<f32>,
+        shared: &DecoderWaitState,
+        my_gen: u64,
+    ) -> Result<()> {
+        self.src_frames += (interleaved_src.len() / self.src_channels.max(1)) as u64;
+        let Some(resampler) = self.resampler.as_mut() else {
+            Self::emit_source_samples(
+                interleaved_src,
+                self.src_channels,
+                self.dst_channels,
+                &mut self.adapted_scratch,
+                &mut self.ramp,
+                &mut self.eq,
+                producer,
+                shared,
+                my_gen,
+            );
+            return Ok(());
+        };
+
+        self.in_scratch.extend_from_slice(interleaved_src);
+        let needed_samples = self.resampler_in_frames * self.src_channels;
+
+        while self.in_scratch.len() - self.in_cursor >= needed_samples {
+            if shared.should_interrupt(my_gen) {
+                break;
+            }
+            let chunk = &self.in_scratch[self.in_cursor..self.in_cursor + needed_samples];
+            let in_adapter =
+                InterleavedSlice::new(chunk, self.src_channels, self.resampler_in_frames)
+                    .map_err(|e| anyhow!("rubato input slice error: {e:?}"))?;
+            let out_cap_frames = self.out_scratch.len() / self.src_channels;
+            let mut out_adapter =
+                InterleavedSlice::new_mut(&mut self.out_scratch, self.src_channels, out_cap_frames)
+                    .map_err(|e| anyhow!("rubato output slice error: {e:?}"))?;
+
+            let (_in_used, out_written) = resampler
+                .process_into_buffer(&in_adapter, &mut out_adapter, None)
+                .map_err(|e| anyhow!("rubato process error: {e:?}"))?;
+            self.out_frames += out_written as u64;
+
+            let out_samples = out_written * self.src_channels;
+            Self::emit_source_samples(
+                &self.out_scratch[..out_samples],
+                self.src_channels,
+                self.dst_channels,
+                &mut self.adapted_scratch,
+                &mut self.ramp,
+                &mut self.eq,
+                producer,
+                shared,
+                my_gen,
+            );
+            self.in_cursor += needed_samples;
+        }
+
+        if self.in_cursor > 0 {
+            let remaining = self.in_scratch.len() - self.in_cursor;
+            self.in_scratch.copy_within(self.in_cursor.., 0);
+            self.in_scratch.truncate(remaining);
+            self.in_cursor = 0;
+        }
+        Ok(())
+    }
+
+    /// Drains the resampler so that every sample fed so far reaches the ring, and stops exactly at
+    /// `local_boundary`. The last partial chunk is padded with silence, which only flushes the
+    /// filter delay line; the padding is trimmed away, so no silence follows the track.
+    fn finish(
+        &mut self,
+        producer: &mut Producer<f32>,
+        shared: &DecoderWaitState,
+        my_gen: u64,
+    ) -> Result<()> {
+        let target = self.local_boundary();
+        if let Some(resampler) = self.resampler.as_mut() {
+            let needed_samples = self.resampler_in_frames * self.src_channels;
+            while self.out_frames < target && !shared.should_interrupt(my_gen) {
+                if self.in_scratch.len() < self.in_cursor + needed_samples {
+                    self.in_scratch.resize(self.in_cursor + needed_samples, 0.0);
+                }
+                let chunk = &self.in_scratch[self.in_cursor..self.in_cursor + needed_samples];
+                let in_adapter =
+                    InterleavedSlice::new(chunk, self.src_channels, self.resampler_in_frames)
+                        .map_err(|e| anyhow!("rubato flush input error: {e:?}"))?;
+                let out_cap_frames = self.out_scratch.len() / self.src_channels;
+                let mut out_adapter =
+                    InterleavedSlice::new_mut(&mut self.out_scratch, self.src_channels, out_cap_frames)
+                        .map_err(|e| anyhow!("rubato flush output error: {e:?}"))?;
+                let (_in_used, out_written) = resampler
+                    .process_into_buffer(&in_adapter, &mut out_adapter, None)
+                    .map_err(|e| anyhow!("rubato flush process error: {e:?}"))?;
+                self.in_cursor += needed_samples;
+
+                let take = ((target - self.out_frames) as usize).min(out_written);
+                self.out_frames += take as u64;
+                if take > 0 {
+                    Self::emit_source_samples(
+                        &self.out_scratch[..take * self.src_channels],
+                        self.src_channels,
+                        self.dst_channels,
+                        &mut self.adapted_scratch,
+                        &mut self.ramp,
+                        &mut self.eq,
+                        producer,
+                        shared,
+                        my_gen,
+                    );
+                }
+            }
+        }
+        self.in_scratch.clear();
+        self.in_cursor = 0;
+        Ok(())
+    }
+}
+
+/// Pushes interleaved samples into the ring, applying the current gain (volume, mute and track
+/// gain) on the way. The gain is ramped per frame towards the latest target (see [`GainRamp`]),
+/// so changes do not click. The equalizer runs first. `channels` is the interleaving width of
+/// `samples`.
+fn push_all_ring(
+    mut samples: &[f32],
+    producer: &mut Producer<f32>,
+    shared: &DecoderWaitState,
+    my_gen: u64,
+    ramp: &mut GainRamp,
+    eq: &mut EqState,
+    channels: usize,
+) {
+    ramp.set_target(shared.volume.gain());
+    eq.sync(&shared.volume.eq);
+    let eq_on = !eq.is_bypass();
+    let channels = channels.max(1);
+    // Position inside the current frame; the ramp advances once per frame, at its first sample.
+    let mut phase = 0usize;
+    let mut frame_gain = 0.0f32;
+    while !samples.is_empty() && !shared.should_interrupt(my_gen) {
+        let avail = producer.slots();
+        if avail == 0 {
+            thread::sleep(Duration::from_millis(15));
+            continue;
+        }
+        let to_write = samples.len().min(avail);
+        if let Ok(chunk) = producer.write_chunk_uninit(to_write) {
+            chunk.fill_from_iter(samples[..to_write].iter().map(|s| {
+                if phase == 0 {
+                    frame_gain = ramp.next_frame_gain();
+                }
+                let x = if eq_on { eq.sample(phase, *s) } else { *s };
+                phase = if phase + 1 == channels { 0 } else { phase + 1 };
+                x * frame_gain
+            }));
+            samples = &samples[to_write..];
+        }
+    }
+}
+
+/// A track opened and probed ahead of time (`AudioEngine::preload`). Owned by the decoder thread
+/// once it is handed over; becomes the current track at a gapless switch.
+struct PreparedTrack {
+    info: TrackInfo,
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    track_id: u32,
+    src_rate: u32,
+    src_channels: usize,
+    /// Decoded samples of the first non-empty packet (already interleaved, source format).
+    first_pcm: Vec<f32>,
+    /// Track gain applied from the first sample of this track.
+    track_gain: f32,
+}
+
+/// A gapless switch the decoder has made: the new track starts at stream output frame `boundary`.
+struct SwitchMark {
+    boundary: u64,
+    info: TrackInfo,
+}
+
+struct DecoderControl {
+    running: bool,
+    shutdown: bool,
+    generation: u64,
+    pending_seek_ms: Option<u64>,
+    pending_reconfigure: Option<DecoderReconfigure>,
+    /// Track to switch to at the end of the current one.
+    preload: Option<PreparedTrack>,
+    /// Switches already made by the decoder that playback has not reached yet (oldest first).
+    switches: VecDeque<SwitchMark>,
+    /// The decoder has taken `preload` and is handing over (between take and the mark push).
+    switching: bool,
+}
+
+struct DecoderReconfigure {
+    producer: Producer<f32>,
+    dst_rate: u32,
+    dst_channels: usize,
+    seek_ms: Option<u64>,
+}
+
+struct DecoderWaitState {
+    mu: Mutex<DecoderControl>,
+    cv: Condvar,
+    volume: Arc<VolumeControl>,
+}
+
+impl DecoderWaitState {
+    fn new(volume: Arc<VolumeControl>) -> Self {
+        Self {
+            mu: Mutex::new(DecoderControl {
+                running: false,
+                shutdown: false,
+                generation: 0,
+                pending_seek_ms: None,
+                pending_reconfigure: None,
+                preload: None,
+                switches: VecDeque::new(),
+                switching: false,
+            }),
+            cv: Condvar::new(),
+            volume,
+        }
+    }
+
+    /// True while a gapless switch is being handed over or is not yet reflected in playback.
+    /// The preload slot must not change then: its track is already being played.
+    fn switch_busy(&self) -> bool {
+        self.mu.lock().map_or(true, |g| g.switching || !g.switches.is_empty())
+    }
+
+    fn set_preload(&self, next: Option<PreparedTrack>) {
+        if let Ok(mut g) = self.mu.lock() {
+            g.preload = next;
+            self.cv.notify_all();
+        }
+    }
+
+    /// Pops every recorded switch that playback has reached (`rendered >= boundary`), or all of
+    /// them when `force` is set. Returns the newest popped switch.
+    fn take_reached_switch(&self, rendered: u64, force: bool) -> Option<SwitchMark> {
+        let mut g = self.mu.lock().ok()?;
+        let mut last = None;
+        while let Some(front) = g.switches.front() {
+            if !force && rendered < front.boundary {
+                break;
+            }
+            last = g.switches.pop_front();
+        }
+        last
+    }
+
+    fn should_interrupt(&self, expected_gen: u64) -> bool {
+        if let Ok(g) = self.mu.lock() {
+            g.shutdown || !g.running || g.generation != expected_gen
+        } else {
+            true
+        }
+    }
+
+    fn set_paused(&self) {
+        if let Ok(mut g) = self.mu.lock() {
+            g.running = false;
+            g.generation += 1;
+            self.cv.notify_all();
+        }
+    }
+
+    fn reconfigure_and_run(&self, reconf: DecoderReconfigure) {
+        if let Ok(mut g) = self.mu.lock() {
+            g.pending_reconfigure = Some(reconf);
+            g.running = true;
+            g.generation += 1;
+            self.cv.notify_all();
+        }
+    }
+
+    fn seek_while_paused(&self, pos_ms: u64) {
+        if let Ok(mut g) = self.mu.lock() {
+            g.pending_seek_ms = Some(pos_ms);
+            g.generation += 1;
+            self.cv.notify_all();
+        }
+    }
+
+    fn shutdown(&self) {
+        if let Ok(mut g) = self.mu.lock() {
+            g.shutdown = true;
+            g.running = false;
+            g.generation += 1;
+            self.cv.notify_all();
+        }
+    }
+}
+
+enum ControlMsg {
+    Open {
+        path: PathBuf,
+        live: Option<Arc<LiveFile>>,
+        reply: Sender<Result<TrackInfo>>,
+    },
+    Preload {
+        path: PathBuf,
+        track_gain: f32,
+        reply: Sender<Result<u64>>,
+    },
+    ClearPreload {
+        reply: Sender<Result<()>>,
+    },
+    Play {
+        reply: Sender<Result<()>>,
+    },
+    Pause {
+        reply: Sender<Result<()>>,
+    },
+    Seek {
+        position_ms: u64,
+        reply: Sender<Result<()>>,
+    },
+    Stop {
+        reply: Sender<Result<()>>,
+    },
+    StreamLost {
+        epoch: u64,
+        kind: StreamLossKind,
+        message: String,
+    },
+    DeviceTopologyChanged,
+    GetTelemetry {
+        reply: Sender<EngineTelemetry>,
+    },
+    Shutdown,
+}
+
+/// Per-stream error de-duplication: a burst of device-loss errors from one cpal stream
+/// produces exactly one `StreamLost` control message.
+struct StreamEpisodeGuard {
+    epoch: u64,
+    reported: AtomicBool,
+    suppressed: AtomicU64,
+    dedup_total: Arc<AtomicU64>,
+    ctrl_tx: Mutex<Sender<ControlMsg>>,
+}
+
+impl StreamEpisodeGuard {
+    fn handle_error(&self, kind: CpalErrorKind, message: String) {
+        let classified = classify_stream_error(kind, &message);
+        if classified.is_device_loss() {
+            if !self.reported.swap(true, Ordering::AcqRel) {
+                log::warn!("cpal stream error: {message}");
+                if let Ok(tx) = self.ctrl_tx.lock() {
+                    let _ = tx.send(ControlMsg::StreamLost {
+                        epoch: self.epoch,
+                        kind: classified,
+                        message,
+                    });
+                }
+            } else {
+                self.suppressed.fetch_add(1, Ordering::Relaxed);
+                self.dedup_total.fetch_add(1, Ordering::Relaxed);
+            }
+        } else {
+            log::error!("cpal fatal stream error: {message}");
+            if let Ok(tx) = self.ctrl_tx.lock() {
+                let _ = tx.send(ControlMsg::StreamLost {
+                    epoch: self.epoch,
+                    kind: classified,
+                    message,
+                });
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct StreamSharedTelemetry {
+    /// Track whose output stream this is.
+    seq: u64,
+    t_play_start: Arc<Mutex<Option<Instant>>>,
+    first_sound_recorded: Arc<AtomicBool>,
+    first_sound_ns: Arc<AtomicU64>,
+    underruns: Arc<AtomicU64>,
+    /// Frames rendered by the output callback since the stream epoch started.
+    epoch_frames_rendered: Arc<AtomicU64>,
+    /// Stream frame at which the current track starts (0 until a gapless switch).
+    /// Position is `anchor + (rendered - frames_base)`.
+    frames_base: Arc<AtomicU64>,
+    decode_eof: Arc<AtomicBool>,
+    dedup_total: Arc<AtomicU64>,
+}
+
+impl StreamSharedTelemetry {
+    fn new(seq: u64) -> Self {
+        Self {
+            seq,
+            t_play_start: Arc::new(Mutex::new(None)),
+            first_sound_recorded: Arc::new(AtomicBool::new(false)),
+            first_sound_ns: Arc::new(AtomicU64::new(0)),
+            underruns: Arc::new(AtomicU64::new(0)),
+            epoch_frames_rendered: Arc::new(AtomicU64::new(0)),
+            frames_base: Arc::new(AtomicU64::new(0)),
+            decode_eof: Arc::new(AtomicBool::new(false)),
+            dedup_total: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Restarts the frame count of a new stream epoch (new stream, seek, pause, stop).
+    fn reset_epoch(&self) {
+        self.frames_base.store(0, Ordering::Release);
+        self.epoch_frames_rendered.store(0, Ordering::Release);
+    }
+}
+
+struct OpenedTrack {
+    info: TrackInfo,
+    decoder_wait: Arc<DecoderWaitState>,
+    decoder_thread: Option<JoinHandle<Result<()>>>,
+    /// Растущий файл, если трек читается по мере загрузки.
+    live: Option<Arc<LiveFile>>,
+}
+
+impl OpenedTrack {
+    fn shutdown(&mut self) {
+        // Сначала будим читателя, который может ждать сеть внутри декодера, иначе join зависнет.
+        if let Some(feed) = &self.live {
+            feed.abort_readers();
+        }
+        self.decoder_wait.shutdown();
+        if let Some(h) = self.decoder_thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Facts about the currently negotiated output stream, kept after the stream is dropped
+/// (for example during pause) so telemetry stays meaningful.
+#[derive(Debug, Clone)]
+struct OutputInfo {
+    device_name: String,
+    sample_rate: u32,
+    channels: usize,
+    cpal_setup_ms: f64,
+    resampler_active: bool,
+    resampler_label: String,
+}
+
+impl Default for OutputInfo {
+    fn default() -> Self {
+        Self {
+            device_name: String::from("<none>"),
+            sample_rate: 48_000,
+            channels: 2,
+            cpal_setup_ms: 0.0,
+            resampler_active: false,
+            resampler_label: String::from("none"),
+        }
+    }
+}
+
+struct StartedStream {
+    stream: Stream,
+    info: OutputInfo,
+}
+
+/// Handle to the audio engine. All methods take `&self` and forward commands to the
+/// control thread, so it can be shared behind `Arc` or used through [`crate::AudioBackend`].
+pub struct AudioEngine {
+    ctrl_tx: Sender<ControlMsg>,
+    ctrl_thread: Option<JoinHandle<()>>,
+    events: Mutex<Option<Receiver<AudioEvent>>>,
+    volume: Arc<VolumeControl>,
+}
+
+impl AudioEngine {
+    pub fn new(config: EngineConfig) -> Result<Self> {
+        let (ctrl_tx, ctrl_rx) = mpsc::channel();
+        let (event_tx, event_rx) = mpsc::channel();
+        let volume = Arc::new(VolumeControl::new());
+        let ctrl_tx_loop = ctrl_tx.clone();
+        let volume_loop = Arc::clone(&volume);
+
+        let ctrl_thread = thread::Builder::new()
+            .name("audio-engine-ctrl".to_string())
+            .spawn(move || run_control_loop(config, ctrl_rx, ctrl_tx_loop, event_tx, volume_loop))
+            .context("failed to spawn audio engine control thread")?;
+
+        Ok(Self {
+            ctrl_tx,
+            ctrl_thread: Some(ctrl_thread),
+            events: Mutex::new(Some(event_rx)),
+            volume,
+        })
+    }
+
+    /// Takes ownership of the event receiver. Returns `None` after the first call.
+    pub fn take_events(&self) -> Option<Receiver<AudioEvent>> {
+        self.events.lock().ok().and_then(|mut slot| slot.take())
+    }
+
+    fn request<T>(&self, build: impl FnOnce(Sender<T>) -> ControlMsg) -> Result<T> {
+        let (tx, rx) = mpsc::channel();
+        self.ctrl_tx
+            .send(build(tx))
+            .map_err(|_| anyhow!("audio engine control thread stopped"))?;
+        rx.recv().context("audio engine dropped reply")
+    }
+
+    pub fn open(&self, path: impl AsRef<Path>) -> Result<TrackInfo> {
+        let path = path.as_ref().to_path_buf();
+        self.request(|reply| ControlMsg::Open { path, live: None, reply })?
+    }
+
+    /// Открывает файл, который ещё догружается (`.part`), и читает его через `feed`: декодер ждёт
+    /// данные по мере записи. Закрытие трека прерывает ожидание (см. [`LiveFile::abort_readers`]).
+    pub fn open_live(&self, path: impl AsRef<Path>, feed: Arc<LiveFile>) -> Result<TrackInfo> {
+        let path = path.as_ref().to_path_buf();
+        self.request(|reply| ControlMsg::Open { path, live: Some(feed), reply })?
+    }
+
+    pub fn play(&self) -> Result<()> {
+        self.request(|reply| ControlMsg::Play { reply })?
+    }
+
+    pub fn pause(&self) -> Result<()> {
+        self.request(|reply| ControlMsg::Pause { reply })?
+    }
+
+    pub fn seek(&self, position_ms: u64) -> Result<()> {
+        self.request(|reply| ControlMsg::Seek { position_ms, reply })?
+    }
+
+    pub fn stop(&self) -> Result<()> {
+        self.request(|reply| ControlMsg::Stop { reply })?
+    }
+
+    /// Sets output volume in `0.0..=1.0` (values outside are clamped; NaN becomes 0.0).
+    /// Takes effect in the decoder thread, so it reaches the speakers after the ring-buffer
+    /// latency (up to `RING_DURATION_MS`).
+    pub fn set_volume(&self, volume: f32) {
+        self.volume.set_volume(volume);
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.volume.set_muted(muted);
+    }
+
+    /// Per-track linear gain factor (for example ReplayGain), default 1.0. The effective gain is
+    /// `muted ? 0 : volume * track_gain`. NaN becomes 0.0; the value is clamped to `0.0..=16.0`.
+    /// Changes are ramped over about 20 ms in the decoder thread.
+    pub fn set_track_gain(&self, gain: f32) {
+        self.volume.set_track_gain(gain);
+    }
+
+    /// Equalizer settings (values clamped to `±EQ_MAX_DB`). Taken up by the decoder at its next
+    /// block, so they reach the speakers after the ring-buffer latency.
+    pub fn set_equalizer(&self, settings: EqSettings) {
+        self.volume.eq.set(settings);
+    }
+
+    /// Opens `path` and decodes its first packet now, so the decoder can switch to it at the end of
+    /// the current track without restarting the output stream (gapless playback). `track_gain` is
+    /// the track's linear gain from its first sample (NaN becomes 0.0; clamped like
+    /// [`AudioEngine::set_track_gain`]). Replaces any earlier preload. Any `open`, `seek` or
+    /// `stop` clears the preload. Errors if no track is open or `path` cannot be probed.
+    ///
+    /// The switch emits [`AudioEvent::TrackChanged`] when playback reaches the boundary. While a
+    /// switch is in flight this fails with [`SWITCH_BUSY`] and leaves the slot unchanged.
+    pub fn preload(&self, path: impl AsRef<Path>, track_gain: f32) -> Result<u64> {
+        let path = path.as_ref().to_path_buf();
+        self.request(|reply| ControlMsg::Preload { path, track_gain, reply })?
+    }
+
+    /// Drops a preload set by [`AudioEngine::preload`], if any. Fails with [`SWITCH_BUSY`] while a
+    /// gapless switch is in flight (the slot is then left as it was).
+    pub fn clear_preload(&self) -> Result<()> {
+        self.request(|reply| ControlMsg::ClearPreload { reply })?
+    }
+
+    pub fn telemetry_snapshot(&self) -> Result<EngineTelemetry> {
+        self.request(|reply| ControlMsg::GetTelemetry { reply })
+    }
+
+    pub fn shutdown(&mut self) {
+        let _ = self.ctrl_tx.send(ControlMsg::Shutdown);
+        if let Some(h) = self.ctrl_thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn seek_format_and_decoder(
+    format: &mut Box<dyn FormatReader>,
+    decoder: &mut Box<dyn AudioDecoder>,
+    track_id: u32,
+    position_ms: u64,
+) {
+    let Some(time) = Time::try_new(
+        (position_ms / 1000) as i64,
+        ((position_ms % 1000) * 1_000_000) as u32,
+    ) else {
+        return;
+    };
+    if format
+        .seek(
+            SeekMode::Accurate,
+            SeekTo::Time {
+                time,
+                track_id: Some(track_id),
+            },
+        )
+        .is_ok()
+    {
+        decoder.reset();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_decoder_thread(
+    mut format: Box<dyn FormatReader>,
+    mut decoder: Box<dyn AudioDecoder>,
+    mut track_id: u32,
+    mut src_rate: u32,
+    mut src_channels: usize,
+    resampler_mode: ResamplerMode,
+    initial_pcm: Vec<f32>,
+    wait_state: Arc<DecoderWaitState>,
+    tel: StreamSharedTelemetry,
+    mmcss_active_flag: Arc<AtomicBool>,
+    ctrl_tx: Sender<ControlMsg>,
+) -> Result<JoinHandle<Result<()>>> {
+    thread::Builder::new()
+        .name("audio-decode".to_string())
+        .spawn(move || -> Result<()> {
+            let _mmcss_guard = MmcssGuard::enter_pro_audio();
+            if _mmcss_guard.is_some() {
+                mmcss_active_flag.store(true, Ordering::Relaxed);
+            }
+
+            let mut pkt_pcm = initial_pcm;
+            let mut has_initial = !pkt_pcm.is_empty();
+            let mut producer_opt: Option<Producer<f32>> = None;
+            let mut feeder_opt: Option<SampleFeeder> = None;
+
+            loop {
+                let (my_gen, seek_req, reconf_req) = {
+                    let mut g = wait_state.mu.lock().unwrap();
+                    loop {
+                        if g.shutdown {
+                            drop(decoder);
+                            drop(format);
+                            return Ok(());
+                        }
+                        if let Some(seek_ms) = g.pending_seek_ms.take() {
+                            seek_format_and_decoder(&mut format, &mut decoder, track_id, seek_ms);
+                            has_initial = false;
+                            tel.decode_eof.store(false, Ordering::Release);
+                            if let Some(f) = feeder_opt.as_mut() {
+                                f.reset_buffers();
+                                f.ramp.snap(wait_state.volume.gain());
+                            }
+                        }
+                        if g.running {
+                            let reconf = g.pending_reconfigure.take();
+                            let seek_ms = g.pending_seek_ms.take();
+                            break (g.generation, seek_ms, reconf);
+                        }
+                        g = wait_state.cv.wait(g).unwrap();
+                    }
+                };
+
+                if let Some(reconf) = reconf_req {
+                    if let Some(seek_ms) = reconf.seek_ms {
+                        seek_format_and_decoder(&mut format, &mut decoder, track_id, seek_ms);
+                        has_initial = false;
+                        tel.decode_eof.store(false, Ordering::Release);
+                    }
+                    producer_opt = Some(reconf.producer);
+                    let mut feeder = SampleFeeder::new(
+                        src_rate,
+                        reconf.dst_rate,
+                        src_channels,
+                        reconf.dst_channels,
+                        resampler_mode,
+                    )?;
+                    // A new track starts at its target gain: no ramp from silence.
+                    feeder.ramp.snap(wait_state.volume.gain());
+                    feeder_opt = Some(feeder);
+                }
+
+                if let Some(seek_ms) = seek_req {
+                    seek_format_and_decoder(&mut format, &mut decoder, track_id, seek_ms);
+                    has_initial = false;
+                    tel.decode_eof.store(false, Ordering::Release);
+                    if let Some(f) = feeder_opt.as_mut() {
+                        f.reset_buffers();
+                        f.ramp.snap(wait_state.volume.gain());
+                    }
+                }
+
+                let (Some(producer), Some(feeder)) = (producer_opt.as_mut(), feeder_opt.as_mut())
+                else {
+                    wait_state.set_paused();
+                    continue;
+                };
+
+                if has_initial {
+                    has_initial = false;
+                    feeder.push_and_drain(&pkt_pcm, producer, &wait_state, my_gen)?;
+                    continue;
+                }
+
+                if wait_state.should_interrupt(my_gen) {
+                    continue;
+                }
+
+                match format.next_packet() {
+                    Ok(Some(pkt)) => {
+                        if pkt.track_id != track_id {
+                            continue;
+                        }
+                        match decoder.decode(&pkt) {
+                            Ok(buf) => {
+                                if !buf.is_empty() {
+                                    buf.copy_to_vec_interleaved(&mut pkt_pcm);
+                                    feeder.push_and_drain(
+                                        &pkt_pcm,
+                                        producer,
+                                        &wait_state,
+                                        my_gen,
+                                    )?;
+                                }
+                            }
+                            Err(SymphoniaError::DecodeError(_)) => continue,
+                            Err(e) => {
+                                let _ = ctrl_tx.send(ControlMsg::StreamLost {
+                                    epoch: 0,
+                                    kind: StreamLossKind::FatalBackend,
+                                    message: format!("decode error: {e}"),
+                                });
+                                wait_state.set_paused();
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        // End of the current track. A preloaded successor takes over in place:
+                        // the stream keeps running and its samples follow this track's tail.
+                        let mut next = {
+                            let mut g = wait_state.mu.lock().unwrap();
+                            let taken = g.preload.take();
+                            g.switching |= taken.is_some();
+                            taken
+                        };
+                        if next.is_none() {
+                            // No successor yet: drain the resampler so the tail reaches the ring,
+                            // then sleep until Seek/Stop/Open/Shutdown or a late preload.
+                            feeder.finish(producer, &wait_state, my_gen)?;
+                            tel.decode_eof.store(true, Ordering::Release);
+                            let mut g = wait_state.mu.lock().unwrap();
+                            loop {
+                                if g.shutdown || g.generation != my_gen || !g.running {
+                                    break;
+                                }
+                                if let Some(p) = g.preload.take() {
+                                    g.switching = true;
+                                    next = Some(p);
+                                    break;
+                                }
+                                g = wait_state.cv.wait(g).unwrap();
+                            }
+                        }
+                        if let Some(next) = next {
+                            let boundary = feeder.switch_source(
+                                next.src_rate,
+                                next.src_channels,
+                                producer,
+                                &wait_state,
+                                my_gen,
+                            )?;
+                            format = next.format;
+                            decoder = next.decoder;
+                            track_id = next.track_id;
+                            src_rate = next.src_rate;
+                            src_channels = next.src_channels;
+                            // Samples pushed from now on belong to the next track.
+                            wait_state.volume.set_track_gain(next.track_gain);
+                            tel.decode_eof.store(false, Ordering::Release);
+                            if let Ok(mut g) = wait_state.mu.lock() {
+                                g.switches.push_back(SwitchMark {
+                                    boundary,
+                                    info: next.info,
+                                });
+                                g.switching = false;
+                            }
+                            pkt_pcm = next.first_pcm;
+                            has_initial = true;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = ctrl_tx.send(ControlMsg::StreamLost {
+                            epoch: 0,
+                            kind: StreamLossKind::FatalBackend,
+                            message: format!("demux error: {e}"),
+                        });
+                        wait_state.set_paused();
+                    }
+                }
+            }
+        })
+        .context("failed to spawn decoder thread")
+}
+
+/// Builds (but does not start) a cpal output stream for `channels`. Returns the stream and
+/// its setup time in milliseconds. The ring consumer is moved into the data callback.
+fn build_output_stream(
+    device: &cpal::Device,
+    channels: u16,
+    sample_rate: u32,
+    mut consumer: Consumer<f32>,
+    tel: &StreamSharedTelemetry,
+    episode_guard: Arc<StreamEpisodeGuard>,
+    event_tx: Sender<AudioEvent>,
+) -> Result<(Stream, f64)> {
+    let t_setup = Instant::now();
+    let dst_channels = usize::from(channels);
+    let stream_cfg = StreamConfig {
+        channels,
+        sample_rate,
+        buffer_size: BufferSize::Default,
+    };
+
+    let t_play_start_arc = Arc::clone(&tel.t_play_start);
+    let fs_rec_cb = Arc::clone(&tel.first_sound_recorded);
+    let fs_ns_cb = Arc::clone(&tel.first_sound_ns);
+    let underruns_cb = Arc::clone(&tel.underruns);
+    let epoch_frames_cb = Arc::clone(&tel.epoch_frames_rendered);
+    let eof_cb = Arc::clone(&tel.decode_eof);
+    let setup_ms_cell = Arc::new(AtomicU64::new(0));
+    let setup_ms_cb = Arc::clone(&setup_ms_cell);
+    let seq_cb = tel.seq;
+
+    let stream = device
+        .build_output_stream(
+            stream_cfg,
+            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                let needed = data.len();
+                let avail = consumer.slots();
+
+                if avail == 0 {
+                    data.fill(0.0);
+                    if fs_rec_cb.load(Ordering::Relaxed) && !eof_cb.load(Ordering::Acquire) {
+                        underruns_cb.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return;
+                }
+
+                let take = needed.min(avail);
+                let Ok(chunk) = consumer.read_chunk(take) else {
+                    data.fill(0.0);
+                    return;
+                };
+                let (s1, s2) = chunk.as_slices();
+                let n1 = s1.len();
+                data[..n1].copy_from_slice(s1);
+                if !s2.is_empty() {
+                    data[n1..n1 + s2.len()].copy_from_slice(s2);
+                }
+                chunk.commit_all();
+
+                if take < needed {
+                    data[take..].fill(0.0);
+                    if fs_rec_cb.load(Ordering::Relaxed) && !eof_cb.load(Ordering::Acquire) {
+                        underruns_cb.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+
+                let frames_done = (take / dst_channels.max(1)) as u64;
+                epoch_frames_cb.fetch_add(frames_done, Ordering::Relaxed);
+
+                if !fs_rec_cb.swap(true, Ordering::AcqRel) {
+                    // One-shot per track: the lock is taken only once, on first sound.
+                    let ns = t_play_start_arc
+                        .lock()
+                        .ok()
+                        .and_then(|g| *g)
+                        .map(|t0| Instant::now().saturating_duration_since(t0).as_nanos() as u64)
+                        .unwrap_or(0);
+                    fs_ns_cb.store(ns, Ordering::Release);
+                    let setup_ms = f64::from_bits(setup_ms_cb.load(Ordering::Acquire));
+                    let _ = event_tx.send(AudioEvent::FirstSound {
+                        seq: seq_cb,
+                        first_sound_ms: ns as f64 / 1_000_000.0,
+                        cpal_setup_ms: setup_ms,
+                    });
+                }
+            },
+            move |err| {
+                let msg = format!("{err:?}: {err}");
+                episode_guard.handle_error(err.kind(), msg);
+            },
+            None,
+        )
+        .context("failed to build cpal output stream")?;
+
+    let setup_ms = t_setup.elapsed().as_secs_f64() * 1000.0;
+    setup_ms_cell.store(setup_ms.to_bits(), Ordering::Release);
+    Ok((stream, setup_ms))
+}
+
+/// Opens the default output device. Tries `preferred_channels` first and falls back to the
+/// device default channel count if cpal rejects the configuration. The sample rate is always
+/// the device default. The ring buffer is created per attempt, so a failed attempt does not
+/// leave a consumer behind.
+fn open_default_output_stream(
+    config: &EngineConfig,
+    tel: &StreamSharedTelemetry,
+    episode_guard: &Arc<StreamEpisodeGuard>,
+    event_tx: &Sender<AudioEvent>,
+) -> Result<(StreamOpened, Producer<f32>)> {
+    let host = cpal::default_host();
+    let device = host
+        .default_output_device()
+        .context("DeviceNotAvailable: no default cpal output device available")?;
+    let device_name = device
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_else(|_| "<unknown>".to_string());
+
+    let default_cfg = device
+        .default_output_config()
+        .context("failed to query default output config")?;
+    if default_cfg.sample_format() != SampleFormat::F32 {
+        return Err(anyhow!(
+            "default device sample format is {:?}, expected F32",
+            default_cfg.sample_format()
+        ));
+    }
+    let sample_rate = default_cfg.sample_rate();
+    let default_channels = default_cfg.channels();
+
+    let mut candidates = vec![config.preferred_channels.unwrap_or(default_channels)];
+    if !candidates.contains(&default_channels) {
+        candidates.push(default_channels);
+    }
+
+    let mut last_err: Option<anyhow::Error> = None;
+    for channels in candidates {
+        let ring_frames = (sample_rate as usize * RING_DURATION_MS) / 1000;
+        let ring_capacity = (ring_frames * usize::from(channels)).max(MIN_RING_SAMPLES);
+        let (producer, consumer) = RingBuffer::<f32>::new(ring_capacity);
+        match build_output_stream(
+            &device,
+            channels,
+            sample_rate,
+            consumer,
+            tel,
+            Arc::clone(episode_guard),
+            event_tx.clone(),
+        ) {
+            Ok((stream, setup_ms)) => {
+                return Ok((
+                    StreamOpened {
+                        stream,
+                        device_name,
+                        sample_rate,
+                        channels: usize::from(channels),
+                        setup_ms,
+                    },
+                    producer,
+                ));
+            }
+            Err(e) => {
+                log::warn!("output stream with {channels} channel(s) rejected: {e:#}");
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("no output stream configuration available")))
+}
+
+struct StreamOpened {
+    stream: Stream,
+    device_name: String,
+    sample_rate: u32,
+    channels: usize,
+    setup_ms: f64,
+}
+
+fn query_usable_default_device() -> Option<String> {
+    let host = cpal::default_host();
+    let dev = host.default_output_device()?;
+    let cfg = dev.default_output_config().ok()?;
+    if cfg.sample_format() != SampleFormat::F32 {
+        return None;
+    }
+    let name = dev
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_else(|_| "<unknown>".to_string());
+    Some(name)
+}
+
+/// Opens `path`, probes its audio track and decodes the first non-empty packet, so the track's
+/// real format is known. Does no output I/O.
+fn prepare_track(
+    path: &Path,
+    limit_visual_bytes: Option<usize>,
+    live: Option<Arc<LiveFile>>,
+) -> Result<PreparedTrack> {
+    let mut format = open_format(path, limit_visual_bytes, live)?;
+
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.as_ref().and_then(|cp| cp.audio()).is_some())
+        .or_else(|| format.first_track(TrackType::Audio))
+        .context("no audio track found")?;
+    let track_id = track.id;
+    let audio_params = track
+        .codec_params
+        .as_ref()
+        .and_then(|cp| cp.audio())
+        .context("track lacks AudioCodecParameters")?
+        .clone();
+    let codec_name = format!("{:?}", audio_params.codec);
+
+    let duration_ms = track
+        .time_base
+        .zip(track.duration)
+        .and_then(|(tb, dur)| tb.calc_duration(dur))
+        .map(|t| (t.as_secs_f64() * 1000.0).round() as u64)
+        .or_else(|| match (track.num_frames, audio_params.sample_rate) {
+            (Some(nf), Some(sr)) if sr > 0 => Some((nf * 1000) / u64::from(sr)),
+            _ => None,
+        });
+
+    let registry = build_registry();
+    let mut decoder = registry
+        .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
+        .context("failed to instantiate audio decoder")?;
+
+    let mut first_pkt_pcm: Vec<f32> = Vec::new();
+    let mut src_rate = audio_params.sample_rate.unwrap_or(0);
+    let mut src_channels = audio_params
+        .channels
+        .as_ref()
+        .map(|c| c.count())
+        .unwrap_or(0);
+
+    // Decode until the first non-empty packet so the track's real format is known.
+    while first_pkt_pcm.is_empty() {
+        match format.next_packet()? {
+            Some(pkt) => {
+                if pkt.track_id != track_id {
+                    continue;
+                }
+                match decoder.decode(&pkt) {
+                    Ok(buf) => {
+                        src_rate = buf.spec().rate();
+                        src_channels = buf.spec().channels().count();
+                        if !buf.is_empty() {
+                            buf.copy_to_vec_interleaved(&mut first_pkt_pcm);
+                        }
+                    }
+                    Err(SymphoniaError::DecodeError(_)) => continue,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            None => return Err(anyhow!("file contains zero decodable audio frames")),
+        }
+    }
+
+    Ok(PreparedTrack {
+        info: TrackInfo {
+            seq: 0,
+            path: path.to_path_buf(),
+            codec_name,
+            source_sample_rate: src_rate,
+            source_channels: src_channels,
+            duration_ms,
+        },
+        format,
+        decoder,
+        track_id,
+        src_rate,
+        src_channels,
+        first_pcm: first_pkt_pcm,
+        track_gain: 1.0,
+    })
+}
+
+fn open_track_internal(
+    path: &Path,
+    config: &EngineConfig,
+    tel: &StreamSharedTelemetry,
+    mmcss_active_flag: &Arc<AtomicBool>,
+    ctrl_tx: &Sender<ControlMsg>,
+    volume: &Arc<VolumeControl>,
+    live: Option<Arc<LiveFile>>,
+) -> Result<OpenedTrack> {
+    let prepared = prepare_track(path, config.limit_visual_bytes, live.clone())?;
+    let info = prepared.info.clone();
+    let wait_state = Arc::new(DecoderWaitState::new(Arc::clone(volume)));
+    let decoder_thread = spawn_decoder_thread(
+        prepared.format,
+        prepared.decoder,
+        prepared.track_id,
+        prepared.src_rate,
+        prepared.src_channels,
+        config.resampler_mode,
+        prepared.first_pcm,
+        Arc::clone(&wait_state),
+        tel.clone(),
+        Arc::clone(mmcss_active_flag),
+        ctrl_tx.clone(),
+    )?;
+
+    Ok(OpenedTrack {
+        info,
+        decoder_wait: wait_state,
+        decoder_thread: Some(decoder_thread),
+        live,
+    })
+}
+
+/// Makes a gapless switch the current track: from here the position counts from 0 at the switch
+/// point, and the events announce the new track. The stream itself keeps running.
+#[allow(clippy::too_many_arguments)]
+fn commit_track_switch(
+    mark: SwitchMark,
+    track_opt: &mut Option<OpenedTrack>,
+    anchor_ms: &mut u64,
+    eof_drain_since: &mut Option<Instant>,
+    tel: &StreamSharedTelemetry,
+    output: &mut OutputInfo,
+    config: &EngineConfig,
+    current_seq: &mut u64,
+    event_tx: &Sender<AudioEvent>,
+) {
+    let duration_ms = mark.info.duration_ms;
+    let seq = mark.info.seq;
+    *current_seq = seq;
+    output.resampler_active = mark.info.source_sample_rate != output.sample_rate;
+    output.resampler_label = if output.resampler_active {
+        config.resampler_mode.as_str().to_string()
+    } else {
+        String::from("none (matched rate)")
+    };
+    if let Some(track) = track_opt.as_mut() {
+        track.info = mark.info;
+        // После переключения декодер работает с обычным файлом: растущий источник уже не нужен.
+        track.live = None;
+    }
+    tel.frames_base.store(mark.boundary, Ordering::Release);
+    *anchor_ms = 0;
+    *eof_drain_since = None;
+    let _ = event_tx.send(AudioEvent::TrackChanged { seq, duration_ms });
+    let _ = event_tx.send(AudioEvent::Position {
+        seq,
+        position_ms: 0,
+        duration_ms,
+    });
+}
+
+fn run_control_loop(
+    config: EngineConfig,
+    ctrl_rx: Receiver<ControlMsg>,
+    ctrl_tx: Sender<ControlMsg>,
+    event_tx: Sender<AudioEvent>,
+    volume: Arc<VolumeControl>,
+) {
+    let pos_interval = Duration::from_millis(config.position_interval_ms.max(100));
+
+    let watcher_tx = Arc::new(Mutex::new(ctrl_tx.clone()));
+    let watcher_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if let Ok(tx) = watcher_tx.lock() {
+            let _ = tx.send(ControlMsg::DeviceTopologyChanged);
+        }
+    });
+    let device_watcher = DeviceWatcher::try_new(watcher_cb);
+    let event_driven_watch = device_watcher
+        .as_ref()
+        .map(|w| w.is_event_driven())
+        .unwrap_or(false);
+
+    let mut tel = StreamSharedTelemetry::new(0);
+    let mmcss_active_flag = Arc::new(AtomicBool::new(false));
+    let mut track_opt: Option<OpenedTrack> = None;
+    let mut stream_opt: Option<Stream> = None;
+    let mut current_episode: Option<Arc<StreamEpisodeGuard>> = None;
+
+    let mut state = AudioState::Idle;
+    let mut anchor_ms: u64 = 0;
+    let mut stream_epoch: u64 = 0;
+    let mut output = OutputInfo::default();
+    let mut recoveries: u64 = 0;
+    let mut no_device_pauses: u64 = 0;
+    let mut loss_episodes: u64 = 0;
+    let mut last_recovery_ms: Option<f64> = None;
+    let mut stream_errors: Vec<String> = Vec::new();
+    let mut device_available_announced = false;
+    let mut eof_drain_since: Option<Instant> = None;
+    // Seq counter for opened and preloaded tracks, and the seq of the track being played.
+    let mut next_seq: u64 = 0;
+    let mut current_seq: u64 = 0;
+
+    let current_position_ms = |anchor: u64, rate: u32, tel_ref: &StreamSharedTelemetry| -> u64 {
+        let frames = tel_ref
+            .epoch_frames_rendered
+            .load(Ordering::Relaxed)
+            .saturating_sub(tel_ref.frames_base.load(Ordering::Acquire));
+        let delta_ms = if rate > 0 {
+            (frames * 1000) / u64::from(rate)
+        } else {
+            0
+        };
+        anchor.saturating_add(delta_ms)
+    };
+
+    // Opens a new output stream and starts the decoder feeding it from `seek_ms`.
+    let start_stream_from_position = |track: &OpenedTrack,
+                                      seek_ms: Option<u64>,
+                                      epoch: &mut u64,
+                                      tel_ref: &StreamSharedTelemetry,
+                                      cfg: &EngineConfig,
+                                      episode_out: &mut Option<Arc<StreamEpisodeGuard>>|
+     -> Result<StartedStream> {
+        *epoch += 1;
+        let ep_guard = Arc::new(StreamEpisodeGuard {
+            epoch: *epoch,
+            reported: AtomicBool::new(false),
+            suppressed: AtomicU64::new(0),
+            dedup_total: Arc::clone(&tel_ref.dedup_total),
+            ctrl_tx: Mutex::new(ctrl_tx.clone()),
+        });
+
+        tel_ref.reset_epoch();
+        tel_ref.decode_eof.store(false, Ordering::Release);
+
+        let (opened, producer) = open_default_output_stream(cfg, tel_ref, &ep_guard, &event_tx)?;
+
+        let r_active = track.info.source_sample_rate != opened.sample_rate;
+        let resampler_label = if r_active {
+            cfg.resampler_mode.as_str().to_string()
+        } else {
+            String::from("none (matched rate)")
+        };
+
+        track.decoder_wait.reconfigure_and_run(DecoderReconfigure {
+            producer,
+            dst_rate: opened.sample_rate,
+            dst_channels: opened.channels,
+            seek_ms,
+        });
+
+        // Brief head-start so the ring is prefilled before cpal starts pulling.
+        thread::sleep(PREFILL_DELAY);
+        let played = opened.stream.play();
+        if played.is_err() {
+            track.decoder_wait.set_paused();
+        }
+        played.context("stream.play() failed")?;
+        *episode_out = Some(ep_guard);
+
+        Ok(StartedStream {
+            stream: opened.stream,
+            info: OutputInfo {
+                device_name: opened.device_name,
+                sample_rate: opened.sample_rate,
+                channels: opened.channels,
+                cpal_setup_ms: opened.setup_ms,
+                resampler_active: r_active,
+                resampler_label,
+            },
+        })
+    };
+
+    let mut last_pos_emit = Instant::now();
+
+    loop {
+        let msg = if state == AudioState::Playing {
+            match ctrl_rx.recv_timeout(pos_interval) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else if state == AudioState::Paused(PauseReason::NoDevice) && !event_driven_watch {
+            // Fallback when IMMNotificationClient is unavailable: poll at 1 Hz.
+            match ctrl_rx.recv_timeout(Duration::from_secs(1)) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => Some(ControlMsg::DeviceTopologyChanged),
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            // Blocks in the kernel (0% CPU) until a command or a device notification arrives.
+            match ctrl_rx.recv() {
+                Ok(m) => Some(m),
+                Err(_) => break,
+            }
+        };
+
+        // A gapless switch the decoder made becomes the current track once playback reaches its
+        // boundary. Pause, Seek, Stop and StreamLost act on the current track, so they commit it
+        // first (even if playback has not reached it yet): the decoder is already in the new track.
+        let force_commit = matches!(
+            msg,
+            Some(ControlMsg::Pause { .. }) | Some(ControlMsg::Seek { .. }) | Some(ControlMsg::Stop { .. }) | Some(ControlMsg::StreamLost { .. })
+        );
+        if let Some(mark) = track_opt.as_ref().and_then(|t| {
+            t.decoder_wait.take_reached_switch(tel.epoch_frames_rendered.load(Ordering::Acquire), force_commit)
+        }) {
+            commit_track_switch(
+                mark,
+                &mut track_opt,
+                &mut anchor_ms,
+                &mut eof_drain_since,
+                &tel,
+                &mut output,
+                &config,
+                &mut current_seq,
+                &event_tx,
+            );
+        }
+
+        if let Some(m) = msg {
+            match m {
+                ControlMsg::Shutdown => {
+                    drop(stream_opt.take());
+                    if let Some(mut t) = track_opt.take() {
+                        t.shutdown();
+                    }
+                    break;
+                }
+                ControlMsg::Open { path, live, reply } => {
+                    next_seq += 1;
+                    let seq = next_seq;
+                    // Events still queued for the previous track keep their older seq from now on.
+                    current_seq = seq;
+                    drop(stream_opt.take());
+                    current_episode = None;
+                    if let Some(mut old) = track_opt.take() {
+                        old.shutdown();
+                    }
+                    tel = StreamSharedTelemetry::new(seq);
+                    mmcss_active_flag.store(false, Ordering::Relaxed);
+                    anchor_ms = 0;
+                    eof_drain_since = None;
+                    device_available_announced = false;
+
+                    match open_track_internal(
+                        &path,
+                        &config,
+                        &tel,
+                        &mmcss_active_flag,
+                        &ctrl_tx,
+                        &volume,
+                        live,
+                    ) {
+                        Ok(mut opened) => {
+                            opened.info.seq = seq;
+                            let info = opened.info.clone();
+                            track_opt = Some(opened);
+                            state = AudioState::Stopped;
+                            let _ = event_tx.send(AudioEvent::StateChanged {
+                                seq: current_seq,
+                                state,
+                                position_ms: 0,
+                                duration_ms: info.duration_ms,
+                            });
+                            let _ = reply.send(Ok(info));
+                        }
+                        Err(e) => {
+                            state = AudioState::Idle;
+                            let _ = reply.send(Err(e));
+                        }
+                    }
+                }
+                ControlMsg::Preload { path, track_gain, reply } => {
+                    next_seq += 1;
+                    let seq = next_seq;
+                    let result = match track_opt.as_ref() {
+                        None => Err(anyhow!("no track opened")),
+                        Some(track) if track.decoder_wait.switch_busy() => Err(anyhow!(SWITCH_BUSY)),
+                        Some(track) => prepare_track(&path, config.limit_visual_bytes, None).map(|mut next| {
+                            next.track_gain = sanitize_track_gain(track_gain);
+                            next.info.seq = seq;
+                            track.decoder_wait.set_preload(Some(next));
+                            seq
+                        }),
+                    };
+                    let _ = reply.send(result);
+                }
+                ControlMsg::ClearPreload { reply } => {
+                    let result = match track_opt.as_ref() {
+                        Some(track) if track.decoder_wait.switch_busy() => Err(anyhow!(SWITCH_BUSY)),
+                        Some(track) => {
+                            track.decoder_wait.set_preload(None);
+                            Ok(())
+                        }
+                        None => Ok(()),
+                    };
+                    let _ = reply.send(result);
+                }
+                ControlMsg::Play { reply } => {
+                    let Some(track) = track_opt.as_ref() else {
+                        let _ = reply.send(Err(anyhow!("no track opened")));
+                        continue;
+                    };
+                    if state == AudioState::Playing {
+                        let _ = reply.send(Ok(()));
+                        continue;
+                    }
+                    if let Ok(mut g) = tel.t_play_start.lock() {
+                        g.get_or_insert_with(Instant::now);
+                    }
+
+                    // Resume position: from the anchor after pause/no-device; from 0 after the end.
+                    let seek_ms = match state {
+                        AudioState::Paused(PauseReason::Ended) => {
+                            anchor_ms = 0;
+                            Some(0)
+                        }
+                        AudioState::Stopped => (anchor_ms > 0).then_some(anchor_ms),
+                        AudioState::Paused(_) => Some(anchor_ms),
+                        AudioState::Idle | AudioState::Playing => None,
+                    };
+
+                    match start_stream_from_position(
+                        track,
+                        seek_ms,
+                        &mut stream_epoch,
+                        &tel,
+                        &config,
+                        &mut current_episode,
+                    ) {
+                        Ok(started) => {
+                            stream_opt = Some(started.stream);
+                            output = started.info;
+                            state = AudioState::Playing;
+                            eof_drain_since = None;
+                            device_available_announced = false;
+                            last_pos_emit = Instant::now();
+                            let _ = event_tx.send(AudioEvent::StateChanged {
+                                seq: current_seq,
+                                state,
+                                position_ms: anchor_ms,
+                                duration_ms: track.info.duration_ms,
+                            });
+                            let _ = reply.send(Ok(()));
+                        }
+                        Err(e) => {
+                            state = AudioState::Paused(PauseReason::NoDevice);
+                            no_device_pauses += 1;
+                            let _ = event_tx.send(AudioEvent::StateChanged {
+                                seq: current_seq,
+                                state,
+                                position_ms: anchor_ms,
+                                duration_ms: track.info.duration_ms,
+                            });
+                            let _ = reply.send(Err(e));
+                        }
+                    }
+                }
+                ControlMsg::Pause { reply } => {
+                    let Some(track) = track_opt.as_ref() else {
+                        let _ = reply.send(Err(anyhow!("no track opened")));
+                        continue;
+                    };
+                    if state == AudioState::Playing {
+                        anchor_ms = current_position_ms(anchor_ms, output.sample_rate, &tel);
+                        tel.reset_epoch();
+                        track.decoder_wait.set_paused();
+                        if let Some(s) = stream_opt.as_ref() {
+                            let _ = s.pause();
+                        }
+                        drop(stream_opt.take());
+                        state = AudioState::Paused(PauseReason::User);
+                        let _ = event_tx.send(AudioEvent::StateChanged {
+                            seq: current_seq,
+                            state,
+                            position_ms: anchor_ms,
+                            duration_ms: track.info.duration_ms,
+                        });
+                    }
+                    let _ = reply.send(Ok(()));
+                }
+                ControlMsg::Seek { position_ms, reply } => {
+                    let Some(track) = track_opt.as_ref() else {
+                        let _ = reply.send(Err(anyhow!("no track opened")));
+                        continue;
+                    };
+                    let clamped = track
+                        .info
+                        .duration_ms
+                        .map(|d| position_ms.min(d))
+                        .unwrap_or(position_ms);
+                    track.decoder_wait.set_preload(None);
+                    anchor_ms = clamped;
+                    tel.reset_epoch();
+                    eof_drain_since = None;
+
+                    if state == AudioState::Playing {
+                        track.decoder_wait.set_paused();
+                        drop(stream_opt.take());
+                        match start_stream_from_position(
+                            track,
+                            Some(clamped),
+                            &mut stream_epoch,
+                            &tel,
+                            &config,
+                            &mut current_episode,
+                        ) {
+                            Ok(started) => {
+                                stream_opt = Some(started.stream);
+                                output = started.info;
+                            }
+                            Err(e) => {
+                                state = AudioState::Paused(PauseReason::NoDevice);
+                                no_device_pauses += 1;
+                                let _ = event_tx.send(AudioEvent::StateChanged {
+                                    seq: current_seq,
+                                    state,
+                                    position_ms: clamped,
+                                    duration_ms: track.info.duration_ms,
+                                });
+                                let _ = reply.send(Err(e));
+                                continue;
+                            }
+                        }
+                    } else {
+                        track.decoder_wait.seek_while_paused(clamped);
+                    }
+                    let _ = event_tx.send(AudioEvent::Position {
+                        seq: current_seq,
+                        position_ms: clamped,
+                        duration_ms: track.info.duration_ms,
+                    });
+                    let _ = reply.send(Ok(()));
+                }
+                ControlMsg::Stop { reply } => {
+                    drop(stream_opt.take());
+                    current_episode = None;
+                    anchor_ms = 0;
+                    tel.reset_epoch();
+                    eof_drain_since = None;
+                    device_available_announced = false;
+                    if let Some(track) = track_opt.as_ref() {
+                        track.decoder_wait.set_paused();
+                        track.decoder_wait.set_preload(None);
+                        track.decoder_wait.seek_while_paused(0);
+                        state = AudioState::Stopped;
+                        let _ = event_tx.send(AudioEvent::StateChanged {
+                            seq: current_seq,
+                            state,
+                            position_ms: 0,
+                            duration_ms: track.info.duration_ms,
+                        });
+                    } else {
+                        state = AudioState::Idle;
+                    }
+                    let _ = reply.send(Ok(()));
+                }
+                ControlMsg::DeviceTopologyChanged => {
+                    if state == AudioState::Paused(PauseReason::NoDevice) {
+                        match query_usable_default_device() {
+                            Some(dev_name) => {
+                                if !device_available_announced {
+                                    device_available_announced = true;
+                                    // Never auto-start: the caller decides whether to call play().
+                                    let _ = event_tx.send(AudioEvent::DeviceAvailable {
+                                        device_name: dev_name,
+                                    });
+                                }
+                            }
+                            None => {
+                                device_available_announced = false;
+                            }
+                        }
+                    }
+                }
+                ControlMsg::StreamLost {
+                    epoch,
+                    kind,
+                    message,
+                } => {
+                    // Ignore stale errors from already-replaced streams.
+                    if epoch != 0 && epoch != stream_epoch {
+                        continue;
+                    }
+                    if state != AudioState::Playing {
+                        continue;
+                    }
+                    let Some(track) = track_opt.as_ref() else {
+                        continue;
+                    };
+
+                    if !kind.is_device_loss() {
+                        drop(stream_opt.take());
+                        track.decoder_wait.set_paused();
+                        anchor_ms = current_position_ms(anchor_ms, output.sample_rate, &tel);
+                        state = AudioState::Paused(PauseReason::User);
+                        stream_errors.push(message.clone());
+                        let _ = event_tx.send(AudioEvent::Error { seq: current_seq, message });
+                        let _ = event_tx.send(AudioEvent::StateChanged {
+                            seq: current_seq,
+                            state,
+                            position_ms: anchor_ms,
+                            duration_ms: track.info.duration_ms,
+                        });
+                        continue;
+                    }
+
+                    let t_rec = Instant::now();
+                    loss_episodes += 1;
+                    let suppressed = current_episode
+                        .as_ref()
+                        .map(|g| g.suppressed.load(Ordering::Relaxed))
+                        .unwrap_or(0);
+                    stream_errors.push(message.clone());
+                    let _ = event_tx.send(AudioEvent::StreamErrorDeduplicated {
+                        kind,
+                        message,
+                        suppressed_count: suppressed,
+                    });
+
+                    // Preserve the exact played position before tearing down the dead stream.
+                    anchor_ms = current_position_ms(anchor_ms, output.sample_rate, &tel);
+                    tel.reset_epoch();
+                    track.decoder_wait.set_paused();
+                    drop(stream_opt.take());
+                    current_episode = None;
+
+                    // Quick retry for an immediate replacement device (e.g. default-device switch).
+                    let mut recovered: Option<StartedStream> = None;
+                    for attempt in 0..3 {
+                        if query_usable_default_device().is_some()
+                            && let Ok(started) = start_stream_from_position(
+                                track,
+                                Some(anchor_ms),
+                                &mut stream_epoch,
+                                &tel,
+                                &config,
+                                &mut current_episode,
+                            )
+                        {
+                            recovered = Some(started);
+                            break;
+                        }
+                        if attempt < 2 && kind == StreamLossKind::StreamInvalidated {
+                            thread::sleep(Duration::from_millis(80));
+                        } else {
+                            break;
+                        }
+                    }
+
+                    if let Some(started) = recovered {
+                        let dn = started.info.device_name.clone();
+                        stream_opt = Some(started.stream);
+                        output = started.info;
+                        let rec_ms = t_rec.elapsed().as_secs_f64() * 1000.0;
+                        recoveries += 1;
+                        last_recovery_ms = Some(rec_ms);
+                        let _ = event_tx.send(AudioEvent::DeviceRecovered {
+                            device_name: dn,
+                            recovery_ms: rec_ms,
+                        });
+                    } else {
+                        // No replacement device: pause with the position preserved, then wait.
+                        state = AudioState::Paused(PauseReason::NoDevice);
+                        no_device_pauses += 1;
+                        device_available_announced = false;
+                        let _ = event_tx.send(AudioEvent::StateChanged {
+                            seq: current_seq,
+                            state,
+                            position_ms: anchor_ms,
+                            duration_ms: track.info.duration_ms,
+                        });
+                    }
+                }
+                ControlMsg::GetTelemetry { reply } => {
+                    let suppressed_cur = current_episode
+                        .as_ref()
+                        .map(|g| g.suppressed.load(Ordering::Relaxed))
+                        .unwrap_or(0);
+                    let dedup_total = tel.dedup_total.load(Ordering::Relaxed).max(suppressed_cur);
+                    let pos_ms = if state == AudioState::Playing {
+                        current_position_ms(anchor_ms, output.sample_rate, &tel)
+                    } else {
+                        anchor_ms
+                    };
+                    let duration_ms = track_opt.as_ref().and_then(|t| t.info.duration_ms);
+                    let _ = reply.send(EngineTelemetry {
+                        state,
+                        position_ms: pos_ms,
+                        duration_ms,
+                        device_name: output.device_name.clone(),
+                        device_sample_rate: output.sample_rate,
+                        device_channels: output.channels,
+                        resampler_active: output.resampler_active,
+                        resampler_label: output.resampler_label.clone(),
+                        mmcss_active: mmcss_active_flag.load(Ordering::Relaxed),
+                        event_driven_device_watch: event_driven_watch,
+                        cpal_setup_ms: output.cpal_setup_ms,
+                        first_sound_ms: tel.first_sound_ns.load(Ordering::Acquire) as f64
+                            / 1_000_000.0,
+                        underruns: tel.underruns.load(Ordering::Relaxed),
+                        recoveries,
+                        no_device_pauses,
+                        loss_episodes,
+                        deduplicated_errors: dedup_total,
+                        last_recovery_ms,
+                        stream_errors: stream_errors.clone(),
+                    });
+                }
+            }
+        }
+
+        // Periodic checks, only while Playing (<= 10 Hz for position).
+        if state == AudioState::Playing {
+            if last_pos_emit.elapsed() >= pos_interval {
+                let pos_ms = current_position_ms(anchor_ms, output.sample_rate, &tel);
+                let dur = track_opt.as_ref().and_then(|t| t.info.duration_ms);
+                let _ = event_tx.send(AudioEvent::Position {
+                    seq: current_seq,
+                    position_ms: pos_ms,
+                    duration_ms: dur,
+                });
+                last_pos_emit = Instant::now();
+            }
+
+            if tel.decode_eof.load(Ordering::Acquire) {
+                let since = eof_drain_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_millis(RING_DURATION_MS as u64 + 40) {
+                    anchor_ms = current_position_ms(anchor_ms, output.sample_rate, &tel);
+                    tel.reset_epoch();
+                    if let Some(t) = track_opt.as_ref() {
+                        t.decoder_wait.set_paused();
+                    }
+                    drop(stream_opt.take());
+                    current_episode = None;
+                    state = AudioState::Paused(PauseReason::Ended);
+                    let dur = track_opt.as_ref().and_then(|t| t.info.duration_ms);
+                    let _ = event_tx.send(AudioEvent::EndOfTrack { seq: current_seq });
+                    let _ = event_tx.send(AudioEvent::StateChanged {
+                        seq: current_seq,
+                        state,
+                        position_ms: anchor_ms,
+                        duration_ms: dur,
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_wasapi_padding_not_found_as_device_loss() {
+        let msg = "BackendError: Failed to get current padding: Элемент не найден. (os error -2147023728)";
+        assert_eq!(
+            classify_stream_error(CpalErrorKind::BackendError, msg),
+            StreamLossKind::BackendDeviceNotFound
+        );
+        assert!(classify_stream_error(CpalErrorKind::BackendError, msg).is_device_loss());
+
+        let msg_hex = "HRESULT 0x80070490 ERROR_NOT_FOUND";
+        assert_eq!(
+            classify_stream_error(CpalErrorKind::BackendError, msg_hex),
+            StreamLossKind::BackendDeviceNotFound
+        );
+
+        let msg_other = "BackendError: unexpected mixer format mismatch";
+        assert_eq!(
+            classify_stream_error(CpalErrorKind::BackendError, msg_other),
+            StreamLossKind::FatalBackend
+        );
+    }
+
+    #[test]
+    fn deduplicates_loss_burst_into_single_episode() {
+        let (tx, rx) = mpsc::channel();
+        let dedup_total = Arc::new(AtomicU64::new(0));
+        let guard = StreamEpisodeGuard {
+            epoch: 7,
+            reported: AtomicBool::new(false),
+            suppressed: AtomicU64::new(0),
+            dedup_total: Arc::clone(&dedup_total),
+            ctrl_tx: Mutex::new(tx),
+        };
+
+        guard.handle_error(CpalErrorKind::DeviceNotAvailable, "err1".into());
+        guard.handle_error(CpalErrorKind::DeviceNotAvailable, "err2".into());
+        guard.handle_error(
+            CpalErrorKind::BackendError,
+            "Failed to get current padding: Элемент не найден. (os error -2147023728)".into(),
+        );
+
+        let first = rx.try_recv().expect("expected one StreamLost message");
+        match first {
+            ControlMsg::StreamLost { epoch, kind, .. } => {
+                assert_eq!(epoch, 7);
+                assert_eq!(kind, StreamLossKind::DeviceNotAvailable);
+            }
+            _ => panic!("unexpected message"),
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "duplicate events must be suppressed"
+        );
+        assert_eq!(guard.suppressed.load(Ordering::Relaxed), 2);
+        assert_eq!(dedup_total.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn volume_clamps_and_mutes() {
+        let v = VolumeControl::new();
+        assert_eq!(v.gain(), 1.0);
+        v.set_volume(0.25);
+        assert_eq!(v.gain(), 0.0625);
+        v.set_volume(3.0);
+        assert_eq!(v.gain(), 1.0);
+        v.set_volume(-1.0);
+        assert_eq!(v.gain(), 0.0);
+        v.set_volume(f32::NAN);
+        assert_eq!(v.gain(), 0.0);
+        v.set_volume(0.5);
+        v.set_muted(true);
+        assert_eq!(v.gain(), 0.0);
+        v.set_muted(false);
+        assert_eq!(v.gain(), 0.25);
+    }
+
+    #[test]
+    fn track_gain_multiplies_volume_and_respects_mute() {
+        let v = VolumeControl::new();
+        v.set_track_gain(0.5);
+        assert_eq!(v.gain(), 0.5);
+        v.set_volume(0.5);
+        assert_eq!(v.gain(), 0.125);
+        v.set_muted(true);
+        assert_eq!(v.gain(), 0.0);
+        v.set_muted(false);
+        v.set_track_gain(f32::NAN);
+        assert_eq!(v.gain(), 0.0);
+        v.set_track_gain(1000.0);
+        assert_eq!(v.gain(), 0.25 * MAX_TRACK_GAIN);
+    }
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn ramp_frames_follow_output_rate() {
+        assert_eq!(gain_ramp_frames(48_000), 5760);
+        assert_eq!(gain_ramp_frames(44_100), 5292);
+        assert_eq!(gain_ramp_frames(0), 0);
+    }
+
+    #[test]
+    fn ramp_interpolates_linearly_and_lands_on_target() {
+        let mut r = GainRamp::new(1.0, 4);
+        r.set_target(0.0);
+        let gains: Vec<f32> = (0..6).map(|_| r.next_frame_gain()).collect();
+        let expected = [0.75, 0.5, 0.25, 0.0, 0.0, 0.0];
+        for (g, e) in gains.iter().zip(expected) {
+            assert!(approx(*g, e), "{gains:?}");
+        }
+        assert_eq!(r.next_frame_gain(), 0.0);
+    }
+
+    #[test]
+    fn ramp_restarts_from_current_value_when_retargeted_mid_ramp() {
+        let mut r = GainRamp::new(0.0, 2);
+        r.set_target(1.0);
+        assert!(approx(r.next_frame_gain(), 0.5));
+        // Retarget halfway: the new ramp starts at 0.5 and reaches 0.25 in 2 frames.
+        r.set_target(0.25);
+        assert!(approx(r.next_frame_gain(), 0.375));
+        assert!(approx(r.next_frame_gain(), 0.25));
+        assert!(approx(r.next_frame_gain(), 0.25));
+    }
+
+    #[test]
+    fn ramp_snap_and_zero_length_are_immediate() {
+        let mut r = GainRamp::new(1.0, 8);
+        r.snap(0.3);
+        assert!(approx(r.next_frame_gain(), 0.3));
+        let mut z = GainRamp::new(1.0, 0);
+        z.set_target(0.5);
+        assert!(approx(z.next_frame_gain(), 0.5));
+    }
+
+    #[test]
+    fn push_all_ring_ramps_per_frame_across_channels() {
+        let volume = Arc::new(VolumeControl::new());
+        volume.set_volume(0.5);
+        let shared = DecoderWaitState::new(Arc::clone(&volume));
+        shared.mu.lock().unwrap().running = true;
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(64);
+        let mut ramp = GainRamp::new(1.0, 2);
+        // Four stereo frames of ones: the ramp covers the first two frames, then holds 0.25 (0.5²).
+        let src = vec![1.0f32; 8];
+        push_all_ring(&src, &mut producer, &shared, 0, &mut ramp, &mut EqState::new(48_000, 2), 2);
+        let chunk = consumer.read_chunk(8).unwrap();
+        let (a, b) = chunk.as_slices();
+        let out: Vec<f32> = a.iter().chain(b.iter()).copied().collect();
+        let expected = [0.625, 0.625, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25];
+        for (g, e) in out.iter().zip(expected) {
+            assert!(approx(*g, e), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn feeder_rebuild_only_when_source_format_changes() {
+        assert!(!needs_feeder_rebuild((44_100, 2), (44_100, 2)));
+        assert!(needs_feeder_rebuild((44_100, 2), (48_000, 2)));
+        assert!(needs_feeder_rebuild((44_100, 2), (44_100, 1)));
+    }
+
+    #[test]
+    fn track_gain_is_sanitized() {
+        assert_eq!(sanitize_track_gain(f32::NAN), 0.0);
+        assert_eq!(sanitize_track_gain(-1.0), 0.0);
+        assert_eq!(sanitize_track_gain(100.0), MAX_TRACK_GAIN);
+        assert!(approx(sanitize_track_gain(0.5), 0.5));
+    }
+
+    fn switch_mark(boundary: u64) -> SwitchMark {
+        SwitchMark {
+            boundary,
+            info: TrackInfo {
+                seq: 0,
+                path: PathBuf::from("next.flac"),
+                codec_name: String::new(),
+                source_sample_rate: 44_100,
+                source_channels: 2,
+                duration_ms: Some(boundary),
+            },
+        }
+    }
+
+    #[test]
+    fn switch_busy_while_handing_over_or_pending() {
+        let shared = DecoderWaitState::new(Arc::new(VolumeControl::new()));
+        assert!(!shared.switch_busy());
+        shared.mu.lock().unwrap().switching = true;
+        assert!(shared.switch_busy());
+        {
+            let mut g = shared.mu.lock().unwrap();
+            g.switching = false;
+            g.switches.push_back(switch_mark(10));
+        }
+        assert!(shared.switch_busy());
+        shared.take_reached_switch(10, false);
+        assert!(!shared.switch_busy());
+    }
+
+    #[test]
+    fn switches_commit_only_when_playback_reaches_them() {
+        let shared = DecoderWaitState::new(Arc::new(VolumeControl::new()));
+        {
+            let mut g = shared.mu.lock().unwrap();
+            g.switches.push_back(switch_mark(100));
+            g.switches.push_back(switch_mark(300));
+        }
+        assert!(shared.take_reached_switch(99, false).is_none());
+        let first = shared.take_reached_switch(150, false).expect("first switch reached");
+        assert_eq!(first.boundary, 100);
+        assert!(shared.take_reached_switch(250, false).is_none());
+        // A forced commit takes the pending switch even though playback has not reached it.
+        let forced = shared.take_reached_switch(0, true).expect("forced switch");
+        assert_eq!(forced.boundary, 300);
+        assert!(shared.take_reached_switch(0, true).is_none());
+    }
+
+    #[test]
+    fn boundary_counts_source_frames_in_output_rate() {
+        let mut same = SampleFeeder::new(48_000, 48_000, 2, 2, ResamplerMode::Sinc64).unwrap();
+        same.src_frames = 1_000;
+        assert_eq!(same.boundary_frames(), 1_000);
+        same.base_frames = 500;
+        assert_eq!(same.boundary_frames(), 1_500);
+
+        let mut resampled = SampleFeeder::new(44_100, 48_000, 2, 2, ResamplerMode::Sinc64).unwrap();
+        resampled.src_frames = 44_100;
+        let delay = resampled.delay_frames;
+        assert!(delay > 0);
+        assert_eq!(resampled.local_boundary(), 48_000 + delay);
+    }
+
+    #[test]
+    fn gapless_commit_reports_the_switched_track_seq() {
+        let (tx, rx) = mpsc::channel();
+        let mut current = switch_mark(0).info;
+        current.seq = 1;
+        let mut track_opt = Some(OpenedTrack {
+            info: current,
+            decoder_wait: Arc::new(DecoderWaitState::new(Arc::new(VolumeControl::new()))),
+            decoder_thread: None,
+            live: None,
+        });
+        let tel = StreamSharedTelemetry::new(1);
+        let mut output = OutputInfo::default();
+        let config = EngineConfig::default();
+        let mut anchor_ms = 42;
+        let mut eof_drain = Some(Instant::now());
+        let mut current_seq = 1;
+
+        let mut next = switch_mark(100);
+        next.info.seq = 2;
+        commit_track_switch(
+            next,
+            &mut track_opt,
+            &mut anchor_ms,
+            &mut eof_drain,
+            &tel,
+            &mut output,
+            &config,
+            &mut current_seq,
+            &tx,
+        );
+
+        assert_eq!(current_seq, 2);
+        assert_eq!(anchor_ms, 0);
+        assert!(eof_drain.is_none());
+        assert_eq!(track_opt.as_ref().map(|t| t.info.seq), Some(2));
+        assert_eq!(tel.frames_base.load(Ordering::Acquire), 100);
+        match rx.try_recv() {
+            Ok(AudioEvent::TrackChanged { seq: 2, duration_ms: Some(100) }) => {}
+            other => panic!("unexpected event: {other:?}"),
+        }
+        match rx.try_recv() {
+            Ok(AudioEvent::Position { seq: 2, position_ms: 0, .. }) => {}
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert!(rx.try_recv().is_err());
+    }
+}

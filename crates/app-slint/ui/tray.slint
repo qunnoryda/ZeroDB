@@ -1,0 +1,390 @@
+// Плеер в трее: окно без рамки у значка в области уведомлений (ПКМ по значку).
+// Данные копирует Rust из главного окна, кнопки вызывают те же действия, что и в главном окне.
+// Закрывается при потере фокуса.
+
+import { Palette, Type, Fmt, Fonts, Motion } from "theme.slint";
+import { Icons } from "icons.slint";
+import { IconButton, Cover, Slider } from "components.slint";
+import { PlayButton } from "shell.slint";
+
+// Пункт меню «⋯»
+component TrayMenuItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    callback clicked();
+
+    height: 32px;
+    border-radius: 4px;
+    background: ta.pressed ? Palette.pressed : (ta.has-hover ? Palette.hover : transparent);
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    Image {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: root.icon;
+        colorize: Palette.secondary;
+    }
+    Text {
+        x: 36px;
+        y: (parent.height - self.height) / 2;
+        text: root.text;
+        color: Palette.text;
+        font-size: Type.cap;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TrayPlayer inherits Window {
+    title: "ZeroDB — плеер";
+    default-font-family: "Inter";
+    icon: @image-url("../assets/app-icon/icon-256.png");
+    no-frame: true;
+    always-on-top: true;
+    width: 320px;
+    height: 164px;
+    background: Palette.surface;
+
+    in property <int> theme-mode: 0;
+    in property <bool> has-track: false;
+    in property <bool> is-playing: false;
+    in property <string> now-title;
+    in property <string> now-artist;
+    in property <image> now-cover;
+    in property <bool> now-has-cover: false;
+    in property <int> position-ms: 0;
+    in property <int> duration-ms: 0;
+    in property <float> volume: 0.8;
+    in property <bool> muted: false;
+    in property <bool> shuffle: false;
+    in property <int> repeat-mode: 0;
+    in property <string> wait-text: "";
+    in property <bool> waiting: false;
+    // меню «⋯» открыто (Rust закрывает его при скрытии окна)
+    in-out property <bool> menu-open: false;
+
+    callback toggle-play();
+    callback next();
+    callback previous();
+    callback seek(int);
+    callback set-volume(float);
+    callback toggle-mute();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback open-main();
+    callback quit();
+
+    init => { Palette.mode = root.theme-mode; }
+    changed theme-mode => { Palette.mode = root.theme-mode; }
+
+    // рамка окна 1 px
+    Rectangle {
+        border-width: 1px;
+        border-color: Palette.rule;
+    }
+
+    // ---------- верх: обложка, название, исполнитель, «⋯»
+    Cover {
+        x: 14px;
+        y: 14px;
+        width: 52px;
+        height: 52px;
+        source: root.now-cover;
+        has-image: root.now-has-cover;
+        icon-size: 20px;
+        radius: 4px;
+    }
+    VerticalLayout {
+        x: 78px;
+        y: 14px;
+        width: root.width - 78px - 48px;
+        height: 52px;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.has-track ? root.now-title : "Ничего не играет";
+            font-family: Fonts.meta;
+            color: root.has-track ? Palette.text : Palette.secondary;
+            font-size: Type.body;
+            font-weight: Type.semibold;
+            overflow: elide;
+        }
+        Text {
+            text: root.wait-text != "" ? root.wait-text : root.now-artist;
+            font-family: Fonts.meta;
+            color: root.wait-text != "" ? Palette.accent : Palette.secondary;
+            font-size: Type.cap;
+            overflow: elide;
+        }
+    }
+    more := IconButton {
+        x: root.width - 14px - self.width;
+        y: 12px;
+        size: 30px;
+        icon-size: 18px;
+        icon: Icons.more-horizontal;
+        active: root.menu-open;
+        label: "Ещё";
+        base: Palette.surface;
+        clicked => { root.menu-open = !root.menu-open; }
+    }
+
+    // ---------- кнопки
+    property <length> controls-y: 76px;
+    HorizontalLayout {
+        x: 0;
+        y: root.controls-y;
+        width: root.width;
+        height: 44px;
+        alignment: center;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                size: 32px;
+                icon-size: 18px;
+                icon: Icons.shuffle;
+                active: root.shuffle;
+                label: root.shuffle ? "Перемешивание включено" : "Перемешать";
+                base: Palette.surface;
+                clicked => { root.toggle-shuffle(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                size: 32px;
+                icon-size: 18px;
+                icon: Icons.skip-back;
+                enabled: root.has-track;
+                label: "Предыдущий трек";
+                base: Palette.surface;
+                clicked => { root.previous(); }
+            }
+        }
+        PlayButton {
+            size: 40px;
+            icon-size: 18px;
+            playing: root.is-playing;
+            enabled: root.has-track;
+            clicked => { root.toggle-play(); }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                size: 32px;
+                icon-size: 18px;
+                icon: Icons.skip-forward;
+                enabled: root.has-track;
+                label: "Следующий трек";
+                base: Palette.surface;
+                clicked => { root.next(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                size: 32px;
+                icon-size: 18px;
+                icon: root.repeat-mode == 2 ? Icons.repeat-1 : Icons.repeat;
+                active: root.repeat-mode != 0;
+                label: root.repeat-mode == 0 ? "Повтор выключен" : (root.repeat-mode == 1 ? "Повтор всего" : "Повтор трека");
+                base: Palette.surface;
+                clicked => { root.cycle-repeat(); }
+            }
+        }
+    }
+
+    // ---------- прогресс
+    Text {
+        x: 14px;
+        y: 130px;
+        width: 36px;
+        height: 20px;
+        text: Fmt.time(root.has-track ? root.position-ms : 0);
+        color: Palette.secondary;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+    Slider {
+        x: 52px;
+        y: 130px;
+        width: root.width - 104px;
+        height: 20px;
+        enabled: root.has-track && root.duration-ms > 0 && !root.waiting;
+        value: root.duration-ms > 0 ? (root.position-ms / 1.0) / root.duration-ms : 0;
+        committed(v) => { root.seek(Math.round(v * root.duration-ms)); }
+    }
+    Text {
+        x: root.width - 14px - 36px;
+        y: 130px;
+        width: 36px;
+        height: 20px;
+        text: Fmt.time(root.duration-ms);
+        color: Palette.secondary;
+        font-size: 11px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+
+    // ---------- громкость: значок справа от кнопок; при наведении над ним выезжает вертикальная
+    // полоса. Колесо мыши — ±5 %, щелчок по значку — выключить/включить звук.
+    property <length> vol-x: root.width - 14px - 32px;
+    property <length> vol-y: root.controls-y + 6px;
+    property <bool> vol-dragging: false;
+    property <float> vol-drag: 0;
+    property <float> vol-shown: root.vol-dragging ? root.vol-drag : (root.muted ? 0 : root.volume);
+    property <bool> vol-open: vol-icon.hovered || vol-ta.has-hover || root.vol-dragging;
+
+    // полоса: от верха окна до значка (значок — нижняя часть плашки)
+    vol-pill := Rectangle {
+        x: root.vol-x - 2px;
+        y: 8px;
+        width: 36px;
+        height: root.vol-y + 32px + 2px - self.y;
+        border-radius: 18px;
+        background: Palette.hover;
+        border-width: 1px;
+        border-color: Palette.rule;
+        opacity: root.vol-open ? 1 : 0;
+        visible: self.opacity > 0;
+        animate opacity { duration: Motion.reduced ? 0ms : 120ms; }
+
+        vol-track := Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 14px;
+            width: 6px;
+            height: root.vol-y - vol-pill.y - self.y - 6px;
+            border-radius: 3px;
+            background: Palette.rule;
+        }
+        Rectangle {
+            x: vol-track.x;
+            width: vol-track.width;
+            y: vol-track.y + vol-track.height * (1 - Math.clamp(root.vol-shown, 0, 1));
+            height: vol-track.height * Math.clamp(root.vol-shown, 0, 1);
+            border-radius: 3px;
+            background: Palette.accent;
+        }
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            border-width: 2px;
+            border-color: Palette.surface;
+            background: Palette.accent;
+            x: (parent.width - self.width) / 2;
+            y: vol-track.y + vol-track.height * (1 - Math.clamp(root.vol-shown, 0, 1)) - 7px;
+        }
+        vol-ta := TouchArea {
+            mouse-cursor: pointer;
+            function value-at(y: length) -> float {
+                return Math.clamp(1 - (y - vol-track.y) / vol-track.height, 0, 1);
+            }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left && self.mouse-y < vol-track.y + vol-track.height + 6px) {
+                    root.vol-dragging = true;
+                    root.vol-drag = self.value-at(self.mouse-y);
+                    root.set-volume(root.vol-drag);
+                }
+                if (event.kind == PointerEventKind.up && root.vol-dragging) {
+                    root.vol-dragging = false;
+                    root.set-volume(root.vol-drag);
+                }
+                if (event.kind == PointerEventKind.cancel) {
+                    root.vol-dragging = false;
+                }
+            }
+            moved => {
+                if (root.vol-dragging) {
+                    root.vol-drag = self.value-at(self.mouse-y);
+                    root.set-volume(root.vol-drag);
+                }
+            }
+            scroll-event(ev) => {
+                if (ev.delta-y == 0) {
+                    return reject;
+                }
+                root.set-volume(Math.clamp(root.volume + (ev.delta-y > 0 ? 0.05 : -0.05), 0, 1));
+                return accept;
+            }
+        }
+    }
+    // число громкости слева от бегунка
+    Rectangle {
+        width: 34px;
+        height: 20px;
+        x: vol-pill.x - self.width - 4px;
+        y: Math.clamp(vol-pill.y + vol-track.y + vol-track.height * (1 - Math.clamp(root.vol-shown, 0, 1)) - self.height / 2, 4px, root.height - self.height - 4px);
+        border-radius: 4px;
+        background: Palette.hover;
+        opacity: vol-pill.opacity;
+        visible: vol-pill.visible;
+        Text {
+            text: Math.round(root.vol-shown * 100);
+            color: Palette.text;
+            font-size: 11px;
+            font-weight: Type.semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    vol-icon := IconButton {
+        x: root.vol-x;
+        y: root.vol-y;
+        size: 32px;
+        icon-size: 18px;
+        icon: root.muted || root.volume <= 0 ? Icons.volume-x : Icons.volume-2;
+        active: root.vol-open;
+        label: root.muted ? "Включить звук" : "Выключить звук";
+        base: root.vol-open ? Palette.hover : Palette.surface;
+        clicked => { root.toggle-mute(); }
+    }
+
+    // ---------- меню «⋯»: щелчок мимо закрывает
+    if root.menu-open : TouchArea {
+        clicked => { root.menu-open = false; }
+    }
+    if root.menu-open : Rectangle {
+        x: root.width - 14px - self.width;
+        y: more.y + more.height + 4px;
+        width: 168px;
+        height: 3 * 32px + 8px;
+        border-radius: 6px;
+        background: Palette.surface;
+        border-width: 1px;
+        border-color: Palette.rule;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: #00000040;
+        VerticalLayout {
+            padding: 4px;
+            TrayMenuItem {
+                icon: Icons.app-window;
+                text: "Открыть ZeroDB";
+                clicked => {
+                    root.menu-open = false;
+                    root.open-main();
+                }
+            }
+            TrayMenuItem {
+                icon: root.muted ? Icons.volume-2 : Icons.volume-x;
+                text: root.muted ? "Включить звук" : "Выкл. звук";
+                clicked => {
+                    root.menu-open = false;
+                    root.toggle-mute();
+                }
+            }
+            TrayMenuItem {
+                icon: Icons.log-out;
+                text: "Выйти";
+                clicked => { root.quit(); }
+            }
+        }
+    }
+}

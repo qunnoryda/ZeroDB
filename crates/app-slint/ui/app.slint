@@ -1,0 +1,1240 @@
+// Корневое окно ZeroDB (бывшая «Домашняя фонотека»).
+// ИНТЕРФЕЙС С RUST (структуры, свойства и колбэки AppWindow) — контракт: не переименовывать,
+// не удалять и не менять типы. Вёрстка внутри — свободная.
+
+import "../assets/fonts/Inter.ttf";
+import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, TransferRowData, PlaylistTileData, PlaylistTrackData, MatchRowData, MatchOptionData, AdapterData, AccountData, ServiceChipData, EqBandData } from "types.slint";
+import { Palette, Layout, Motion, CoverSync, Type } from "theme.slint";
+import { ListView } from "std-widgets.slint";
+import { Sidebar, TransportBar, QueuePanel, MiniPlayer } from "shell.slint";
+import { TracksScreen, FavoritesScreen, HistoryScreen, AlbumsScreen, AlbumScreen, ArtistsScreen, ArtistScreen, SearchScreen, SettingsScreen, EmptyLibrary, NowPlayingScreen } from "screens.slint";
+import { AddToPlaylistPopup, PlaylistsScreen, PlaylistScreen, ImportWizard, ImportReportScreen, ServiceImportDialog, ImportServiceData, CollectionData } from "playlists.slint";
+import { IconButton } from "components.slint";
+import { HomeScreen } from "home.slint";
+import { Icons } from "icons.slint";
+
+// Структуры TrackRowData, AlbumData, QueueRowData объявлены в types.slint (без изменений) и реэкспортируются.
+export { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, TransferRowData, CoverSync }
+export { TrayPlayer } from "tray.slint";
+
+export component AppWindow inherits Window {
+    title: "ZeroDB";
+    default-font-family: "Inter";
+    icon: @image-url("../assets/app-icon/icon-256.png");
+    background: Palette.canvas;
+    min-width: 360px;
+    min-height: root.mini-mode ? 160px : 480px;
+    always-on-top: root.mini-mode && root.mini-on-top;
+
+    // ---------- Мини-плеер: размер окна меняет Rust (enter-mini / exit-mini)
+    in-out property <bool> mini-mode: false;
+    in-out property <bool> mini-on-top: true;
+    callback enter-mini();
+    callback exit-mini();
+    preferred-width: 1280px;
+    preferred-height: 800px;
+
+    // ---------- Навигация и тема
+    // 0 Треки, 1 Альбомы, 2 Альбом (детали), 3 Поиск, 4 Настройки, 5 Сейчас играет (полноэкранный),
+    // 6 Избранное, 7 История, 8 Исполнители, 9 Исполнитель (детали),
+    // 10 Плейлисты, 11 Плейлист (детали), 12 Отчёт импорта
+    // куда вернуться со страницы исполнителя и из альбома (кнопка «назад»)
+    property <int> artist-return-page: 8;
+    property <int> album-return-page: 1;
+    in-out property <int> page: 13;   // 13 — «Главная» (стартовая)
+    // откуда пришли на экран поиска (кнопка «Назад»)
+    property <int> search-return-page: 13;
+    changed page => {
+        if (root.page != 3) {
+            root.search-return-page = root.page;
+        }
+    }
+    // куда вернуться из «Сейчас играет» (кнопка «свернуть»)
+    property <int> return-page: 0;
+    // 0 как в системе, 1 светлая, 2 тёмная
+    in-out property <int> theme-mode: 0;
+    in-out property <bool> queue-open: false;
+    in-out property <bool> reduce-motion: false;
+    // ReplayGain: 0 выкл, 1 по треку, 2 по альбому; преамп в дБ (−12…+12) и его подпись
+    in-out property <int> replay-gain-mode: 1;
+    in-out property <float> replay-gain-preamp: 0;
+    in property <string> replay-gain-preamp-text: "0 дБ";
+    // эквалайзер
+    in property <bool> eq-enabled: false;
+    in property <int> eq-preset: 0;
+    in property <float> eq-preamp: 0;
+    in property <[EqBandData]> eq-bands;
+    in property <[string]> eq-presets;
+    // Сетевые метаданные (обложки, тексты): пункты меню и переключатель в настройках
+    in-out property <bool> online-metadata: false;
+
+    // ---------- Фонотека
+    in property <[TrackRowData]> tracks;
+    in property <int> track-count: 0;
+    // Избранное (page 6) и история (page 7): списки присылает ядро после каждого изменения
+    in property <[TrackRowData]> favorites;
+    in property <int> favorites-count: 0;
+    in property <[HistoryRowData]> history;
+    in property <[AlbumData]> albums;
+    in property <[string]> roots;
+    in property <bool> scanning: false;
+    in property <string> scan-status: "";   // "Найдено 1 240 треков…"
+
+    // ---------- Исполнители (page 8) и открытый исполнитель (page 9)
+    in property <[ArtistData]> artists;
+    in property <string> artist-name;
+    in property <string> artist-meta;       // "3 альбома · 24 трека"
+    in property <image> artist-cover;
+    in property <bool> artist-has-cover: false;
+    in property <color> artist-band: #E9D1C9;
+    in property <[AlbumData]> artist-albums;
+    in property <[TrackRowData]> artist-tracks;
+
+    // ---------- Открытый альбом (page 2)
+    in property <string> album-title;
+    in property <string> album-artist;
+    in property <string> album-meta;        // "2021 · 12 треков · 48 мин"
+    in property <image> album-cover;
+    in property <bool> album-has-cover;
+    in property <color> album-band: #E9D1C9; // приглушённый цвет подложки (Rust считает под тему)
+    in property <[TrackRowData]> album-tracks;
+
+    // ---------- Поиск
+    in-out property <string> search-query;
+    // выдача: записи, копии и заголовки разделов (SearchItemData.kind)
+    in property <[SearchItemData]> search-items;
+    // фильтр источников: 0 Все, 1 Локально, 2 Navidrome, 3 Jamendo, 4 Internet Archive, 5 Audius
+    in-out property <int> search-filter: 0;
+    // плашка «Источник X не ответил — повторить»; пусто — нет
+    in property <string> search-warning: "";
+    // запрос короче 2 символов (после trim) — в ядро не отправляется
+    in property <bool> search-too-short: false;
+    // вкладка выдачи: 0 «Всё», 1 «Треки», 2 «Исполнители» (сбрасывается Rust при новом запросе)
+    in-out property <int> search-tab: 0;
+    // «Ищем в: YouTube, Jamendo…»; пусто — все источники ответили
+    in property <string> search-pending: "";
+    in property <bool> search-searching: false;
+    // плитки исполнителей вкладки «Всё»
+    in property <[ArtistData]> search-artist-tiles;
+
+    // ---------- Загрузки (индикатор над транспортом и список)
+    in property <[TransferRowData]> transfers;
+    in property <int> transfers-active: 0;  // число активных загрузок (очередь, загрузка, проверка)
+    in property <int> transfers-pct: -1;    // средний прогресс загрузок с известным размером, -1 — неизвестно
+    in-out property <bool> transfers-open: false;
+
+    // ---------- Ожидание трека: транспорт показывает статус, таймер опроса — в Rust
+    in property <string> wait-text: "";     // пусто — ожидания нет или первая секунда
+    in property <bool> wait-offer: false;   // после 10 с — предложить другую копию
+    in property <bool> wait-pending: false; // таймер опроса ожидания работает
+
+    // ---------- Источники (настройки)
+    in property <string> sub-status-text: "Не настроен";
+    in property <int> sub-status-kind: 0;   // 0 не настроен, 1 выключен, 2 работает, 3 проверка, 4 ошибка
+    in property <bool> sub-enabled: false;
+    in-out property <string> sub-name;
+    in-out property <string> sub-address;
+    in-out property <string> sub-login;
+    in property <string> jam-status-text: "Не настроен";
+    in property <int> jam-status-kind: 0;
+    in property <bool> jam-enabled: false;
+    in-out property <string> jam-client-id;
+    in property <string> ia-status-text: "Выключен";
+    in property <int> ia-status-kind: 1;
+    in property <bool> ia-enabled: false;
+    in property <string> au-status-text: "Выключен";
+    in property <int> au-status-kind: 1;
+    in property <bool> au-enabled: false;
+
+    // ---------- Кеш (настройки)
+    in property <int> cache-used-mb: 0;     // временный кеш
+    in property <int> cache-pinned-mb: 0;   // закреплено офлайн
+    in property <int> cache-limit-mb: 0;
+    in property <string> cache-path;
+
+    // ---------- Очередь
+    in property <[QueueRowData]> queue;
+
+    // ---------- Сейчас играет / транспорт
+    in property <bool> has-track: false;
+    in property <bool> is-playing: false;
+    in property <string> now-title: "Ничего не играет";
+    in property <string> now-artist;
+    // бейдж источника на «Сейчас играет»
+    in property <string> now-source: "Локально";
+    // формат и битрейт текущего трека на «Сейчас играет» («FLAC · 44,1 кГц»); пусто — строка скрыта
+    in property <string> now-format;
+    in property <image> now-cover;
+    in property <bool> now-has-cover: false;
+    in property <image> now-cover-big;      // 512 px для экрана «Сейчас играет»
+    in property <bool> now-big-has-cover: false;
+    in property <bool> now-favorite: false;
+    in property <int> now-recording-id: -1;
+    // Текст песни (экран «Сейчас играет»): state 0 пусто, 1 синхронно, 2 обычный, 3 инструментал, 4 не найден
+    in property <int> lyrics-state: 0;
+    in property <[string]> lyrics-lines;
+    in property <int> lyrics-index: -1;
+    in property <string> lyrics-plain;
+    in property <string> lyrics-caption;
+    // Позиция: Rust задаёт базу, окно интерполирует таймером только при is-playing и видимом окне.
+    in-out property <int> position-ms: 0;
+    in property <int> duration-ms: 0;
+    in property <float> volume: 0.8;        // 0..1
+    in property <bool> muted: false;
+    in property <bool> shuffle: false;
+    in property <int> repeat-mode: 0;       // 0 выкл, 1 всё, 2 один
+    in property <bool> window-minimized: false;
+    // переключается из main.rs при возврате окна из фона: невидимый слой поверх
+    // всего окна меняет цвет, и программный рендерер перерисовывает окно целиком
+    in property <bool> repaint-tick: false;
+
+    // ---------- Ошибки
+    in property <string> error-text;        // пусто = нет плашки
+
+    // ---------- Плейлисты и импорт (контракт с presenter.rs)
+    in property <[PlaylistTileData]> playlists;
+    in property <[PlaylistTileData]> recent-playlists;  // блок «Недавние» в сайдбаре (≤ 3)
+    in property <int> playlist-id: -1;
+    in property <int> playlist-undo-count: 0;   // снекбар «Убрано из плейлиста: N»
+    in property <string> playlist-notice: "";   // сообщение в снекбаре экрана «Плейлист»      // открытый плейлист (page 11)
+    in property <string> playlist-name;
+    in property <string> playlist-meta;     // «Импорт из CSV · 500 треков · 31 ч»
+    in property <bool> playlist-imported: false;
+    in property <int> playlist-review-count: 0;
+    in property <[image]> playlist-covers;  // 0–4 обложки: 4 — мозаика, 1–3 — первая, 0 — заглушка
+    in property <[PlaylistTrackData]> playlist-tracks;
+    // мастер импорта (модальное окно поверх текущей страницы)
+    in-out property <bool> import-open: false;
+    // ---------- Импорт из YouTube / SoundCloud (адаптер)
+    in-out property <bool> svc-import-open: false;
+    in property <[ImportServiceData]> svc-import-services;
+    in-out property <int> svc-import-selected: 0;
+    in property <[CollectionData]> svc-import-collections;
+    in property <bool> svc-import-loading: false;
+    in property <bool> svc-import-busy: false;
+    in property <string> svc-import-status;
+    in property <string> svc-import-error;
+    in-out property <string> svc-import-link;
+    callback svc-import-opened();
+    callback svc-import-select(int);
+    callback svc-import-collection(string);
+    callback svc-import-from-link(string);
+    in property <int> import-step: 0;       // 0 выбор файла, 1 сопоставление
+    in property <string> import-file;       // выбранный путь (пусто — не выбран)
+    in-out property <string> import-name;   // название плейлиста (Rust подставляет из файла)
+    in property <int> import-processed: 0;
+    in property <int> import-total: 0;
+    in property <int> import-found: 0;
+    in property <int> import-doubtful: 0;
+    in property <int> import-not-found: 0;
+    in property <string> import-error;      // ошибка разбора/чтения (показывается на шаге 0)
+    // отчёт сопоставления (page 12)
+    in property <int> report-playlist-id: -1;
+    in property <string> report-name;
+    in property <int> report-found: 0;
+    in property <int> report-doubtful: 0;
+    in property <int> report-not-found: 0;
+    in property <int> report-skipped: 0;
+    in property <int> report-tab: 1;        // 0 Найдено, 1 Проверить, 2 Не найдено (Rust меняет через report-tab-changed)
+    in property <[MatchRowData]> report-rows; // уже отфильтрованы по report-tab
+    in property <[MatchOptionData]> match-options; // для строки с expanded = true
+    in property <bool> match-searching: false;
+
+    // ---------- Колбэки в Rust
+    // списки: индекс строки в соответствующей модели
+    callback play-track(int);               // tracks[index]
+    callback play-album-track(int);         // album-tracks[index]
+    callback play-search-result(int);       // search-items[index] (запись): играть
+    callback search-filter-changed(int);    // чип источника, см. search-filter
+    callback search-toggle-copies(int);     // search-items[index] (запись): «Копии (N)»
+    callback search-copy-action(int, int);  // search-items[index] (копия), действие: 0 играть, 1 скачать, 2 офлайн, 3 открыть источник, 4 убрать офлайн
+    callback search-retry();                // повторить запрос к источнику из плашки
+    callback search-tab-changed(int);       // вкладка выдачи, см. search-tab
+    callback search-artist-pick(string);    // исполнителя нет в библиотеке: имя в поиск, вкладка «Треки»
+    callback search-artist-library-name(string) -> string; // имя исполнителя в библиотеке или "", если его там нет
+    callback cancel-transfer(int);          // transfers[index].transfer-id
+    callback wait-tick();                   // таймер ожидания (250 мс, пока wait-pending)
+    callback cancel-wait();                 // отменить ожидание трека
+    callback take-other-copy();             // взять другую копию после долгого ожидания
+    callback sub-save(string, string, string, string); // название, адрес, логин, пароль (пароль не сохраняется в интерфейсе)
+    callback sub-test(string, string, string); // адрес, логин, пароль формы (пусто — сохранённый)
+    callback sub-remove();
+    callback sub-enabled-changed(bool);
+    callback jam-save(string);              // client_id
+    callback jam-enabled-changed(bool);
+    callback ia-enabled-changed(bool);
+    callback au-enabled-changed(bool);
+    callback open-url(string);              // только http(s), открывается в браузере
+    callback cache-limit-changed(int);      // лимит в ГБ: 0, 1, 2, 5, 10
+    callback clear-ephemeral-cache();
+    callback enqueue-track(int);            // recording-id → в конец очереди
+    callback play-next-track(int);          // recording-id → следующим
+    callback toggle-favorite(int);          // recording-id
+    callback play-all(bool);                // все треки фонотеки; true = перемешать
+    callback play-album(bool);              // открытый альбом; true = перемешать
+    callback open-album(int);               // albums[index] → page 2
+    callback open-artist(string);           // страница исполнителя по имени (ядро); переход — go-artist()
+    callback open-artist-album(int);        // artist-albums[index] → page 2 (альбом из страницы исполнителя)
+    callback request-artist-cover(int);     // artists[index] — аватар строки
+    callback request-artist-album-cover(int); // artist-albums[index]
+    callback request-artist-track-cover(int); // artist-tracks[index]
+    callback play-artist(bool);             // треки исполнителя; true = перемешать
+    callback play-artist-track(int);        // artist-tracks[index]: очередь = треки исполнителя с этой строки
+    callback request-track-cover(int);      // tracks[index] — строка стала видимой (вызывать в init)
+    callback request-album-cover(int);      // albums[index]
+    callback play-favorite(int);            // favorites[index]: очередь = избранное с этой строки
+    callback play-favorites(bool);          // избранное; true = перемешать
+    callback request-favorite-cover(int);
+    callback play-history-entry(int);       // history[index]: играет один трек
+    callback request-history-cover(int);
+    callback clear-history();
+    callback remove-history-entry(int);
+    callback search-edited(string);
+    // транспорт
+    callback toggle-play();
+    callback next();
+    callback previous();
+    callback seek(int);                     // мс
+    callback set-volume(float);
+    callback toggle-mute();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback toggle-favorite-current();
+    // очередь
+    callback queue-play(int);               // entry-id
+    callback queue-remove(int);             // entry-id
+    callback queue-clear();
+    // настройки / папки
+    callback add-folder();
+    callback remove-folder(string);
+    callback rescan();
+    callback theme-changed(int);
+    callback reduce-motion-changed(bool);
+    callback replay-gain-changed(int, float);
+    callback eq-enabled-changed(bool);
+    callback eq-preset-selected(int);
+    callback eq-band-changed(int, float);
+    callback eq-reset();
+    callback online-metadata-changed(bool);
+    callback dismiss-error();
+    // «Обновить обложку и текст» для записи (recording-id)
+    callback refresh-metadata(int);
+    // позиция для подсветки строки текста песни (мс)
+    callback lyrics-position(int);
+    // ---------- Плейлисты и импорт
+    callback open-playlist(int);
+    callback undo-playlist-remove();
+    // «Главная» (page 13)
+    in property <[PlaylistTileData]> home-playlists;
+    in property <[ArtistData]> home-artists;
+    in property <[TrackRowData]> home-liked;
+    in property <[TrackRowData]> home-recent;
+    in property <bool> home-liked-open: false;
+    in property <bool> home-recent-open: false;
+    in property <int> home-liked-total: 0;
+    in property <int> home-recent-total: 0;
+    // Адаптеры и аккаунты
+    in property <[AdapterData]> adapters;
+    in property <[AccountData]> accounts;
+    in property <[ServiceChipData]> service-chips;
+    callback adapter-install-requested();
+    callback adapter-remove(string);
+    callback adapter-refresh(string);
+    callback account-connect(string, string);
+    callback account-cancel(string, string);
+    callback account-disconnect(string, string);
+    callback home-toggle-liked();
+    callback home-toggle-recent();
+    callback home-more-liked();
+    callback home-more-recent();
+    callback home-play-liked(int);
+    callback home-play-recent(int);
+    callback home-play-playlist(int);
+    callback request-home-cover(int, int);
+    callback export-playlist(int, string);  // id, название (имя файла по умолчанию)            // playlist id → Rust шлёт содержимое; переход на page 11 — в UI
+    callback create-playlist(string);       // название (пусто — «Новый плейлист»)
+    callback rename-playlist(int, string);  // id, новое название
+    callback delete-playlist(int);          // id (после подтверждения в UI)
+    callback play-playlist(bool);           // открытый плейлист; true = перемешать
+    callback play-playlist-item(int);       // playlist-tracks[index]
+    callback remove-playlist-item(int);     // playlist-tracks[index]
+    callback move-playlist-item(int, int);  // playlist-tracks: из индекса, в индекс
+    callback playlist-find(int);            // playlist-tracks[index] «Только метаданные» → отчёт, вкладка «Не найдено», панель открыта
+    callback request-playlist-cover(int);   // playlists[index]
+    callback request-playlist-track-cover(int); // playlist-tracks[index]
+    callback add-to-playlist(int, int);     // recording-id, playlist id (-1 — новый плейлист с этим треком)
+    callback add-search-to-playlist(int, int); // search-items[index] (запись или копия), playlist id (-1 — новый)
+    callback import-choose-file();          // Rust открывает диалог, заполняет import-file и import-name
+    callback import-start();                // файл import-file, название import-name → шаг 1
+    callback import-cancel();               // шаг 1: остановить; шаг 0: просто закрыть (UI сам ставит import-open = false)
+    callback open-import-report(int);       // playlist id → Rust заполняет report-*, UI переходит на page 12
+    callback report-tab-changed(int);
+    callback report-confirm(int);           // item-id
+    callback report-reject(int);            // item-id
+    callback report-find(int);              // item-id: открыть панель вариантов (Rust ищет, заполняет match-options)
+    callback report-choose(int, int);       // item-id, match-options[index]
+    callback report-play-option(int);       // match-options[index]: прослушать
+    callback report-close-panel();
+
+    // ---------- Состояние вёрстки (не контракт): попап «Добавить в плейлист»
+    property <bool> pl-picker-open: false;
+    property <int> pl-picker-kind: 0;       // 0 — трек (recording-id), 1 — строка поиска (index)
+    property <int> pl-picker-target: -1;
+    property <length> pl-picker-x: 0px;
+    property <length> pl-picker-y: 0px;
+
+    function open-picker(kind: int, target: int, x: length, y: length) {
+        root.pl-picker-kind = kind;
+        root.pl-picker-target = target;
+        root.pl-picker-x = x;
+        root.pl-picker-y = y;
+        root.pl-picker-open = true;
+    }
+
+    function picker-pick(id: int) {
+        if (root.pl-picker-kind == 0) {
+            root.add-to-playlist(root.pl-picker-target, id);
+        } else {
+            root.add-search-to-playlist(root.pl-picker-target, id);
+        }
+        root.pl-picker-open = false;
+    }
+
+    // ---------- Вёрстка. Контракт выше не меняется.
+    property <bool> compact-nav: root.width < 1200px;
+    property <bool> compact-transport: root.width < 800px;
+    property <bool> library-empty: root.track-count == 0 && !root.scanning;
+    property <length> sidebar-w: root.compact-nav ? Layout.rail-w : Layout.sidebar-w;
+    property <length> transport-h: Layout.transport-h;
+    property <length> banner-h: root.error-text == "" ? 0px : 44px;
+    // экран «Сейчас играет» (page 5) закрывает всё окно: без сайдбара, транспорта и основной области
+    property <bool> now-playing-open: root.page == 5;
+
+    // Переход на страницу исполнителя. Возврат — на текущую страницу; со «Сейчас играет» — на ту,
+    // с которой его открыли (как у «свернуть»).
+    function go-artist(name: string) {
+        if (root.page != 9) {
+            root.artist-return-page = root.page == 5 ? (root.return-page == 5 ? 0 : root.return-page) : root.page;
+        }
+        root.open-artist(name);
+        root.page = 9;
+    }
+
+    // Глобальные настройки темы и движения: применяются при старте и при каждом изменении.
+    init => {
+        Palette.mode = root.theme-mode;
+        Motion.reduced = root.reduce-motion;
+    }
+    changed theme-mode => {
+        Palette.mode = root.theme-mode;
+    }
+    changed reduce-motion => {
+        Motion.reduced = root.reduce-motion;
+    }
+
+    // Прокрутка: списки и сетки увеличивают Motion.scroll-tick при смене content-y.
+    property <int> scroll-tick: Motion.scroll-tick;
+    changed scroll-tick => {
+        Motion.scrolling = true;
+        scroll-idle.restart();
+    }
+    scroll-idle := Timer {
+        interval: 150ms;
+        triggered => {
+            Motion.scrolling = false;
+        }
+    }
+
+    // Ожидание трека: опрос раз в 250 мс, только пока Rust сообщает о pending-воспроизведении.
+    wait-timer := Timer {
+        interval: 250ms;
+        running: root.wait-pending;
+        triggered => {
+            root.wait-tick();
+        }
+    }
+
+    // Интерполяция позиции: только при воспроизведении и видимом окне (без таймера в покое).
+    Timer {
+        interval: 250ms;
+        running: root.is-playing && !root.window-minimized;
+        triggered => {
+            root.position-ms = Math.min(root.position-ms + 250, root.duration-ms);
+        }
+    }
+
+    // Горячие клавиши: Space — воспроизведение, Ctrl+F / Ctrl+K — поиск.
+    key-scope := FocusScope {
+        init => {
+            key-scope.focus();
+        }
+        key-pressed(event) => {
+            if (event.text == " ") {
+                root.toggle-play();
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "f" || event.text == "F" || event.text == "k" || event.text == "K")) {
+                root.page = 3;
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Sidebar {
+        x: 0;
+        y: 0;
+        width: root.sidebar-w;
+        height: root.height - root.transport-h;
+        visible: !root.now-playing-open;
+        compact: root.compact-nav;
+        page: root.page;
+        track-count: root.track-count;
+        favorites-count: root.favorites-count;
+        playlist-count: root.playlists.length;
+        recent: root.recent-playlists;
+        current-playlist: root.playlist-id;
+        navigate(p) => {
+            root.page = p;
+        }
+        open-playlist(id) => {
+            root.open-playlist(id);
+            root.page = 11;
+        }
+    }
+
+    // основная область: плашка ошибки и экраны
+    Rectangle {
+        x: root.sidebar-w;
+        y: 0;
+        width: root.width - root.sidebar-w;
+        height: root.height - root.transport-h;
+        clip: true;
+        background: Palette.canvas;
+        visible: !root.now-playing-open;
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: root.banner-h;
+            visible: root.error-text != "";
+            background: Palette.surface;
+            Rectangle {
+                x: 0;
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Palette.error;
+            }
+            Text {
+                x: 24px;
+                width: parent.width - 72px;
+                height: parent.height;
+                text: root.error-text;
+                color: Palette.error;
+                font-size: 15px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            IconButton {
+                x: parent.width - 40px;
+                y: (parent.height - self.height) / 2;
+                size: 28px;
+                icon-size: 16px;
+                icon: Icons.x;
+                label: "Закрыть сообщение";
+                base: Palette.surface;
+                clicked => {
+                    root.dismiss-error();
+                }
+            }
+        }
+
+        Rectangle {
+            x: 0;
+            y: root.banner-h;
+            width: parent.width;
+            height: parent.height - root.banner-h;
+            clip: true;
+
+            if root.page == 0 && !root.library-empty : TracksScreen {
+                width: parent.width;
+                height: parent.height;
+                tracks: root.tracks;
+                track-count: root.track-count;
+                scanning: root.scanning;
+                scan-status: root.scan-status;
+                search-query <=> root.search-query;
+                play-track(i) => { root.play-track(i); }
+                play-all(s) => { root.play-all(s); }
+                toggle-favorite(id) => { root.toggle-favorite(id); }
+                play-next-track(id) => { root.play-next-track(id); }
+                enqueue-track(id) => { root.enqueue-track(id); }
+                online-metadata: root.online-metadata;
+                refresh-metadata(id) => { root.refresh-metadata(id); }
+                request-track-cover(i) => { root.request-track-cover(i); }
+                playlist-picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
+                search-edited(t) => { root.search-edited(t); }
+                navigate(p) => { root.page = p; }
+            }
+
+            if root.page == 1 && !root.library-empty : AlbumsScreen {
+                width: parent.width;
+                height: parent.height;
+                albums: root.albums;
+                track-count: root.track-count;
+                scanning: root.scanning;
+                scan-status: root.scan-status;
+                open-album(i) => {
+                    root.album-return-page = 1;
+                    root.open-album(i);
+                    root.page = 2;
+                }
+                request-album-cover(i) => { root.request-album-cover(i); }
+            }
+
+            if root.page == 2 : AlbumScreen {
+                width: parent.width;
+                height: parent.height;
+                album-title: root.album-title;
+                album-artist: root.album-artist;
+                album-meta: root.album-meta;
+                album-cover: root.album-cover;
+                album-has-cover: root.album-has-cover;
+                album-band: root.album-band;
+                album-tracks: root.album-tracks;
+                back-page: root.album-return-page;
+                online-metadata: root.online-metadata;
+                navigate(p) => { root.page = p; }
+                play-album(s) => { root.play-album(s); }
+                play-album-track(i) => { root.play-album-track(i); }
+                open-artist(n) => { root.go-artist(n); }
+                play-next-track(id) => { root.play-next-track(id); }
+                enqueue-track(id) => { root.enqueue-track(id); }
+                refresh-metadata(id) => { root.refresh-metadata(id); }
+                playlist-picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
+            }
+
+            if root.page == 8 && !root.library-empty : ArtistsScreen {
+                width: parent.width;
+                height: parent.height;
+                artists: root.artists;
+                scanning: root.scanning;
+                scan-status: root.scan-status;
+                open-artist(n) => { root.go-artist(n); }
+                request-artist-cover(i) => { root.request-artist-cover(i); }
+            }
+
+            if root.page == 9 : ArtistScreen {
+                width: parent.width;
+                height: parent.height;
+                artist-name: root.artist-name;
+                artist-meta: root.artist-meta;
+                artist-cover: root.artist-cover;
+                artist-has-cover: root.artist-has-cover;
+                artist-band: root.artist-band;
+                artist-albums: root.artist-albums;
+                artist-tracks: root.artist-tracks;
+                back-page: root.artist-return-page;
+                online-metadata: root.online-metadata;
+                navigate(p) => { root.page = p; }
+                play-artist(s) => { root.play-artist(s); }
+                play-artist-track(i) => { root.play-artist-track(i); }
+                toggle-favorite(id) => { root.toggle-favorite(id); }
+                play-next-track(id) => { root.play-next-track(id); }
+                enqueue-track(id) => { root.enqueue-track(id); }
+                refresh-metadata(id) => { root.refresh-metadata(id); }
+                request-artist-album-cover(i) => { root.request-artist-album-cover(i); }
+                request-artist-track-cover(i) => { root.request-artist-track-cover(i); }
+                playlist-picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
+                open-artist-album(i) => {
+                    root.album-return-page = 9;
+                    root.open-artist-album(i);
+                }
+            }
+
+            if root.page == 6 : FavoritesScreen {
+                width: parent.width;
+                height: parent.height;
+                tracks: root.favorites;
+                play-track(i) => { root.play-favorite(i); }
+                play-all(s) => { root.play-favorites(s); }
+                toggle-favorite(id) => { root.toggle-favorite(id); }
+                play-next-track(id) => { root.play-next-track(id); }
+                enqueue-track(id) => { root.enqueue-track(id); }
+                online-metadata: root.online-metadata;
+                refresh-metadata(id) => { root.refresh-metadata(id); }
+                request-track-cover(i) => { root.request-favorite-cover(i); }
+                playlist-picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
+            }
+
+            if root.page == 7 : HistoryScreen {
+                width: parent.width;
+                height: parent.height;
+                history: root.history;
+                play-entry(i) => { root.play-history-entry(i); }
+                clear-history => { root.clear-history(); }
+                toggle-favorite(id) => { root.toggle-favorite(id); }
+                play-next-track(id) => { root.play-next-track(id); }
+                enqueue-track(id) => { root.enqueue-track(id); }
+                online-metadata: root.online-metadata;
+                refresh-metadata(id) => { root.refresh-metadata(id); }
+                request-cover(i) => { root.request-history-cover(i); }
+                remove-entry(i) => { root.remove-history-entry(i); }
+                playlist-picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
+            }
+
+            if root.page == 3 : SearchScreen {
+                width: parent.width;
+                height: parent.height;
+                search-query <=> root.search-query;
+                search-filter <=> root.search-filter;
+                search-items: root.search-items;
+                search-warning: root.search-warning;
+                search-too-short: root.search-too-short;
+                search-tab <=> root.search-tab;
+                search-pending: root.search-pending;
+                search-searching: root.search-searching;
+                search-artist-tiles: root.search-artist-tiles;
+                search-tab-changed(t) => { root.search-tab-changed(t); }
+                artist-clicked(n) => {
+                    if (root.search-artist-library-name(n) != "") {
+                        root.go-artist(root.search-artist-library-name(n));
+                    } else {
+                        root.search-artist-pick(n);
+                    }
+                }
+                search-edited(t) => { root.search-edited(t); }
+                search-filter-changed(f) => { root.search-filter-changed(f); }
+                play-search-result(i) => { root.play-search-result(i); }
+                toggle-favorite(id) => { root.toggle-favorite(id); }
+                toggle-copies(i) => { root.search-toggle-copies(i); }
+                copy-action(i, a) => { root.search-copy-action(i, a); }
+                retry-source => { root.search-retry(); }
+                service-chips: root.service-chips;
+                back => { root.page = root.search-return-page; }
+                playlist-picker-requested(i, x, y) => { root.open-picker(1, i, x, y); }
+            }
+
+            if root.page == 4 : SettingsScreen {
+                width: parent.width;
+                height: parent.height;
+                roots: root.roots;
+                scanning: root.scanning;
+                scan-status: root.scan-status;
+                theme-mode <=> root.theme-mode;
+                reduce-motion <=> root.reduce-motion;
+                replay-gain-mode <=> root.replay-gain-mode;
+                replay-gain-preamp <=> root.replay-gain-preamp;
+                replay-gain-preamp-text: root.replay-gain-preamp-text;
+                add-folder() => { root.add-folder(); }
+                remove-folder(p) => { root.remove-folder(p); }
+                rescan() => { root.rescan(); }
+                theme-changed(m) => { root.theme-changed(m); }
+                reduce-motion-changed(v) => { root.reduce-motion-changed(v); }
+                replay-gain-changed(m, p) => { root.replay-gain-changed(m, p); }
+                eq-enabled: root.eq-enabled;
+                eq-preset: root.eq-preset;
+                eq-preamp: root.eq-preamp;
+                eq-bands: root.eq-bands;
+                eq-presets: root.eq-presets;
+                eq-enabled-changed(v) => { root.eq-enabled-changed(v); }
+                eq-preset-selected(i) => { root.eq-preset-selected(i); }
+                eq-band-changed(i, v) => { root.eq-band-changed(i, v); }
+                eq-reset => { root.eq-reset(); }
+                online-metadata <=> root.online-metadata;
+                online-metadata-changed(v) => { root.online-metadata-changed(v); }
+                // ----- Источники
+                sub-status-text: root.sub-status-text;
+                sub-status-kind: root.sub-status-kind;
+                sub-enabled: root.sub-enabled;
+                sub-name <=> root.sub-name;
+                sub-address <=> root.sub-address;
+                sub-login <=> root.sub-login;
+                sub-save(n, a, l, p) => { root.sub-save(n, a, l, p); }
+                sub-test(a, l, p) => { root.sub-test(a, l, p); }
+                sub-remove => { root.sub-remove(); }
+                sub-enabled-changed(v) => { root.sub-enabled-changed(v); }
+                jam-status-text: root.jam-status-text;
+                jam-status-kind: root.jam-status-kind;
+                jam-enabled: root.jam-enabled;
+                jam-client-id <=> root.jam-client-id;
+                jam-save(k) => { root.jam-save(k); }
+                jam-enabled-changed(v) => { root.jam-enabled-changed(v); }
+                ia-status-text: root.ia-status-text;
+                ia-status-kind: root.ia-status-kind;
+                ia-enabled: root.ia-enabled;
+                ia-enabled-changed(v) => { root.ia-enabled-changed(v); }
+                au-status-text: root.au-status-text;
+                au-status-kind: root.au-status-kind;
+                au-enabled: root.au-enabled;
+                au-enabled-changed(v) => { root.au-enabled-changed(v); }
+                open-url(u) => { root.open-url(u); }
+                // ----- Кеш
+                cache-used-mb: root.cache-used-mb;
+                cache-pinned-mb: root.cache-pinned-mb;
+                cache-limit-mb: root.cache-limit-mb;
+                cache-path: root.cache-path;
+                cache-limit-changed(gb) => { root.cache-limit-changed(gb); }
+                clear-ephemeral-cache => { root.clear-ephemeral-cache(); }
+                adapters: root.adapters;
+                accounts: root.accounts;
+                adapter-install-requested => { root.adapter-install-requested(); }
+                adapter-remove(id) => { root.adapter-remove(id); }
+                adapter-refresh(id) => { root.adapter-refresh(id); }
+                account-connect(a, s) => { root.account-connect(a, s); }
+                account-cancel(a, s) => { root.account-cancel(a, s); }
+                account-disconnect(a, s) => { root.account-disconnect(a, s); }
+            }
+
+            // ---------- «Главная» (13)
+            if root.page == 13 : HomeScreen {
+                width: parent.width;
+                height: parent.height;
+                playlists: root.home-playlists;
+                artists: root.home-artists;
+                liked: root.home-liked;
+                recent: root.home-recent;
+                liked-open: root.home-liked-open;
+                recent-open: root.home-recent-open;
+                liked-total: root.home-liked-total;
+                recent-total: root.home-recent-total;
+                track-count: root.track-count;
+                scanning: root.scanning;
+                scan-status: root.scan-status;
+                online-metadata: root.online-metadata;
+                search-started(t) => {
+                    root.search-query = t;
+                    root.search-edited(t);
+                    root.page = 3;
+                }
+                open-playlist(id) => {
+                    root.open-playlist(id);
+                    root.page = 11;
+                }
+                play-playlist(id) => { root.home-play-playlist(id); }
+                show-playlists => { root.page = 10; }
+                show-artists => { root.page = 8; }
+                open-artist(i) => { root.go-artist(root.home-artists[i].name); }
+                toggle-liked => { root.home-toggle-liked(); }
+                toggle-recent => { root.home-toggle-recent(); }
+                more-liked => { root.home-more-liked(); }
+                more-recent => { root.home-more-recent(); }
+                play-liked(i) => { root.home-play-liked(i); }
+                play-recent(i) => { root.home-play-recent(i); }
+                toggle-play => { root.toggle-play(); }
+                open-favorites => { root.page = 6; }
+                open-history => { root.page = 7; }
+                toggle-favorite(id) => { root.toggle-favorite(id); }
+                play-next-track(id) => { root.play-next-track(id); }
+                enqueue-track(id) => { root.enqueue-track(id); }
+                refresh-metadata(id) => { root.refresh-metadata(id); }
+                playlist-picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
+                request-cover(k, i) => { root.request-home-cover(k, i); }
+                add-folder => { root.add-folder(); }
+                open-sources => { root.page = 4; }
+            }
+
+            // ---------- Плейлисты (10), плейлист (11), отчёт импорта (12)
+            if root.page == 10 : PlaylistsScreen {
+                width: parent.width;
+                height: parent.height;
+                playlists: root.playlists;
+                open-playlist(id) => {
+                    root.open-playlist(id);
+                    root.page = 11;
+                }
+                create-clicked => { root.create-playlist(""); }
+                import-clicked => { root.import-open = true; }
+                service-import: root.svc-import-services.length > 0;
+                service-import-clicked => {
+                    root.svc-import-open = true;
+                    root.svc-import-opened();
+                }
+                open-report(id) => {
+                    root.open-import-report(id);
+                    root.page = 12;
+                }
+                request-cover(i) => { root.request-playlist-cover(i); }
+            }
+
+            if root.page == 11 : PlaylistScreen {
+                width: parent.width;
+                height: parent.height;
+                playlist-id: root.playlist-id;
+                title-text: root.playlist-name;
+                meta-text: root.playlist-meta;
+                imported: root.playlist-imported;
+                review-count: root.playlist-review-count;
+                covers: root.playlist-covers;
+                tracks: root.playlist-tracks;
+                undo-count: root.playlist-undo-count;
+                undo-remove => { root.undo-playlist-remove(); }
+                notice-text: root.playlist-notice;
+                export-m3u => { root.export-playlist(root.playlist-id, root.playlist-name); }
+                back => { root.page = 10; }
+                rename(t) => { root.rename-playlist(root.playlist-id, t); }
+                delete-confirmed => {
+                    root.delete-playlist(root.playlist-id);
+                    root.page = 10;
+                }
+                play(s) => { root.play-playlist(s); }
+                play-item(i) => { root.play-playlist-item(i); }
+                remove-item(i) => { root.remove-playlist-item(i); }
+                move-item(a, b) => { root.move-playlist-item(a, b); }
+                find-item(i) => {
+                    root.playlist-find(i);
+                    root.page = 12;
+                }
+                open-report => {
+                    root.open-import-report(root.playlist-id);
+                    root.page = 12;
+                }
+                play-next-track(id) => { root.play-next-track(id); }
+                enqueue-track(id) => { root.enqueue-track(id); }
+                picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
+            }
+
+            if root.page == 12 : ImportReportScreen {
+                width: parent.width;
+                height: parent.height;
+                report-name: root.report-name;
+                report-playlist-id: root.report-playlist-id;
+                report-found: root.report-found;
+                report-doubtful: root.report-doubtful;
+                report-not-found: root.report-not-found;
+                report-skipped: root.report-skipped;
+                report-tab: root.report-tab;
+                report-rows: root.report-rows;
+                match-options: root.match-options;
+                match-searching: root.match-searching;
+                back => { root.page = 11; }
+                done => {
+                    root.open-playlist(root.report-playlist-id);
+                    root.page = 11;
+                }
+                tab-changed(t) => { root.report-tab-changed(t); }
+                row-confirm(id) => { root.report-confirm(id); }
+                row-reject(id) => { root.report-reject(id); }
+                row-find(id) => { root.report-find(id); }
+                row-choose(id, i) => { root.report-choose(id, i); }
+                row-play(i) => { root.report-play-option(i); }
+                close-panel => { root.report-close-panel(); }
+            }
+
+            if (root.page == 0 || root.page == 1 || root.page == 8) && root.library-empty : EmptyLibrary {
+                width: parent.width;
+                height: parent.height;
+                add-folder() => { root.add-folder(); }
+            }
+        }
+    }
+
+    // полноэкранный экран «Сейчас играет»; объявлен до очереди, чтобы панель очереди была поверх
+    if root.now-playing-open : NowPlayingScreen {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        has-track: root.has-track;
+        is-playing: root.is-playing;
+        title: root.now-title;
+        artist: root.now-artist;
+        source: root.now-source;
+        format: root.now-format;
+        cover: root.now-cover-big;
+        has-cover: root.now-big-has-cover;
+        position-ms: root.position-ms;
+        duration-ms: root.duration-ms;
+        shuffle: root.shuffle;
+        repeat-mode: root.repeat-mode;
+        recording-id: root.now-recording-id;
+        online-metadata: root.online-metadata;
+        lyrics-state: root.lyrics-state;
+        lyrics-lines: root.lyrics-lines;
+        lyrics-index: root.lyrics-index;
+        lyrics-plain: root.lyrics-plain;
+        lyrics-caption: root.lyrics-caption;
+        lyrics-position(ms) => { root.lyrics-position(ms); }
+        refresh-metadata(id) => { root.refresh-metadata(id); }
+        open-artist(n) => { root.go-artist(n); }
+        queue-open <=> root.queue-open;
+        collapse => { root.page = root.return-page == 5 ? 0 : root.return-page; }
+        toggle-play => { root.toggle-play(); }
+        next => { root.next(); }
+        previous => { root.previous(); }
+        seek(ms) => { root.seek(ms); }
+        toggle-shuffle => { root.toggle-shuffle(); }
+        cycle-repeat => { root.cycle-repeat(); }
+    }
+
+    QueuePanel {
+        x: (root.width - Layout.queue-w) + (root.queue-open ? 0px : Motion.queue-offset);
+        y: 0;
+        width: Layout.queue-w;
+        height: root.now-playing-open ? root.height : root.height - root.transport-h;
+        queue: root.queue;
+        visible: root.queue-open;
+        close => {
+            root.queue-open = false;
+        }
+        clear => {
+            root.queue-clear();
+        }
+        play(id) => { root.queue-play(id); }
+        remove(id) => { root.queue-remove(id); }
+    }
+
+    TransportBar {
+        x: 0;
+        y: root.height - root.transport-h;
+        width: root.width;
+        height: root.transport-h;
+        visible: !root.now-playing-open;
+        compact: root.compact-transport;
+        has-track: root.has-track;
+        is-playing: root.is-playing;
+        now-title: root.now-title;
+        now-artist: root.now-artist;
+        now-cover: root.now-cover;
+        now-has-cover: root.now-has-cover;
+        now-favorite: root.now-favorite;
+        position-ms: root.position-ms;
+        duration-ms: root.duration-ms;
+        volume: root.volume;
+        muted: root.muted;
+        shuffle: root.shuffle;
+        repeat-mode: root.repeat-mode;
+        queue-open <=> root.queue-open;
+        toggle-play => { root.toggle-play(); }
+        next => { root.next(); }
+        previous => { root.previous(); }
+        seek(ms) => { root.seek(ms); }
+        set-volume(v) => { root.set-volume(v); }
+        toggle-mute => { root.toggle-mute(); }
+        toggle-shuffle => { root.toggle-shuffle(); }
+        cycle-repeat => { root.cycle-repeat(); }
+        toggle-favorite-current => { root.toggle-favorite-current(); }
+        open-artist(n) => { root.go-artist(n); }
+        wait-text: root.wait-text;
+        wait-offer: root.wait-offer;
+        waiting: root.wait-pending;
+        cancel-wait => { root.cancel-wait(); }
+        take-other-copy => { root.take-other-copy(); }
+        expand => {
+            root.return-page = root.page;
+            root.page = 5;
+        }
+        mini => { root.enter-mini(); }
+    }
+
+    // ---------- Попап «Добавить в плейлист» и мастер импорта (поверх страницы)
+    if root.pl-picker-open : TouchArea {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        clicked => { root.pl-picker-open = false; }
+    }
+    if root.pl-picker-open : AddToPlaylistPopup {
+        x: Math.max(8px, Math.min(root.pl-picker-x, root.width - self.width - 8px));
+        y: Math.max(8px, Math.min(root.pl-picker-y, root.height - root.transport-h - self.height - 8px));
+        playlists: root.playlists;
+        picked(id) => { root.picker-pick(id); }
+        closed => { root.pl-picker-open = false; }
+    }
+
+    if root.import-open : ImportWizard {
+        x: (root.width - self.width) / 2;
+        y: (root.height - root.transport-h - self.height) / 2;
+        step: root.import-step;
+        file: root.import-file;
+        error-text: root.import-error;
+        name <=> root.import-name;
+        processed: root.import-processed;
+        total: root.import-total;
+        found: root.import-found;
+        doubtful: root.import-doubtful;
+        not-found: root.import-not-found;
+        choose-file => { root.import-choose-file(); }
+        submit => { root.import-start(); }
+        cancel => {
+            if (root.import-step == 1) {
+                root.import-cancel();
+            }
+            root.import-open = false;
+        }
+    }
+
+    if root.svc-import-open : ServiceImportDialog {
+        x: (root.width - self.width) / 2;
+        y: Math.max(8px, (root.height - root.transport-h - self.height) / 2);
+        services: root.svc-import-services;
+        selected <=> root.svc-import-selected;
+        collections: root.svc-import-collections;
+        loading: root.svc-import-loading;
+        busy: root.svc-import-busy;
+        status: root.svc-import-status;
+        error-text: root.svc-import-error;
+        link <=> root.svc-import-link;
+        select-service(i) => { root.svc-import-select(i); }
+        import-collection(id) => { root.svc-import-collection(id); }
+        import-link(l) => { root.svc-import-from-link(l); }
+        cancel => { root.svc-import-open = false; }
+    }
+
+    // ---------- Индикатор загрузок над транспортом (клик — список загрузок)
+    Rectangle {
+        x: root.width - 224px;
+        y: root.height - root.transport-h - 40px;
+        width: 200px;
+        height: 28px;
+        border-radius: 14px;
+        background: Palette.surface;
+        border-width: 1px;
+        border-color: Palette.outline;
+        visible: root.transfers-active > 0 && !root.now-playing-open;
+        accessible-role: button;
+        accessible-label: "Загрузки";
+        Text {
+            x: 14px;
+            width: parent.width - 28px;
+            height: parent.height;
+            text: "Загрузки: \{root.transfers-active}\{root.transfers-pct >= 0 ? " · \{root.transfers-pct}%" : ""}";
+            color: Palette.text;
+            font-size: Type.cap;
+            font-weight: Type.semibold;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.transfers-open = !root.transfers-open; }
+        }
+    }
+
+    // ---------- Список загрузок: название, фаза, причина, отмена
+    if root.transfers-open && root.transfers.length > 0 && !root.now-playing-open : Rectangle {
+        x: root.width - 384px;
+        y: root.height - root.transport-h - 48px - Math.min(360px, 48px + root.transfers.length * 60px);
+        width: 360px;
+        height: Math.min(360px, 48px + root.transfers.length * 60px);
+        background: Palette.surface;
+        border-radius: Layout.radius-m;
+        border-width: 1px;
+        border-color: Palette.outline;
+        clip: true;
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: 48px;
+            Text {
+                x: 16px;
+                width: parent.width - 64px;
+                height: parent.height;
+                text: "Загрузки";
+                color: Palette.text;
+                font-size: Type.body;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+            IconButton {
+                x: parent.width - 40px;
+                y: (parent.height - self.height) / 2;
+                size: 28px;
+                icon-size: 16px;
+                icon: Icons.x;
+                label: "Закрыть список загрузок";
+                base: Palette.surface;
+                clicked => { root.transfers-open = false; }
+            }
+        }
+
+        ListView {
+            x: 0;
+            y: 48px;
+            width: parent.width;
+            height: parent.height - 48px;
+            for t[i] in root.transfers : Rectangle {
+                width: parent.width;
+                height: 60px;
+                background: Palette.surface;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    alignment: stretch;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: t.title;
+                            color: Palette.text;
+                            font-size: Type.body;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: t.reason == "" ? t.phase : "\{t.phase} · \{t.reason}";
+                            color: Palette.secondary;
+                            font-size: Type.cap;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if t.cancellable : VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            size: 28px;
+                            icon-size: 16px;
+                            icon: Icons.x;
+                            label: "Отменить загрузку";
+                            base: Palette.surface;
+                            clicked => { root.cancel-transfer(t.transfer-id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Мини-плеер поверх всего окна
+    if root.mini-mode : MiniPlayer {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        has-track: root.has-track;
+        is-playing: root.is-playing;
+        now-title: root.now-title;
+        now-artist: root.now-artist;
+        now-cover: root.now-cover;
+        now-has-cover: root.now-has-cover;
+        now-favorite: root.now-favorite;
+        position-ms: root.position-ms;
+        duration-ms: root.duration-ms;
+        on-top: root.mini-on-top;
+        wait-text: root.wait-text;
+        waiting: root.wait-pending;
+        toggle-play => { root.toggle-play(); }
+        next => { root.next(); }
+        previous => { root.previous(); }
+        seek(ms) => { root.seek(ms); }
+        toggle-favorite-current => { root.toggle-favorite-current(); }
+        toggle-on-top => { root.mini-on-top = !root.mini-on-top; }
+        restore => { root.exit-mini(); }
+    }
+
+    // ---------- Полная перерисовка после фона (см. repaint-tick)
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: root.repaint-tick ? #00000001 : #00000002;
+    }
+}

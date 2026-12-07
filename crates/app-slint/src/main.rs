@@ -1,0 +1,534 @@
+//! ZeroDB — точка входа: окно Slint, аудиодвижок, ядро и презентер.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod artwork;
+#[cfg(windows)]
+mod background;
+mod lyrics;
+mod media_controls;
+mod presenter;
+#[cfg(windows)]
+mod tray;
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use audio::{AudioEngine, AudioEvent, AudioState, EngineConfig, PauseReason};
+use core_model::*;
+use phono_core::{CoreConfig, PlayerEvent, PlayerPort};
+use providers::covers::CoverStore;
+use slint::ComponentHandle;
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+
+use presenter::Presenter;
+
+slint::include_modules!();
+
+/// Пауза в наборе, после которой запускается поиск.
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+/// Размер окна мини-плеера, логические пиксели.
+const MINI_SIZE: (f32, f32) = (360.0, 160.0);
+
+thread_local! {
+    static PRESENTER: RefCell<Option<Presenter>> = const { RefCell::new(None) };
+}
+
+/// Выполнить действие с презентером в UI-потоке. Если он уже занят (повторный вход из
+/// колбэка Slint), действие откладывается на следующий оборот цикла событий.
+fn with_presenter(f: impl FnOnce(&mut Presenter) + 'static) {
+    PRESENTER.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut p) => {
+            if let Some(p) = p.as_mut() {
+                f(p);
+            }
+        }
+        Err(_) => slint::Timer::single_shot(Duration::ZERO, move || with_presenter(f)),
+    });
+}
+
+/// Адаптер аудиодвижка к порту плеера ядра.
+struct EnginePort(Arc<AudioEngine>);
+
+impl PlayerPort for EnginePort {
+    fn open(&mut self, path: &Path) -> anyhow::Result<u64> {
+        self.0.open(path).map(|info| info.seq)
+    }
+    fn play(&mut self) -> anyhow::Result<()> {
+        self.0.play()
+    }
+    fn pause(&mut self) -> anyhow::Result<()> {
+        self.0.pause()
+    }
+    fn stop(&mut self) -> anyhow::Result<()> {
+        self.0.stop()
+    }
+    fn seek(&mut self, position_ms: u64) -> anyhow::Result<()> {
+        self.0.seek(position_ms)
+    }
+    fn set_volume(&mut self, volume: f32) {
+        self.0.set_volume(volume)
+    }
+    fn set_muted(&mut self, muted: bool) {
+        self.0.set_muted(muted)
+    }
+    fn set_track_gain(&mut self, gain: f32) {
+        self.0.set_track_gain(gain)
+    }
+    fn set_equalizer(&mut self, eq: &Equalizer) {
+        self.0.set_equalizer(audio::EqSettings { enabled: eq.enabled, preamp_db: eq.preamp_db, bands_db: eq.bands_db })
+    }
+    fn preload(&mut self, path: &Path, gain: f32) -> anyhow::Result<u64> {
+        self.0.preload(path, gain)
+    }
+    fn supports_live(&self) -> bool {
+        true
+    }
+    fn open_live(&mut self, path: &Path, feed: Arc<core_model::live::LiveFile>) -> anyhow::Result<u64> {
+        self.0.open_live(path, feed).map(|info| info.seq)
+    }
+    fn clear_preload(&mut self) -> anyhow::Result<()> {
+        self.0.clear_preload()
+    }
+}
+
+fn data_dir() -> PathBuf {
+    // Переопределение для замеров на синтетической библиотеке (не трогает реальные данные).
+    if let Some(dir) = std::env::var_os("PHONOTHEQUE_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Phonotheque")
+}
+
+fn main() -> anyhow::Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let dir = data_dir();
+    let instance_key = instance_key(&dir);
+    // Уже работает (например, свёрнута в трей) — показываем её окно вместо второй копии.
+    #[cfg(windows)]
+    if tray::signal_running_instance(&instance_key) {
+        return Ok(());
+    }
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("software".into())
+        .with_winit_window_attributes_hook(|attrs| {
+            // Плеер у значка в трее — окно со скрытым владельцем: без кнопки на панели задач.
+            // Заголовок окна в этот момент ещё не задан, поэтому окно узнаём по владельцу,
+            // который ставится перед его созданием.
+            #[cfg(windows)]
+            if let Some(owner) = background::take_tray_window_owner() {
+                use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+                return attrs.with_owner_window(owner).with_skip_taskbar(true);
+            }
+            attrs
+        })
+        .select()?;
+
+    let covers_dir = dir.join("cache").join("covers");
+    let ui = AppWindow::new()?;
+    ui.set_cache_path(dir.join("cache").join("audio").to_string_lossy().into_owned().into());
+
+    // ---------- аудио
+    let engine = Arc::new(AudioEngine::new(EngineConfig::default())?);
+    let audio_events = engine.take_events().expect("first take_events");
+
+    // ---------- ядро
+    let config = CoreConfig { db_path: dir.join("library.db"), covers_dir: covers_dir.clone() };
+    let sink = Box::new(|e: CoreEvent| {
+        let _ = slint::invoke_from_event_loop(move || with_presenter(move |p| p.apply(e)));
+    });
+    let (core, core_thread) = phono_core::spawn(config, Box::new(EnginePort(engine.clone())), sink)?;
+
+    let player_sink = core.player_sink();
+    std::thread::Builder::new().name("audio-events".into()).spawn(move || {
+        for e in audio_events {
+            let mapped = match e {
+                AudioEvent::StateChanged { seq, state: AudioState::Playing, position_ms, duration_ms } => {
+                    Some(PlayerEvent::Playing { seq, position_ms, duration_ms })
+                }
+                AudioEvent::StateChanged { seq, state: AudioState::Paused(PauseReason::User), position_ms, .. } => {
+                    Some(PlayerEvent::Paused { seq, position_ms, no_device: false })
+                }
+                AudioEvent::StateChanged { seq, state: AudioState::Paused(PauseReason::NoDevice), position_ms, .. } => {
+                    Some(PlayerEvent::Paused { seq, position_ms, no_device: true })
+                }
+                AudioEvent::Position { seq, position_ms, duration_ms } => {
+                    Some(PlayerEvent::Position { seq, position_ms, duration_ms })
+                }
+                AudioEvent::EndOfTrack { seq } => Some(PlayerEvent::EndOfTrack { seq }),
+                AudioEvent::TrackChanged { seq, duration_ms } => Some(PlayerEvent::TrackChanged { seq, duration_ms }),
+                AudioEvent::Error { seq, message } => Some(PlayerEvent::Error { seq, message }),
+                _ => None,
+            };
+            if let Some(m) = mapped {
+                player_sink(m);
+            }
+        }
+    })?;
+
+    // ---------- презентер
+    let deliver: Arc<dyn Fn(artwork::Decoded) + Send + Sync> = Arc::new(|d| {
+        let _ = slint::invoke_from_event_loop(move || with_presenter(move |p| p.on_cover_decoded(d)));
+    });
+    let presenter = Presenter::new(&ui, core.clone(), CoverStore::new(&covers_dir)?, artwork::Artwork::new(deliver));
+    PRESENTER.with(|c| *c.borrow_mut() = Some(presenter));
+    wire_callbacks(&ui);
+
+    core.send(UiCommand::Library(LibraryCommand::ListTracks { offset: 0, limit: 20_000 }));
+    core.send(UiCommand::Library(LibraryCommand::ListFavorites));
+    core.send(UiCommand::Library(LibraryCommand::ListHistory { limit: 500 }));
+    core.send(UiCommand::Library(LibraryCommand::ListArtists));
+    core.send(UiCommand::Playlist(PlaylistCommand::List));
+
+    // ---------- свёрнутое окно: ядро молчит, обложки освобождаются
+    let minimized = Cell::new(false);
+    let ui_weak = ui.as_weak();
+    let core_for_window = core.clone();
+    ui.window().on_winit_window_event(move |window, event| {
+        // Окно вернулось из фона: Windows мог выбросить содержимое окна, а softbuffer
+        // сообщает «старый кадр цел», и рендерер рисует только изменения — то есть ничего.
+        // Делаем всё окно «грязным», чтобы следующий кадр был полным.
+        if matches!(event, WindowEvent::Focused(true) | WindowEvent::Occluded(false)) {
+            force_full_repaint(&ui_weak);
+        }
+        if matches!(event, WindowEvent::Resized(_) | WindowEvent::Occluded(_) | WindowEvent::Focused(_)) {
+            let now = window.with_winit_window(|w| w.is_minimized()).flatten().unwrap_or(minimized.get());
+            if minimized.replace(now) != now {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_window_minimized(now);
+                }
+                if now {
+                    core_for_window.send(UiCommand::SetWindowState { visible: true, minimized: true });
+                    with_presenter(|p| p.release_artwork());
+                } else {
+                    force_full_repaint(&ui_weak);
+                    core_for_window.send(UiCommand::RequestFreshSnapshot);
+                    with_presenter(|p| p.restore_artwork());
+                }
+            }
+        }
+        EventResult::Propagate
+    });
+
+    // Значок в трее: крестик прячет окно, музыка играет дальше; «Выйти» — в плеере у значка.
+    #[cfg(windows)]
+    let background = background::Background::install(&ui, core.clone(), &instance_key);
+    #[cfg(not(windows))]
+    let background: Option<()> = None;
+    let _ = &instance_key;
+
+    ui.show()?;
+    attach_media(ui.as_weak(), 40);
+    if background.is_some() {
+        slint::run_event_loop_until_quit()?;
+    } else {
+        slint::run_event_loop()?;
+    }
+    ui.hide()?;
+    drop(background);
+
+    // строки, убранные из плейлиста в окне «Отменить», — отправить до остановки ядра
+    with_presenter(|p| p.commit_playlist_removal());
+    core.send(UiCommand::Shutdown);
+    let _ = core_thread.join();
+    PRESENTER.with(|c| c.borrow_mut().take());
+    if let Ok(mut engine) = Arc::try_unwrap(engine) {
+        engine.shutdown();
+    }
+    Ok(())
+}
+
+/// Ключ копии программы: копии с одной папкой данных — одна программа (второй запуск
+/// показывает окно первой). FNV-1a, чтобы ключ не зависел от версии компилятора.
+fn instance_key(dir: &Path) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in dir.to_string_lossy().to_lowercase().bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Переключает невидимый слой `repaint-tick` на весь экран — следующий кадр рисуется целиком.
+fn force_full_repaint(ui_weak: &slint::Weak<AppWindow>) {
+    let ui_weak = ui_weak.clone();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_repaint_tick(!ui.get_repaint_tick());
+            ui.window().request_redraw();
+        }
+    });
+}
+
+fn send(cmd: UiCommand) {
+    with_presenter(move |p| p.core().send(cmd));
+}
+
+/// Подключает системные медиа-элементы управления, когда у окна появится HWND
+/// (сразу после `show()` нативное окно может быть ещё не создано).
+fn attach_media(ui: slint::Weak<AppWindow>, retries_left: u8) {
+    let Some(window_ui) = ui.upgrade() else { return };
+    if media_controls::hwnd(window_ui.window()).is_some() {
+        with_presenter(move |p| p.attach_media(window_ui.window()));
+    } else if retries_left > 0 {
+        slint::Timer::single_shot(Duration::from_millis(20), move || attach_media(ui, retries_left - 1));
+    } else {
+        log::warn!("SMTC недоступен: у окна нет HWND");
+    }
+}
+
+fn wire_callbacks(ui: &AppWindow) {
+    ui.on_play_track(|i| with_presenter(move |p| p.play_track(i as usize)));
+    ui.on_play_album_track(|i| with_presenter(move |p| p.play_album_track(i as usize)));
+    ui.on_play_search_result(|i| with_presenter(move |p| p.play_search_result(i as usize)));
+    ui.on_play_all(|shuffle| with_presenter(move |p| p.play_all(shuffle)));
+    ui.on_play_album(|shuffle| with_presenter(move |p| p.play_album(shuffle)));
+    ui.on_enqueue_track(|id| {
+        send(UiCommand::EnqueueRecording { recording_id: RecordingId(id as i64), candidate_id: None, mode: EnqueueMode::AppendEnd })
+    });
+    ui.on_play_next_track(|id| {
+        send(UiCommand::EnqueueRecording { recording_id: RecordingId(id as i64), candidate_id: None, mode: EnqueueMode::PlayNext })
+    });
+    ui.on_toggle_favorite(|id| with_presenter(move |p| p.toggle_favorite(id as i64)));
+    ui.on_toggle_favorite_current(|| with_presenter(|p| p.toggle_favorite_current()));
+    ui.on_open_album(|i| with_presenter(move |p| p.open_album(i as usize)));
+    ui.on_request_track_cover(|i| with_presenter(move |p| p.request_track_cover(i as usize)));
+    ui.on_request_album_cover(|i| with_presenter(move |p| p.request_album_cover(i as usize)));
+    ui.on_play_favorite(|i| with_presenter(move |p| p.play_favorite(i as usize)));
+    // Адаптеры и аккаунты
+    ui.on_adapter_install_requested(|| {
+        let picked = rfd::FileDialog::new()
+            .set_title("Файл адаптера")
+            .add_filter("Адаптеры", &["exe", "py", "cmd", "bat", "ps1"])
+            .add_filter("Все файлы", &["*"])
+            .pick_file();
+        if let Some(path) = picked {
+            let path = path.to_string_lossy().into_owned();
+            with_presenter(move |p| p.adapter_install(path));
+        }
+    });
+    ui.on_adapter_remove(|id| with_presenter(move |p| p.adapter_remove(id.to_string())));
+    ui.on_adapter_refresh(|id| with_presenter(move |p| p.adapter_refresh(id.to_string())));
+    ui.on_account_connect(|a, s| with_presenter(move |p| p.account_connect(a.to_string(), s.to_string())));
+    ui.on_account_cancel(|a, s| with_presenter(move |p| p.account_cancel(a.to_string(), s.to_string())));
+    ui.on_account_disconnect(|a, s| with_presenter(move |p| p.account_disconnect(a.to_string(), s.to_string())));
+    // «Главная»
+    ui.on_home_toggle_liked(|| with_presenter(|p| p.home_toggle_liked()));
+    ui.on_home_toggle_recent(|| with_presenter(|p| p.home_toggle_recent()));
+    ui.on_home_more_liked(|| with_presenter(|p| p.home_more_liked()));
+    ui.on_home_more_recent(|| with_presenter(|p| p.home_more_recent()));
+    ui.on_home_play_liked(|i| with_presenter(move |p| p.home_play_liked(i as usize)));
+    ui.on_home_play_recent(|i| with_presenter(move |p| p.home_play_recent(i as usize)));
+    ui.on_home_play_playlist(|id| with_presenter(move |p| p.home_play_playlist(id)));
+    ui.on_request_home_cover(|kind, i| with_presenter(move |p| p.request_home_cover(kind, i as usize)));
+    ui.on_play_favorites(|shuffle| with_presenter(move |p| p.play_favorites(shuffle)));
+    ui.on_request_favorite_cover(|i| with_presenter(move |p| p.request_favorite_cover(i as usize)));
+    ui.on_play_history_entry(|i| with_presenter(move |p| p.play_history_entry(i as usize)));
+    ui.on_request_history_cover(|i| with_presenter(move |p| p.request_history_cover(i as usize)));
+    ui.on_clear_history(|| with_presenter(|p| p.clear_history()));
+    ui.on_remove_history_entry(|i| with_presenter(move |p| p.remove_history_entry(i)));
+    ui.on_open_artist(|name| {
+        let name = name.to_string();
+        with_presenter(move |p| p.open_artist(name))
+    });
+    ui.on_open_artist_album(|i| with_presenter(move |p| p.open_artist_album(i as usize)));
+    ui.on_request_artist_cover(|i| with_presenter(move |p| p.request_artist_cover(i as usize)));
+    ui.on_request_artist_album_cover(|i| with_presenter(move |p| p.request_artist_album_cover(i as usize)));
+    ui.on_request_artist_track_cover(|i| with_presenter(move |p| p.request_artist_track_cover(i as usize)));
+    ui.on_play_artist(|shuffle| with_presenter(move |p| p.play_artist(shuffle)));
+    ui.on_play_artist_track(|i| with_presenter(move |p| p.play_artist_track(i as usize)));
+    // Поиск после паузы в наборе: иначе каждая буква шлёт запросы во все источники, а устаревшие
+    // запросы (Internet Archive — до 11 HTTP-запросов при лимите 3/с) задерживают нужный.
+    let search_timer = std::rc::Rc::new(slint::Timer::default());
+    ui.on_search_edited(move |q| {
+        let q = q.to_string();
+        if q.trim().chars().count() < presenter::MIN_SEARCH_CHARS {
+            search_timer.stop();
+            with_presenter(move |p| p.search(&q));
+            return;
+        }
+        search_timer.start(slint::TimerMode::SingleShot, SEARCH_DEBOUNCE, move || {
+            let q = q.clone();
+            with_presenter(move |p| p.search(&q));
+        });
+    });
+
+    // Мини-плеер: окно 360×160 поверх остальных; при возврате — прежний размер.
+    {
+        let restore: Rc<Cell<Option<(slint::LogicalSize, bool)>>> = Rc::new(Cell::new(None));
+        let weak = ui.as_weak();
+        let saved = restore.clone();
+        ui.on_enter_mini(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let w = ui.window();
+            saved.set(Some((w.size().to_logical(w.scale_factor()), w.is_maximized())));
+            w.set_maximized(false);
+            ui.set_mini_mode(true);
+            // Размер — после того, как окно получит новую минимальную высоту.
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.window().set_size(slint::LogicalSize::new(MINI_SIZE.0, MINI_SIZE.1));
+                }
+            });
+        });
+        let weak = ui.as_weak();
+        ui.on_exit_mini(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_mini_mode(false);
+            let (size, maximized) =
+                restore.take().unwrap_or((slint::LogicalSize::new(1280.0, 800.0), false));
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.window().set_size(size);
+                    if maximized {
+                        ui.window().set_maximized(true);
+                    }
+                }
+            });
+        });
+    }
+
+    ui.on_toggle_play(|| with_presenter(|p| p.toggle_play()));
+    ui.on_next(|| send(UiCommand::NextTrack));
+    ui.on_previous(|| send(UiCommand::PreviousTrack));
+    ui.on_seek(|ms| send(UiCommand::Seek { position_ms: ms.max(0) as u64 }));
+    ui.on_set_volume(|v| send(UiCommand::SetVolume { volume: v }));
+    ui.on_toggle_mute(|| with_presenter(|p| p.toggle_mute()));
+    ui.on_toggle_shuffle(|| with_presenter(|p| p.toggle_shuffle()));
+    ui.on_cycle_repeat(|| with_presenter(|p| p.cycle_repeat()));
+
+    ui.on_queue_play(|id| send(UiCommand::PlayQueueEntry { entry_id: QueueEntryId(id as u64), candidate_override: None }));
+    ui.on_queue_remove(|id| send(UiCommand::RemoveQueueEntry { entry_id: QueueEntryId(id as u64) }));
+    ui.on_queue_clear(|| send(UiCommand::ClearQueue { keep_active: true }));
+
+    ui.on_add_folder(|| {
+        if let Some(dir) = rfd::FileDialog::new().set_title("Папка с музыкой").pick_folder() {
+            send(UiCommand::Library(LibraryCommand::AddRoot { path: dir.to_string_lossy().into_owned() }));
+        }
+    });
+    ui.on_remove_folder(|path| send(UiCommand::Library(LibraryCommand::RemoveRoot { path: path.to_string() })));
+    ui.on_rescan(|| send(UiCommand::Library(LibraryCommand::Rescan)));
+    ui.on_online_metadata_changed(|on| with_presenter(move |p| p.online_metadata_changed(on)));
+    ui.on_refresh_metadata(|id| with_presenter(move |p| p.refresh_metadata(id)));
+    // Позиция из таймера окна: подсвечивает строку текста песни (меняется только при смене строки).
+    ui.on_lyrics_position(|ms| with_presenter(move |p| p.lyrics_position(ms.max(0) as u64)));
+    ui.on_theme_changed(|_| with_presenter(|p| p.theme_changed()));
+    ui.on_reduce_motion_changed(|_| with_presenter(|p| p.reduce_motion_changed()));
+    ui.on_replay_gain_changed(|mode, preamp_db| with_presenter(move |p| p.replay_gain_changed(mode, preamp_db)));
+    ui.on_eq_enabled_changed(|on| with_presenter(move |p| p.eq_enabled_changed(on)));
+    ui.on_eq_preset_selected(|i| with_presenter(move |p| p.eq_preset_selected(i)));
+    ui.on_eq_band_changed(|band, db| with_presenter(move |p| p.eq_band_changed(band, db)));
+    ui.on_eq_reset(|| with_presenter(|p| p.eq_reset()));
+    ui.on_svc_import_opened(|| with_presenter(|p| p.svc_import_opened()));
+    ui.on_svc_import_select(|i| with_presenter(move |p| p.svc_import_select(i)));
+    ui.on_svc_import_collection(|id| with_presenter(move |p| p.svc_import_start(id.to_string())));
+    ui.on_svc_import_from_link(|l| with_presenter(move |p| p.svc_import_start(l.to_string())));
+    // ---------- поиск, загрузки, ожидание
+    ui.on_search_filter_changed(|f| with_presenter(move |p| p.search_filter_changed(f)));
+    ui.on_search_toggle_copies(|i| with_presenter(move |p| p.search_toggle_copies(i as usize)));
+    ui.on_search_copy_action(|i, a| with_presenter(move |p| p.search_copy_action(i as usize, a)));
+    ui.on_search_retry(|| with_presenter(|p| p.search_retry()));
+    ui.on_search_tab_changed(|t| with_presenter(move |p| p.search_tab_changed(t)));
+    ui.on_search_artist_pick(|n| with_presenter(move |p| p.search_artist_pick(&n)));
+    ui.on_search_artist_library_name(|n| {
+        PRESENTER.with(|cell| {
+            cell.try_borrow().ok().and_then(|p| (*p).as_ref().map(|p| p.search_artist_library_name(&n)))
+        })
+        .unwrap_or_default()
+    });
+    ui.on_cancel_transfer(|id| with_presenter(move |p| p.cancel_transfer(id)));
+    ui.on_wait_tick(|| with_presenter(|p| p.wait_tick()));
+    ui.on_cancel_wait(|| with_presenter(|p| p.cancel_wait()));
+    ui.on_take_other_copy(|| with_presenter(|p| p.take_other_copy()));
+    // ---------- источники и кеш (пароль передаётся ядру один раз и не сохраняется здесь)
+    ui.on_sub_save(|name, address, login, password| {
+        let (name, address, login, password) = (name.to_string(), address.to_string(), login.to_string(), password.to_string());
+        with_presenter(move |p| p.sub_save(name, address, login, password))
+    });
+    ui.on_sub_test(|address, login, password| {
+        let (address, login, password) = (address.to_string(), login.to_string(), password.to_string());
+        with_presenter(move |p| p.sub_test(address, login, password))
+    });
+    ui.on_sub_remove(|| with_presenter(|p| p.sub_remove()));
+    ui.on_sub_enabled_changed(|v| with_presenter(move |p| p.sub_enabled_changed(v)));
+    ui.on_jam_save(|key| {
+        let key = key.to_string();
+        with_presenter(move |p| p.jam_save(key))
+    });
+    ui.on_jam_enabled_changed(|v| with_presenter(move |p| p.jam_enabled_changed(v)));
+    ui.on_ia_enabled_changed(|v| with_presenter(move |p| p.ia_enabled_changed(v)));
+    ui.on_au_enabled_changed(|v| with_presenter(move |p| p.au_enabled_changed(v)));
+    ui.on_open_url(|url| presenter::open_external(&url));
+    ui.on_cache_limit_changed(|gb| with_presenter(move |p| p.cache_limit_changed(gb)));
+    ui.on_clear_ephemeral_cache(|| with_presenter(|p| p.clear_ephemeral_cache()));
+    // ---------- плейлисты, импорт, отчёт сопоставления
+    ui.on_open_playlist(|id| with_presenter(move |p| p.open_playlist(id)));
+    ui.on_undo_playlist_remove(|| with_presenter(|p| p.undo_playlist_removal()));
+    ui.on_export_playlist(|id, name| {
+        let stem: String = name.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { '_' } else { c }).collect();
+        let stem = stem.trim().trim_end_matches('.');
+        let picked = rfd::FileDialog::new()
+            .set_title("Экспорт плейлиста")
+            .set_file_name(format!("{}.m3u8", if stem.is_empty() { "Плейлист" } else { stem }))
+            .add_filter("Плейлист M3U8", &["m3u8", "m3u"])
+            .save_file();
+        if let Some(path) = picked {
+            let path = path.to_string_lossy().into_owned();
+            with_presenter(move |p| p.export_playlist(id, path));
+        }
+    });
+    ui.on_create_playlist(|name| {
+        let name = name.to_string();
+        with_presenter(move |p| p.create_playlist(name))
+    });
+    ui.on_rename_playlist(|id, name| {
+        let name = name.to_string();
+        with_presenter(move |p| p.rename_playlist(id, name))
+    });
+    ui.on_delete_playlist(|id| with_presenter(move |p| p.delete_playlist(id)));
+    ui.on_play_playlist(|shuffle| with_presenter(move |p| p.play_playlist(shuffle)));
+    ui.on_play_playlist_item(|i| with_presenter(move |p| p.play_playlist_item(i)));
+    ui.on_remove_playlist_item(|i| with_presenter(move |p| p.remove_playlist_item(i)));
+    ui.on_move_playlist_item(|from, to| with_presenter(move |p| p.move_playlist_item(from, to)));
+    ui.on_playlist_find(|i| with_presenter(move |p| p.playlist_find(i)));
+    ui.on_request_playlist_cover(|i| with_presenter(move |p| p.request_playlist_cover(i)));
+    ui.on_request_playlist_track_cover(|i| with_presenter(move |p| p.request_playlist_track_cover(i)));
+    ui.on_add_to_playlist(|rec, pid| with_presenter(move |p| p.add_to_playlist(rec, pid)));
+    ui.on_add_search_to_playlist(|i, pid| with_presenter(move |p| p.add_search_to_playlist(i, pid)));
+    ui.on_import_choose_file(|| {
+        let picked = rfd::FileDialog::new()
+            .set_title("Файл плейлиста")
+            .add_filter("Плейлисты", &["m3u", "m3u8", "xspf", "csv", "txt"])
+            .add_filter("Все файлы", &["*"])
+            .pick_file();
+        if let Some(path) = picked {
+            let path = path.to_string_lossy().into_owned();
+            with_presenter(move |p| p.import_file_chosen(path));
+        }
+    });
+    ui.on_import_start(|| with_presenter(|p| p.import_start()));
+    ui.on_import_cancel(|| with_presenter(|p| p.import_cancel()));
+    ui.on_open_import_report(|id| with_presenter(move |p| p.open_import_report(id)));
+    ui.on_report_tab_changed(|t| with_presenter(move |p| p.report_tab_changed(t)));
+    ui.on_report_confirm(|id| with_presenter(move |p| p.report_confirm(id)));
+    ui.on_report_reject(|id| with_presenter(move |p| p.report_reject(id)));
+    ui.on_report_find(|id| with_presenter(move |p| p.report_find(id)));
+    ui.on_report_choose(|id, i| with_presenter(move |p| p.report_choose(id, i)));
+    ui.on_report_play_option(|i| with_presenter(move |p| p.report_play_option(i)));
+    ui.on_report_close_panel(|| with_presenter(|p| p.report_close_panel()));
+
+    let weak = ui.as_weak();
+    ui.on_dismiss_error(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_error_text("".into());
+        }
+    });
+}

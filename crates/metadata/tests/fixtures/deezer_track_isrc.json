@@ -1,0 +1,37 @@
+{
+  "id": 3135556,
+  "readable": true,
+  "title": "Harder, Better, Faster, Stronger",
+  "title_short": "Harder, Better, Faster, Stronger",
+  "title_version": "",
+  "isrc": "GBDUW0000059",
+  "link": "https://www.deezer.com/track/3135556",
+  "duration": 224,
+  "track_position": 3,
+  "disk_number": 1,
+  "rank": 812345,
+  "explicit_lyrics": false,
+  "preview": "https://cdns-preview-d.dzcdn.net/stream/c-deadbeef.mp3",
+  "bpm": 123.4,
+  "artist": {
+    "id": 27,
+    "name": "Daft Punk",
+    "link": "https://www.deezer.com/artist/27",
+    "picture": "https://api.deezer.com/artist/27/image",
+    "picture_small": "https://e-cdns-images.dzcdn.net/images/artist/abc/56x56-000000-80-0-0.jpg",
+    "picture_medium": "https://e-cdns-images.dzcdn.net/images/artist/abc/250x250-000000-80-0-0.jpg",
+    "type": "artist"
+  },
+  "album": {
+    "id": 302127,
+    "title": "Discovery",
+    "cover": "https://api.deezer.com/album/302127/image",
+    "cover_small": "https://e-cdns-images.dzcdn.net/images/cover/0a1b2c3d/56x56-000000-80-0-0.jpg",
+    "cover_medium": "https://e-cdns-images.dzcdn.net/images/cover/0a1b2c3d/250x250-000000-80-0-0.jpg",
+    "cover_big": "https://e-cdns-images.dzcdn.net/images/cover/0a1b2c3d/500x500-000000-80-0-0.jpg",
+    "cover_xl": "https://e-cdns-images.dzcdn.net/images/cover/0a1b2c3d/1000x1000-000000-80-0-0.jpg",
+    "release_date": "2001-03-07",
+    "type": "album"
+  },
+  "type": "track"
+}

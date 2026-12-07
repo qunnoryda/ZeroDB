@@ -1,0 +1,84 @@
+//! Установщик ZeroDB для текущего пользователя (без прав администратора).
+//!
+//! Без параметров — мастер: приветствие → папка и ярлыки → YouTube/SoundCloud (адаптер, yt-dlp и
+//! deno скачиваются с GitHub) → ход → «Готово». `uninstall.exe /uninstall` — мастер удаления
+//! (фонотеку удаляет только по отдельной галочке). Для скриптов: `/silent`, `/dir <папка>`,
+//! `/no-integration`, `/adapters` (см. `plan.rs`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod plan;
+#[cfg(windows)]
+mod download;
+#[cfg(windows)]
+mod gui;
+#[cfg(windows)]
+mod steps;
+#[cfg(windows)]
+mod win;
+
+/// Плеер и адаптер, встроенные при сборке (`build.rs`), сжатые deflate. Пустые — не встроены.
+static PLAYER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.bin"));
+static ADAPTER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/adapter.bin"));
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(windows)]
+fn main() {
+    let code = match plan::parse_args(std::env::args().skip(1)) {
+        Ok(args) => run(&args),
+        Err(e) => {
+            win::error(&format!("{e}\n\nПараметры: /uninstall, /silent, /dir <папка>, /no-integration, /adapters"));
+            2
+        }
+    };
+    std::process::exit(code);
+}
+
+#[cfg(windows)]
+fn run(args: &plan::Args) -> i32 {
+    use plan::Mode;
+    win::com_init();
+    let payloads = steps::Payloads { player: PLAYER, adapter: ADAPTER };
+    let result: Result<(), String> = (|| {
+        let lad = win::local_app_data()?;
+        let dir = args.dir.clone().unwrap_or_else(|| plan::default_install_dir(&lad));
+        match (&args.mode, args.silent) {
+            (Mode::Install, false) => gui::run_install(payloads, VERSION, args.dir.clone(), args.integrate),
+            (Mode::Install, true) => {
+                let opts = plan::InstallOptions {
+                    dir,
+                    desktop_shortcut: args.integrate,
+                    start_shortcut: args.integrate,
+                    register: args.integrate,
+                    adapters: args.adapters,
+                };
+                steps::install(&opts, &payloads, VERSION, &|_, _| {}).map(|_| ()).map_err(|e| e.message)
+            }
+            (Mode::Uninstall, _) => win::relaunch_from_temp(args, &dir),
+            (Mode::UninstallFromTemp, silent) => {
+                let ok = if silent {
+                    steps::uninstall(&dir, &lad, args.integrate, false, &|_, _| {}).map_err(|e| e.message).map(|_| true)
+                } else {
+                    gui::run_uninstall(dir.clone(), args.integrate)
+                };
+                win::schedule_cleanup(if matches!(ok, Ok(true)) { Some(&dir) } else { None });
+                ok.map(|_| ())
+            }
+        }
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            if !args.silent {
+                win::error(&e);
+            }
+            1
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    let _ = (PLAYER, ADAPTER, VERSION);
+    eprintln!("Установщик ZeroDB работает только в Windows.");
+    std::process::exit(1);
+}

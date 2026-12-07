@@ -1,0 +1,28 @@
+[package]
+name = "phono-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "phono_core"
+
+[dependencies]
+core-model.workspace = true
+storage.workspace = true
+transfer = { path = "../transfer" }
+providers.workspace = true
+metadata.workspace = true
+sources.workspace = true
+adapter-host.workspace = true
+playlist-io.workspace = true
+keyring = { version = "3", features = ["windows-native"] }
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png"] }

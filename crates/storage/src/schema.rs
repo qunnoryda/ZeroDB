@@ -1,0 +1,252 @@
+//! Миграции схемы SQLite. Версия хранится в `PRAGMA user_version`:
+//! миграция с номером N (1-based) применяется, если текущая версия меньше N.
+
+/// Текущая версия схемы = количество миграций.
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
+pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6];
+
+/// Миграция 1: полная схема (13 таблиц, индексы, FTS5 и триггеры).
+const MIGRATION_1: &str = r#"
+CREATE TABLE recordings (
+    id                      INTEGER PRIMARY KEY,
+    title                   TEXT NOT NULL,
+    title_norm              TEXT NOT NULL,
+    artist_display          TEXT NOT NULL,
+    artist_norm             TEXT NOT NULL,
+    album_title             TEXT NOT NULL DEFAULT '',
+    version_tag             TEXT NOT NULL DEFAULT '',
+    duration_ms             INTEGER,
+    isrc                    TEXT,
+    mb_recording_id         TEXT,
+    cover_key               TEXT REFERENCES cover_assets(cover_key) ON DELETE SET NULL,
+    metadata_origin         TEXT NOT NULL,
+    metadata_adapter_id     TEXT,
+    created_at              INTEGER NOT NULL,
+    updated_at              INTEGER NOT NULL
+);
+
+CREATE INDEX idx_recordings_isrc ON recordings(isrc) WHERE isrc IS NOT NULL;
+CREATE INDEX idx_recordings_norm ON recordings(title_norm, artist_norm);
+CREATE INDEX idx_recordings_mbid ON recordings(mb_recording_id) WHERE mb_recording_id IS NOT NULL;
+
+CREATE TABLE audio_candidates (
+    id                      INTEGER PRIMARY KEY,
+    recording_id            INTEGER NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+    provider_id             TEXT NOT NULL,
+    provider_display_name   TEXT NOT NULL,
+    external_id             TEXT NOT NULL,
+    metadata_origin         TEXT NOT NULL,
+    metadata_adapter_id     TEXT,
+    codec                   TEXT,
+    bitrate_kbps            INTEGER,
+    sample_rate_hz          INTEGER,
+    expected_bytes          INTEGER,
+    license_label           TEXT,
+    download_allowed        INTEGER NOT NULL DEFAULT 0,
+    external_url            TEXT,
+    availability_code       TEXT NOT NULL DEFAULT 'ok',
+    next_action_code        TEXT NOT NULL DEFAULT 'none',
+    last_checked_at         INTEGER,
+    UNIQUE(provider_id, external_id)
+);
+
+CREATE INDEX idx_candidates_recording ON audio_candidates(recording_id);
+
+CREATE TABLE local_library_roots (
+    id                      INTEGER PRIMARY KEY,
+    root_path               TEXT NOT NULL UNIQUE,
+    enabled                 INTEGER NOT NULL DEFAULT 1,
+    last_scan_at            INTEGER
+);
+
+CREATE TABLE local_files (
+    id                      INTEGER PRIMARY KEY,
+    root_id                 INTEGER NOT NULL REFERENCES local_library_roots(id) ON DELETE CASCADE,
+    candidate_id            INTEGER NOT NULL UNIQUE REFERENCES audio_candidates(id) ON DELETE CASCADE,
+    abs_path                TEXT NOT NULL UNIQUE,
+    file_size               INTEGER NOT NULL,
+    mtime_ns                INTEGER NOT NULL,
+    quick_hash              TEXT,
+    acoustid_fingerprint    TEXT,
+    verified_at             INTEGER NOT NULL,
+    missing_since           INTEGER
+);
+
+CREATE INDEX idx_local_files_root ON local_files(root_id);
+
+CREATE TABLE cached_assets (
+    candidate_id            INTEGER PRIMARY KEY REFERENCES audio_candidates(id) ON DELETE CASCADE,
+    rel_path                TEXT NOT NULL UNIQUE,
+    tier                    TEXT NOT NULL CHECK(tier IN ('ephemeral', 'pinned')),
+    status                  TEXT NOT NULL CHECK(status IN ('ready', 'pending_delete')),
+    byte_size               INTEGER NOT NULL,
+    codec                   TEXT NOT NULL,
+    duration_ms             INTEGER,
+    blake3_hash             TEXT NOT NULL,
+    created_at              INTEGER NOT NULL,
+    last_accessed_at        INTEGER NOT NULL,
+    pinned_at               INTEGER
+);
+
+CREATE INDEX idx_cached_assets_lru
+    ON cached_assets(last_accessed_at ASC, candidate_id)
+    WHERE tier = 'ephemeral' AND status = 'ready';
+
+CREATE TABLE cover_assets (
+    cover_key               TEXT PRIMARY KEY,
+    accent_rgb              INTEGER NOT NULL,
+    algo_version            INTEGER NOT NULL,
+    total_bytes             INTEGER NOT NULL DEFAULT 0,
+    last_accessed_at        INTEGER NOT NULL
+);
+
+CREATE INDEX idx_cover_assets_lru ON cover_assets(last_accessed_at ASC);
+
+CREATE TABLE playlists (
+    id                      INTEGER PRIMARY KEY,
+    name                    TEXT NOT NULL,
+    source_kind             TEXT NOT NULL CHECK(source_kind IN ('manual', 'imported')),
+    import_format           TEXT,
+    created_at              INTEGER NOT NULL,
+    updated_at              INTEGER NOT NULL
+);
+
+CREATE TABLE playlist_items (
+    id                      INTEGER PRIMARY KEY,
+    playlist_id             INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+    position                INTEGER NOT NULL,
+    recording_id            INTEGER NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+    preferred_candidate_id  INTEGER REFERENCES audio_candidates(id) ON DELETE SET NULL,
+    raw_import_ref          TEXT,
+    added_at                INTEGER NOT NULL
+);
+
+CREATE INDEX idx_playlist_items_order ON playlist_items(playlist_id, position);
+
+CREATE TABLE play_queue (
+    entry_id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    position                INTEGER NOT NULL,
+    recording_id            INTEGER NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+    selected_candidate_id   INTEGER REFERENCES audio_candidates(id) ON DELETE SET NULL,
+    added_at                INTEGER NOT NULL
+);
+
+CREATE INDEX idx_play_queue_pos ON play_queue(position);
+
+CREATE TABLE favorites (
+    recording_id            INTEGER PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
+    created_at              INTEGER NOT NULL
+);
+
+CREATE TABLE play_history (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    recording_id            INTEGER NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+    candidate_id            INTEGER REFERENCES audio_candidates(id) ON DELETE SET NULL,
+    played_at               INTEGER NOT NULL,
+    listened_ms             INTEGER NOT NULL,
+    completed               INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX idx_history_played_at ON play_history(played_at DESC);
+
+CREATE TABLE track_mappings (
+    source_key              TEXT PRIMARY KEY,
+    recording_id            INTEGER NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+    confidence              REAL NOT NULL,
+    match_method            TEXT NOT NULL,
+    verified_by_user        INTEGER NOT NULL DEFAULT 0,
+    updated_at              INTEGER NOT NULL
+);
+
+CREATE TABLE kv_settings (
+    key                     TEXT PRIMARY KEY,
+    value                   TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE recordings_fts USING fts5(
+    title,
+    artist_display,
+    album_title,
+    version_tag,
+    content = 'recordings',
+    content_rowid = 'id',
+    tokenize = "unicode61 remove_diacritics 2 tokenchars '-_'",
+    prefix = '2 3'
+);
+
+CREATE TRIGGER recordings_ai AFTER INSERT ON recordings BEGIN
+    INSERT INTO recordings_fts(rowid, title, artist_display, album_title, version_tag)
+    VALUES (new.id, new.title, new.artist_display, new.album_title, new.version_tag);
+END;
+
+CREATE TRIGGER recordings_ad AFTER DELETE ON recordings BEGIN
+    INSERT INTO recordings_fts(recordings_fts, rowid, title, artist_display, album_title, version_tag)
+    VALUES ('delete', old.id, old.title, old.artist_display, old.album_title, old.version_tag);
+END;
+
+CREATE TRIGGER recordings_au AFTER UPDATE OF title, artist_display, album_title, version_tag ON recordings BEGIN
+    INSERT INTO recordings_fts(recordings_fts, rowid, title, artist_display, album_title, version_tag)
+    VALUES ('delete', old.id, old.title, old.artist_display, old.album_title, old.version_tag);
+    INSERT INTO recordings_fts(rowid, title, artist_display, album_title, version_tag)
+    VALUES (new.id, new.title, new.artist_display, new.album_title, new.version_tag);
+END;
+"#;
+
+/// Миграция 2: колонки локальной библиотеки в `recordings` (теги и ReplayGain).
+const MIGRATION_2: &str = r#"
+ALTER TABLE recordings ADD COLUMN album_artist TEXT NOT NULL DEFAULT '';
+ALTER TABLE recordings ADD COLUMN track_no INTEGER;
+ALTER TABLE recordings ADD COLUMN disc_no INTEGER;
+ALTER TABLE recordings ADD COLUMN year INTEGER;
+ALTER TABLE recordings ADD COLUMN genre TEXT NOT NULL DEFAULT '';
+ALTER TABLE recordings ADD COLUMN accent_rgb INTEGER;
+ALTER TABLE recordings ADD COLUMN rg_track_gain REAL;
+ALTER TABLE recordings ADD COLUMN rg_track_peak REAL;
+ALTER TABLE recordings ADD COLUMN rg_album_gain REAL;
+ALTER TABLE recordings ADD COLUMN rg_album_peak REAL;
+"#;
+
+/// Миграция 3: кеш ответов сетевых сервисов и тексты песен.
+/// `metadata_cache.response` — сериализованный JSON ответа (пустой результат — `[]`/`null`, это негативный кеш).
+/// Колонки `recordings.isrc`, `mb_recording_id`, `metadata_origin` уже есть (миграция 1), здесь не меняются.
+const MIGRATION_3: &str = r#"
+CREATE TABLE metadata_cache (
+    service                 TEXT NOT NULL,
+    query_key               TEXT NOT NULL,
+    response                TEXT NOT NULL,
+    fetched_at              INTEGER NOT NULL,
+    PRIMARY KEY (service, query_key)
+);
+
+CREATE TABLE lyrics (
+    recording_id            INTEGER PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
+    plain                   TEXT,
+    synced                  TEXT,
+    instrumental            INTEGER NOT NULL DEFAULT 0,
+    source                  TEXT NOT NULL,
+    fetched_at              INTEGER NOT NULL
+);
+"#;
+
+/// Миграция 4: индекс под порядок страницы фонотеки (`Db::list_tracks`), чтобы SQLite не сортировал
+/// всю выборку во временной таблице. Порядок столбцов совпадает с `ORDER BY` запроса.
+const MIGRATION_4: &str = r#"
+CREATE INDEX idx_recordings_browse
+    ON recordings(artist_norm, album_title, disc_no, track_no, title_norm, id);
+"#;
+
+/// Миграция 5: удалённые кандидаты. `license_url` нужен источникам для повторного
+/// resolve по сохранённой строке (лицензия Internet Archive проверяется по URL); `stream_allowed` —
+/// право на потоковое воспроизведение, как в `RemoteTrack.actions`.
+const MIGRATION_5: &str = r#"
+ALTER TABLE audio_candidates ADD COLUMN license_url TEXT;
+ALTER TABLE audio_candidates ADD COLUMN stream_allowed INTEGER NOT NULL DEFAULT 0;
+"#;
+
+/// Миграция 6: `playlist_items.source_key` связывает строку импорта с `track_mappings.source_key`.
+/// `raw_import_ref` остаётся непрозрачной строкой (JSON пишет ядро, storage его не разбирает).
+const MIGRATION_6: &str = r#"
+ALTER TABLE playlist_items ADD COLUMN source_key TEXT;
+CREATE INDEX idx_playlist_items_source_key ON playlist_items(source_key) WHERE source_key IS NOT NULL;
+"#;

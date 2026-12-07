@@ -1,0 +1,186 @@
+// Структуры контракта Rust <-> UI. Объявлены здесь (а не в app.slint), чтобы экраны и оболочка
+// могли их импортировать без циклического импорта. app.slint реэкспортирует их с теми же именами.
+
+export struct TrackRowData {
+    recording-id: int,
+    title: string,
+    artist: string,
+    album: string,
+    duration: string,      // "3:42"
+    cover: image,
+    has-cover: bool,
+    favorite: bool,
+    playing: bool,         // это активный трек
+    source: string,        // бейдж источника: "Локально", "Navidrome", "Jamendo", "Internet Archive", "Audius"
+    offline: bool,         // закреплено офлайн или лежит в кеше
+}
+
+export struct AlbumData {
+    title: string,
+    artist: string,
+    track-count: int,
+    year: string,
+    cover: image,
+    has-cover: bool,
+}
+
+export struct QueueRowData {
+    entry-id: int,
+    title: string,
+    artist: string,
+    duration: string,
+    cover: image,
+    has-cover: bool,
+    current: bool,
+    source: string,
+    offline: bool,
+}
+
+// Строка списка исполнителей: аватар (обложка или заглушка), имя, подпись «N альбомов · M треков».
+export struct ArtistData {
+    name: string,
+    summary: string,
+    cover: image,
+    has-cover: bool,
+}
+
+// Строка истории прослушивания: как TrackRowData, но вместо альбома — время прослушивания.
+export struct HistoryRowData {
+    recording-id: int,
+    title: string,
+    artist: string,
+    duration: string,
+    played-at: string,     // "14:05" или "14:05 · 1:20 из 4:01" (не дослушан)
+    day: string,           // заголовок дня над первой записью дня, иначе пусто
+    cover: image,
+    has-cover: bool,
+    favorite: bool,
+    playing: bool,
+}
+
+// Строка выдачи поиска. kind: 0 — запись, 1 — копия (раскрытая «Копии (N)»), 2 — заголовок раздела.
+export struct SearchItemData {
+    kind: int,
+    recording-id: int,       // для kind 1 — запись-владелец копии
+    candidate-id: int,       // для kind 1
+    title: string,           // kind 0: название; kind 1: имя провайдера; kind 2: заголовок раздела
+    artist: string,
+    album: string,
+    duration: string,
+    source: string,          // бейдж источника (kind 0)
+    license: string,         // короткая подпись лицензии (kind 0, когда известна)
+    copies: int,             // число копий (kind 0)
+    expandable: bool,        // показать «Копии (N)» (kind 0)
+    expanded: bool,
+    detail: string,          // kind 1: «MP3 · 320 кбит/с»
+    status: string,          // kind 1: «Локально», «Офлайн», «Загрузка 40%», «Только метаданные» и т.п.
+    can-play: bool,          // kind 1
+    can-download: bool,
+    can-pin: bool,
+    can-unpin: bool,
+    can-open: bool,
+    cover: image,
+    has-cover: bool,
+    favorite: bool,
+    playing: bool,
+    offline: bool,
+}
+
+// Строка списка загрузок (всплывающий список над индикатором).
+export struct TransferRowData {
+    transfer-id: int,
+    title: string,
+    phase: string,           // «В очереди», «Загрузка 40%», «Проверяем файл», «Готово», «Ошибка»
+    reason: string,          // причина ошибки, если есть
+    progress: int,           // 0..100, -1 — неизвестно
+    cancellable: bool,
+}
+
+// ---------- Плейлисты и импорт
+
+// Плитка плейлиста (экран «Плейлисты») и пункт меню «Добавить в плейлист».
+export struct PlaylistTileData {
+    id: int,
+    name: string,
+    meta: string,            // «24 трека · 1 ч 32 мин»
+    imported: bool,
+    review-count: int,       // строки «Проверить» (бейдж «Проверить: N»), 0 — бейджа нет
+    cover: image,            // одна обложка (мозаику показывает только экран «Плейлист»)
+    has-cover: bool,
+}
+
+// Строка плейлиста (экран «Плейлист»).
+export struct PlaylistTrackData {
+    item-id: int,
+    recording-id: int,
+    title: string,
+    artist: string,
+    album: string,
+    duration: string,
+    availability: int,       // 0 «Локально», 1 «Можно скачать» (source — имя источника), 2 «Только метаданные»
+    source: string,
+    favorite: bool,
+    playing: bool,
+    cover: image,
+    has-cover: bool,
+}
+
+// Строка отчёта сопоставления.
+export struct MatchRowData {
+    item-id: int,
+    status: int,             // 0 Найдено, 1 Проверить, 2 Не найдено
+    line-title: string,      // что было в файле
+    line-artist: string,
+    line-meta: string,       // «Альбом · 3:42»
+    match-title: string,     // с чем связано (пусто для «Не найдено»)
+    match-artist: string,
+    match-source: string,    // «Локально», «Jamendo»…
+    confidence: string,      // «0,78»; пусто, если не применимо
+    method: string,          // «Путь», «ISRC», «Совпадение», «Выбрано вами»
+    expanded: bool,          // открыта панель «Другая копия»/«Найти»
+}
+
+// Вариант для строки отчёта (панель «Другая копия»/«Найти»).
+export struct MatchOptionData {
+    title: string,
+    artist: string,
+    album: string,
+    duration: string,
+    source: string,
+    can-play: bool,
+}
+
+// Установленный внешний адаптер (Настройки → Адаптеры).
+export struct AdapterData {
+    id: string,
+    name: string,          // «Мой адаптер 1.0»
+    path: string,
+    status: string,        // «Работает», «Проверка…», «Ошибка: …»
+    status-kind: int,      // как SourceStatusChip: 2 работает, 3 проверка, 4 ошибка
+    services: string,      // «YouTube, SoundCloud»
+}
+
+// Аккаунт в сервисе адаптера (Настройки → Аккаунты).
+// state: 0 неизвестно, 1 не подключён, 2 вход…, 3 подключён, 4 сессия истекла, 5 ошибка
+export struct AccountData {
+    adapter-id: string,
+    service: string,
+    title: string,         // «YouTube»
+    via: string,           // «через адаптер «Мой адаптер»»
+    state: int,
+    status: string,        // текст чипа
+    display-name: string,
+    error: string,
+}
+
+// Чип сервиса адаптера на экране поиска (фильтр = 100 + индекс).
+// Полоса эквалайзера: подпись частоты и уровень, дБ.
+export struct EqBandData {
+    label: string,
+    db: float,
+}
+
+export struct ServiceChipData {
+    title: string,
+    filter: int,
+}

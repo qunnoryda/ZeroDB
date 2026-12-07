@@ -1,0 +1,562 @@
+//! Чистая логика адаптера (без сети и процессов): треки, названия, ошибки, аргументы yt-dlp.
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use crate::rpc::{GENERAL, NEED_LOGIN, NOT_FOUND, RpcError, UNKNOWN_SERVICE};
+
+pub const NAME: &str = "yt-dlp";
+pub const VERSION: &str = "1.2";
+/// ZeroDB играет m4a/mp4, mp3, ogg/opus, flac (без webm/mkv).
+pub const PLAYABLE_EXT: [&str; 9] = ["m4a", "mp4", "mp3", "ogg", "oga", "opus", "flac", "aac", "wav"];
+pub const BROWSERS: [&str; 6] = ["firefox", "chrome", "edge", "brave", "opera", "vivaldi"];
+/// Страница, которая открывается только в аккаунте: по ней проверяем cookies браузера.
+pub const HISTORY_URL: &str = "https://www.youtube.com/feed/history";
+/// Страница плейлистов аккаунта YouTube (протокол 1.2, `adapter.collections`).
+pub const PLAYLISTS_URL: &str = "https://www.youtube.com/feed/playlists";
+/// Больше стольких треков плейлист не отдаём (и yt-dlp не листает дальше).
+pub const PLAYLIST_CAP: usize = 2000;
+/// Понравившиеся треки YouTube: специальный плейлист `LL`.
+pub const YT_LIKES_ID: &str = "LL";
+/// Префиксы id плейлистов YouTube, которые можно передать голым id.
+const YT_LIST_PREFIXES: [&str; 6] = ["PL", "LL", "UU", "OLAK", "FL", "WL"];
+const YT_HOSTS: [&str; 4] = ["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"];
+const SC_HOSTS: [&str; 3] = ["soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"];
+/// Текст ошибки `-32602` для неподдерживаемой ссылки (то же сообщение — в заглушке адаптера-хоста).
+pub const NOT_PLAYLIST: &str = "Ссылка не похожа на плейлист YouTube или SoundCloud";
+
+pub fn format_for(service: &str) -> &'static str {
+    match service {
+        "youtube" => "bestaudio[ext=m4a]/bestaudio[ext=mp4]",
+        _ => "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=opus]",
+    }
+}
+
+pub fn search_prefix(service: &str) -> &'static str {
+    if service == "youtube" { "ytsearch" } else { "scsearch" }
+}
+
+pub fn check_service(params: &Value) -> Result<&'static str, RpcError> {
+    match params.get("service").and_then(Value::as_str) {
+        Some("youtube") => Ok("youtube"),
+        Some("soundcloud") => Ok("soundcloud"),
+        other => Err(RpcError::new(
+            UNKNOWN_SERVICE,
+            format!("неизвестный сервис: {}", other.unwrap_or("None")),
+        )),
+    }
+}
+
+/// Лимит поиска: 0/пусто → 20, далее 1..=30.
+pub fn search_limit(v: Option<&Value>) -> i64 {
+    let n = v
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+        .filter(|&n| n != 0)
+        .unwrap_or(20);
+    n.clamp(1, 30)
+}
+
+pub fn is_playable(ext: &str) -> bool {
+    PLAYABLE_EXT.contains(&ext)
+}
+
+pub fn ext_of(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+pub fn clip(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// Непустая строка по ключу (как Python `x.get(k) or ...`).
+fn str_of<'a>(e: &'a Value, key: &str) -> Option<&'a str> {
+    e.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+/// «Исполнитель - Название» в заголовке видео → (исполнитель, название).
+pub fn split_title(title: &str, uploader: &str) -> (String, String) {
+    for sep in [" - ", " – ", " — "] {
+        if let Some((artist, name)) = title.split_once(sep)
+            && !artist.trim().is_empty()
+            && !name.trim().is_empty()
+        {
+            return (artist.trim().to_owned(), name.trim().to_owned());
+        }
+    }
+    let uploader = uploader.strip_suffix(" - Topic").unwrap_or(uploader).trim();
+    (uploader.to_owned(), title.trim().to_owned())
+}
+
+fn dim(t: &Value, key: &str) -> f64 {
+    t.get(key).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+/// Самая подходящая обложка: первая шириной ≥300, иначе самая большая.
+pub fn best_thumbnail(e: &Value) -> Option<String> {
+    let mut good: Vec<&Value> = e
+        .get("thumbnails")
+        .and_then(Value::as_array)
+        .map(|ts| ts.iter().filter(|t| str_of(t, "url").is_some()).collect())
+        .unwrap_or_default();
+    if good.is_empty() {
+        return str_of(e, "thumbnail").map(str::to_owned);
+    }
+    good.sort_by(|a, b| (dim(a, "width") * dim(a, "height")).total_cmp(&(dim(b, "width") * dim(b, "height"))));
+    let pick = good
+        .iter()
+        .find(|t| dim(t, "width") >= 300.0)
+        .or(good.last())?;
+    str_of(pick, "url").map(str::to_owned)
+}
+
+/// `track` + `artist`/`artists` из метаданных YouTube (есть у музыки «Topic»).
+fn track_fields(e: &Value) -> Option<(String, String)> {
+    let title = str_of(e, "track")?;
+    let artists: Vec<&str> = e
+        .get("artists")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let artist = match str_of(e, "artist") {
+        Some(a) => a.to_owned(),
+        None if !artists.is_empty() => artists.join(", "),
+        None => return None,
+    };
+    Some((artist, title.to_owned()))
+}
+
+/// Запись выдачи yt-dlp → Track протокола. None — пропустить (канал, плейлист, пустое название).
+pub fn to_track(service: &str, e: &Value) -> Option<Value> {
+    let (id, page, artist, title, thumb, downloadable) = if service == "youtube" {
+        let vid = str_of(e, "id")?;
+        // каналы и плейлисты в выдаче (ie_key YoutubeTab) пропускаем
+        match e.get("ie_key") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(k)) if k == "Youtube" => {}
+            _ => return None,
+        }
+        let page = str_of(e, "webpage_url")
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("https://www.youtube.com/watch?v={vid}"));
+        let (artist, title) = track_fields(e).unwrap_or_else(|| {
+            split_title(
+                str_of(e, "title").unwrap_or(""),
+                str_of(e, "channel").or(str_of(e, "uploader")).unwrap_or(""),
+            )
+        });
+        let thumb = best_thumbnail(e).unwrap_or_else(|| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"));
+        (vid.to_owned(), page, artist, title, Some(thumb), true)
+    } else {
+        let page = str_of(e, "webpage_url").or(str_of(e, "url"))?.to_owned();
+        let title = str_of(e, "title").unwrap_or("").to_owned();
+        let artist = str_of(e, "artist").or(str_of(e, "uploader")).unwrap_or("").to_owned();
+        // Условия SoundCloud запрещают скачивание: только слушать. id — страница (resolve откроет её).
+        (page.clone(), page, artist, title, best_thumbnail(e), false)
+    };
+    if title.is_empty() {
+        return None;
+    }
+    let duration_ms = e
+        .get("duration")
+        .and_then(Value::as_f64)
+        .filter(|d| *d > 0.0)
+        .map(|d| (d * 1000.0) as i64);
+    Some(json!({
+        "id": id,
+        "title": title,
+        "artist": artist,
+        "album": e.get("album").cloned().unwrap_or(Value::Null),
+        "duration_ms": duration_ms,
+        "cover_url": thumb,
+        "page_url": page,
+        "downloadable": downloadable,
+    }))
+}
+
+/// Сообщение stderr yt-dlp → код и текст ошибки протокола.
+pub fn classify(message: &str) -> RpcError {
+    let m = message.to_lowercase();
+    let any = |xs: &[&str]| xs.iter().any(|s| m.contains(*s));
+    if m.contains("requested format is not available") {
+        return RpcError::new(GENERAL, "у трека нет файла, который ZeroDB может скачать и сыграть (только поток)");
+    }
+    if any(&["sign in", "login required", "log in", "cookies", "members-only", "private video"]) {
+        return RpcError::new(NEED_LOGIN, format!("Нужен вход в аккаунт: {}", clip(message.trim(), 300)));
+    }
+    if any(&["not available", "unavailable", "404", "does not exist", "removed"]) {
+        return RpcError::new(NOT_FOUND, format!("Трек недоступен: {}", clip(message.trim(), 300)));
+    }
+    let text = clip(message.trim(), 500);
+    RpcError::new(GENERAL, if text.is_empty() { "ошибка yt-dlp".to_owned() } else { text })
+}
+
+fn is_youtube_list_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_sc_segment(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn youtube_playlist_url(list: &str) -> String {
+    format!("https://www.youtube.com/playlist?list={list}")
+}
+
+/// Значение параметра `key` из строки запроса `a=1&b=2`.
+fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v))
+}
+
+/// Ссылка или id из `adapter.playlist` → URL для yt-dlp.
+///
+/// YouTube: голый id коллекции (`LL`, `PL…`) или `youtube.com/playlist?list=…`
+/// (включая `music.youtube.com`). SoundCloud: `soundcloud.com/<user>/sets/<name>` и
+/// `soundcloud.com/<user>/likes`. Всё остальное — `-32602`.
+pub fn classify_playlist_ref(service: &str, s: &str) -> Result<String, RpcError> {
+    let bad = || RpcError::new(UNKNOWN_SERVICE, NOT_PLAYLIST);
+    let s = s.trim();
+    if s.is_empty() {
+        return Err(bad());
+    }
+    if !s.contains('/') {
+        // голый id: только коллекция YouTube
+        let known = YT_LIST_PREFIXES.iter().any(|p| s.starts_with(p));
+        return if service == "youtube" && known && is_youtube_list_id(s) {
+            Ok(youtube_playlist_url(s))
+        } else {
+            Err(bad())
+        };
+    }
+    let rest = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .unwrap_or(s);
+    let (host_path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (host, path) = host_path.split_once('/').unwrap_or((host_path, ""));
+    let host = host.to_ascii_lowercase();
+    let segs: Vec<&str> = path.split('/').filter(|x| !x.is_empty()).collect();
+    match service {
+        "youtube" if YT_HOSTS.contains(&host.as_str()) && segs.as_slice() == ["playlist"] => {
+            match query_param(query, "list") {
+                Some(list) if is_youtube_list_id(list) => Ok(youtube_playlist_url(list)),
+                _ => Err(bad()),
+            }
+        }
+        "soundcloud" if SC_HOSTS.contains(&host.as_str()) => match segs.as_slice() {
+            [user, "sets", name] if is_sc_segment(user) && is_sc_segment(name) => {
+                Ok(format!("https://soundcloud.com/{user}/sets/{name}"))
+            }
+            [user, "likes"] if is_sc_segment(user) => Ok(format!("https://soundcloud.com/{user}/likes")),
+            _ => Err(bad()),
+        },
+        _ => Err(bad()),
+    }
+}
+
+/// Коллекции аккаунта из выдачи `feed/playlists`: сначала «Понравившиеся» (`LL`), затем плейлисты.
+pub fn collections_from_info(info: &Value) -> Vec<Value> {
+    let mut out = vec![json!({"id": YT_LIKES_ID, "title": "Понравившиеся", "kind": "likes", "count": null})];
+    for e in info.get("entries").and_then(Value::as_array).into_iter().flatten() {
+        let (Some(id), Some(title)) = (str_of(e, "id"), str_of(e, "title")) else {
+            continue;
+        };
+        if id == YT_LIKES_ID {
+            continue;
+        }
+        let count = e.get("playlist_count").and_then(Value::as_u64);
+        out.push(json!({"id": id, "title": title, "kind": "playlist", "count": count}));
+    }
+    out
+}
+
+/// Плейлист из выдачи yt-dlp: `{title, tracks}`, треки — как в поиске, не больше [`PLAYLIST_CAP`].
+pub fn playlist_from_info(service: &str, info: &Value) -> Value {
+    let title = str_of(info, "title").unwrap_or("Плейлист").to_owned();
+    let tracks: Vec<Value> = info
+        .get("entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|e| !e.is_null())
+        // удалённые и приватные видео YouTube приходят в плейлисте заглушками
+        .filter(|e| !matches!(str_of(e, "title"), Some("[Deleted video]" | "[Private video]")))
+        .filter_map(|e| to_track(service, e))
+        .take(PLAYLIST_CAP)
+        .collect();
+    json!({"title": title, "tracks": tracks})
+}
+
+/// Доп. аргументы yt-dlp для плейлиста: не листать дальше [`PLAYLIST_CAP`] записей.
+pub fn playlist_extra() -> Vec<String> {
+    vec!["--playlist-end".to_owned(), PLAYLIST_CAP.to_string()]
+}
+
+/// Параметры одного вызова yt-dlp.
+#[derive(Default, Debug)]
+pub struct Opts {
+    /// `--flat-playlist` (поиск).
+    pub flat: bool,
+    /// `-f <формат>`.
+    pub format: Option<String>,
+    /// Шаблон имени файла: если задан — скачиваем (`-j --no-simulate -o`).
+    pub outtmpl: Option<String>,
+    /// Доп. аргументы перед адресом.
+    pub extra: Vec<String>,
+    /// `--cookies-from-browser <b>` или `--cookies <файл>`.
+    pub cookies: Vec<String>,
+    /// Путь к deno (`--js-runtimes deno:<путь>`).
+    pub deno: Option<String>,
+}
+
+/// Аргументы командной строки yt-dlp; `target` — адрес или `ytsearchN:запрос`.
+pub fn cli_args(opts: &Opts, target: &str) -> Vec<String> {
+    let mut a: Vec<String> = Vec::new();
+    if let Some(t) = &opts.outtmpl {
+        a.extend(["-j", "--no-simulate", "--force-overwrites", "-o", t.as_str()].map(String::from));
+    } else {
+        a.push("-J".into());
+    }
+    a.extend(["--no-warnings", "--no-progress"].map(String::from));
+    if opts.flat {
+        a.push("--flat-playlist".into());
+    }
+    if let Some(f) = &opts.format {
+        a.push("-f".into());
+        a.push(f.clone());
+    }
+    a.extend(opts.cookies.iter().cloned());
+    if let Some(d) = &opts.deno {
+        a.push("--js-runtimes".into());
+        a.push(format!("deno:{d}"));
+    }
+    a.extend(opts.extra.iter().cloned());
+    a.push(target.to_owned());
+    a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_title_cases() {
+        assert_eq!(split_title("Daft Punk - Around the World", "Daft Punk"), ("Daft Punk".into(), "Around the World".into()));
+        assert_eq!(split_title("Some title", "Artist - Topic"), ("Artist".into(), "Some title".into()));
+        assert_eq!(split_title("A – B", ""), ("A".into(), "B".into()));
+        assert_eq!(split_title("A — B", ""), ("A".into(), "B".into()));
+        assert_eq!(split_title(" - x", "Chan"), ("Chan".into(), "- x".into()));
+    }
+
+    #[test]
+    fn youtube_track_from_entry() {
+        let e = json!({
+            "id": "abc", "title": "Daft Punk - Around the World", "channel": "Daft Punk", "duration": 429.0,
+            "thumbnails": [{"url": "s", "width": 120, "height": 90}, {"url": "m", "width": 480, "height": 360}]
+        });
+        let t = to_track("youtube", &e).unwrap();
+        assert_eq!(t["id"], "abc");
+        assert_eq!(t["artist"], "Daft Punk");
+        assert_eq!(t["title"], "Around the World");
+        assert_eq!(t["duration_ms"], 429_000);
+        assert_eq!(t["cover_url"], "m");
+        assert_eq!(t["page_url"], "https://www.youtube.com/watch?v=abc");
+        assert_eq!(t["downloadable"], true);
+    }
+
+    #[test]
+    fn youtube_skips_channels_and_strips_topic() {
+        let channel = json!({"id": "UC1", "ie_key": "YoutubeTab", "title": "Daft Punk channel"});
+        assert!(to_track("youtube", &channel).is_none());
+        let topic = json!({"id": "xyz", "ie_key": "Youtube", "title": "Live set", "channel": "Some DJ - Topic"});
+        let t = to_track("youtube", &topic).unwrap();
+        assert_eq!((t["artist"].as_str(), t["title"].as_str()), (Some("Some DJ"), Some("Live set")));
+        assert_eq!(t["cover_url"], "https://i.ytimg.com/vi/xyz/hqdefault.jpg");
+    }
+
+    #[test]
+    fn youtube_track_metadata_wins() {
+        let e = json!({"id": "q", "track": "Song", "artists": ["A", "B"], "title": "ignored"});
+        let t = to_track("youtube", &e).unwrap();
+        assert_eq!((t["artist"].as_str(), t["title"].as_str()), (Some("A, B"), Some("Song")));
+    }
+
+    #[test]
+    fn soundcloud_is_listen_only() {
+        let e = json!({"title": "Track", "uploader": "Artist", "url": "https://soundcloud.com/a/t"});
+        let t = to_track("soundcloud", &e).unwrap();
+        assert_eq!(t["id"], "https://soundcloud.com/a/t");
+        assert_eq!(t["page_url"], "https://soundcloud.com/a/t");
+        assert_eq!(t["downloadable"], false);
+        assert_eq!(t["cover_url"], Value::Null);
+        assert!(to_track("soundcloud", &json!({"title": "no url"})).is_none());
+        assert!(to_track("soundcloud", &json!({"url": "https://x", "title": ""})).is_none());
+    }
+
+    #[test]
+    fn best_thumbnail_picks_first_wide_enough() {
+        let small = json!({"thumbnails": [{"url": "a", "width": 120, "height": 90}, {"url": "b", "width": 200, "height": 200}]});
+        assert_eq!(best_thumbnail(&small).as_deref(), Some("b"));
+        let wide = json!({"thumbnails": [{"url": "b", "width": 200, "height": 200}, {"url": "c", "width": 640, "height": 480}]});
+        assert_eq!(best_thumbnail(&wide).as_deref(), Some("c"));
+        assert_eq!(best_thumbnail(&json!({"thumbnail": "t"})).as_deref(), Some("t"));
+    }
+
+    #[test]
+    fn classify_codes() {
+        let f = classify("ERROR: requested format is not available");
+        assert_eq!(f.code, GENERAL);
+        assert!(f.message.contains("только поток"));
+        assert_eq!(classify("ERROR: Sign in to confirm your age").code, NEED_LOGIN);
+        assert_eq!(classify("ERROR: Private video").code, NEED_LOGIN);
+        assert_eq!(classify("ERROR: [youtube] gone: Video unavailable").code, NOT_FOUND);
+        let other = classify("  boom \n");
+        assert_eq!((other.code, other.message.as_str()), (GENERAL, "boom"));
+        assert_eq!(classify("").message, "ошибка yt-dlp");
+    }
+
+    #[test]
+    fn search_limit_clamps() {
+        assert_eq!(search_limit(None), 20);
+        assert_eq!(search_limit(Some(&json!(0))), 20);
+        assert_eq!(search_limit(Some(&json!(99))), 30);
+        assert_eq!(search_limit(Some(&json!(-5))), 1);
+        assert_eq!(search_limit(Some(&json!(25.0))), 25);
+    }
+
+    #[test]
+    fn search_args_with_deno_and_cookies() {
+        let opts = Opts {
+            flat: true,
+            deno: Some(r"C:\d\deno.exe".into()),
+            cookies: vec!["--cookies-from-browser".into(), "firefox".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            cli_args(&opts, "ytsearch30:daft punk"),
+            ["-J", "--no-warnings", "--no-progress", "--flat-playlist", "--cookies-from-browser", "firefox",
+             "--js-runtimes", r"deno:C:\d\deno.exe", "ytsearch30:daft punk"]
+        );
+    }
+
+    #[test]
+    fn resolve_args_download_without_deno() {
+        let opts = Opts {
+            format: Some(format_for("youtube").into()),
+            outtmpl: Some(r"C:\t\youtube-%(id)s.%(ext)s".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            cli_args(&opts, "https://www.youtube.com/watch?v=abc"),
+            ["-j", "--no-simulate", "--force-overwrites", "-o", r"C:\t\youtube-%(id)s.%(ext)s",
+             "--no-warnings", "--no-progress", "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp4]",
+             "https://www.youtube.com/watch?v=abc"]
+        );
+    }
+
+    #[test]
+    fn playable_extensions() {
+        assert!(is_playable("m4a"));
+        assert!(!is_playable("webm"));
+        assert_eq!(ext_of(Path::new(r"C:\x\Song.M4A")), "m4a");
+    }
+
+    #[test]
+    fn classify_youtube_refs() {
+        let ok = |s: &str| classify_playlist_ref("youtube", s).unwrap();
+        assert_eq!(ok("LL"), "https://www.youtube.com/playlist?list=LL");
+        assert_eq!(ok("PLxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"), "https://www.youtube.com/playlist?list=PLxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+        assert_eq!(ok("https://www.youtube.com/playlist?list=PL123&si=x"), "https://www.youtube.com/playlist?list=PL123");
+        assert_eq!(ok("music.youtube.com/playlist?list=OLAK5uy_1"), "https://www.youtube.com/playlist?list=OLAK5uy_1");
+        assert_eq!(ok("  https://youtube.com/playlist?list=PL9  "), "https://www.youtube.com/playlist?list=PL9");
+    }
+
+    #[test]
+    fn classify_soundcloud_refs() {
+        let ok = |s: &str| classify_playlist_ref("soundcloud", s).unwrap();
+        assert_eq!(ok("https://soundcloud.com/some-user/sets/my_set?si=abc"), "https://soundcloud.com/some-user/sets/my_set");
+        assert_eq!(ok("https://soundcloud.com/some-user/likes"), "https://soundcloud.com/some-user/likes");
+        assert_eq!(ok("https://m.soundcloud.com/u/sets/s/"), "https://soundcloud.com/u/sets/s");
+    }
+
+    #[test]
+    fn classify_rejects_everything_else() {
+        let code = |svc: &str, s: &str| classify_playlist_ref(svc, s).unwrap_err().code;
+        assert_eq!(code("youtube", ""), UNKNOWN_SERVICE);
+        assert_eq!(code("youtube", "dQw4w9WgXcQ"), UNKNOWN_SERVICE); // id видео, не плейлиста
+        assert_eq!(code("soundcloud", "LL"), UNKNOWN_SERVICE); // голый id — только YouTube
+        assert_eq!(code("youtube", "https://soundcloud.com/u/likes"), UNKNOWN_SERVICE);
+        assert_eq!(code("soundcloud", "https://www.youtube.com/playlist?list=PL1"), UNKNOWN_SERVICE);
+        assert_eq!(code("youtube", "https://www.youtube.com/watch?v=abc&list=PL1"), UNKNOWN_SERVICE);
+        assert_eq!(code("youtube", "https://evil.example/playlist?list=PL1"), UNKNOWN_SERVICE);
+        assert_eq!(code("soundcloud", "https://soundcloud.com/u/tracks"), UNKNOWN_SERVICE);
+        assert_eq!(code("soundcloud", "https://soundcloud.com/u/sets"), UNKNOWN_SERVICE);
+        let e = classify_playlist_ref("youtube", "нет").unwrap_err();
+        assert_eq!(e.message, NOT_PLAYLIST);
+    }
+
+    #[test]
+    fn collections_put_likes_first_and_skip_duplicate() {
+        let info = json!({"entries": [
+            {"id": "PL1", "title": "Мой", "playlist_count": 12},
+            {"id": "LL", "title": "Likes again"},
+            {"id": "PL2", "title": "Без счётчика"},
+            {"title": "нет id"},
+        ]});
+        let cols = collections_from_info(&info);
+        assert_eq!(cols.len(), 3);
+        assert_eq!(cols[0], json!({"id": "LL", "title": "Понравившиеся", "kind": "likes", "count": null}));
+        assert_eq!(cols[1], json!({"id": "PL1", "title": "Мой", "kind": "playlist", "count": 12}));
+        assert_eq!(cols[2]["count"], Value::Null);
+        assert_eq!(collections_from_info(&json!({}))[0]["id"], "LL");
+    }
+
+    #[test]
+    fn playlist_maps_tracks_and_drops_stubs() {
+        let info = json!({"title": "Миксы", "entries": [
+            {"_type": "url", "ie_key": "Youtube", "id": "abc", "title": "Daft Punk - One More Time", "duration": 320.0},
+            null,
+            {"ie_key": "Youtube", "id": "gone1", "title": "[Deleted video]"},
+            {"ie_key": "Youtube", "id": "priv1", "title": "[Private video]"},
+            {"ie_key": "YoutubeTab", "id": "UC1", "title": "канал"},
+        ]});
+        let p = playlist_from_info("youtube", &info);
+        assert_eq!(p["title"], "Миксы");
+        let tracks = p["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!((tracks[0]["id"].as_str(), tracks[0]["artist"].as_str()), (Some("abc"), Some("Daft Punk")));
+        assert_eq!(playlist_from_info("youtube", &json!({}))["title"], "Плейлист");
+    }
+
+    #[test]
+    fn playlist_is_capped_at_2000() {
+        let entries: Vec<Value> = (0..2500)
+            .map(|i| json!({"ie_key": "Youtube", "id": format!("v{i}"), "title": format!("T{i}")}))
+            .collect();
+        let p = playlist_from_info("youtube", &json!({"entries": entries}));
+        assert_eq!(p["tracks"].as_array().unwrap().len(), PLAYLIST_CAP);
+    }
+
+    #[test]
+    fn collection_and_playlist_args() {
+        let opts = Opts {
+            flat: true,
+            cookies: vec!["--cookies-from-browser".into(), "firefox".into()],
+            deno: Some("d".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            cli_args(&opts, PLAYLISTS_URL),
+            ["-J", "--no-warnings", "--no-progress", "--flat-playlist", "--cookies-from-browser", "firefox",
+             "--js-runtimes", "deno:d", PLAYLISTS_URL]
+        );
+        let opts = Opts { flat: true, extra: playlist_extra(), ..Default::default() };
+        assert_eq!(
+            cli_args(&opts, "https://www.youtube.com/playlist?list=LL"),
+            ["-J", "--no-warnings", "--no-progress", "--flat-playlist", "--playlist-end", "2000",
+             "https://www.youtube.com/playlist?list=LL"]
+        );
+    }
+}

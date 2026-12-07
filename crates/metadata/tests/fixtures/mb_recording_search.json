@@ -1,0 +1,101 @@
+{
+  "created": "2026-12-05T10:12:44.123Z",
+  "count": 2,
+  "offset": 0,
+  "recordings": [
+    {
+      "id": "7a3f1c2e-5b8d-4e9a-9c1f-2d6e8b4a0f11",
+      "score": 100,
+      "title": "Harder, Better, Faster, Stronger",
+      "length": 224000,
+      "video": false,
+      "artist-credit": [
+        {
+          "name": "Daft Punk",
+          "joinphrase": "",
+          "artist": {
+            "id": "056e4f3e-d505-4dad-8ec1-d04f521cbb56",
+            "name": "Daft Punk",
+            "sort-name": "Daft Punk",
+            "disambiguation": ""
+          }
+        }
+      ],
+      "releases": [
+        {
+          "id": "1f0c9d7e-3a52-4c1b-8e6f-9b2d4a7c5e30",
+          "title": "Discovery",
+          "status": "Official",
+          "date": "2001-03-07",
+          "country": "GB",
+          "release-group": {
+            "id": "b84ee12a-09ef-421b-82de-0441a926375b",
+            "primary-type": "Album",
+            "title": "Discovery"
+          }
+        },
+        {
+          "id": "9e2b6d41-7c0f-4a8e-b3d5-5f1a2c9e8d77",
+          "title": "Discovery (Japanese Edition)",
+          "status": "Official",
+          "date": "2001-03-21",
+          "country": "JP",
+          "release-group": {
+            "id": "b84ee12a-09ef-421b-82de-0441a926375b",
+            "primary-type": "Album",
+            "title": "Discovery"
+          }
+        }
+      ],
+      "isrcs": ["GBDUW0000059"]
+    },
+    {
+      "id": "c4d8a0f2-1e7b-4f3c-a9d6-8b5e2f1c7a94",
+      "score": 62,
+      "title": "Harder Better Faster Stronger (Live)",
+      "length": 259000,
+      "video": false,
+      "artist-credit": [
+        {
+          "name": "Daft Punk",
+          "joinphrase": " & ",
+          "artist": {
+            "id": "056e4f3e-d505-4dad-8ec1-d04f521cbb56",
+            "name": "Daft Punk",
+            "sort-name": "Daft Punk"
+          }
+        },
+        {
+          "name": "Pharrell Williams",
+          "joinphrase": "",
+          "artist": {
+            "id": "a1b2c3d4-0000-4000-8000-000000000001",
+            "name": "Pharrell Williams",
+            "sort-name": "Williams, Pharrell"
+          }
+        }
+      ],
+      "releases": [
+        {
+          "id": "5b7e3a92-d1c4-4e60-9f28-7a3c0d6e1b55",
+          "title": "Alive 2007",
+          "status": "Official",
+          "date": "2007-10-30",
+          "country": "US",
+          "release-group": {
+            "id": "f0e1d2c3-b4a5-4968-8777-665544332211",
+            "primary-type": "Album",
+            "title": "Alive 2007"
+          }
+        },
+        {
+          "id": "8d0c2f61-4b9a-4e7d-a6c3-2e9f1b0d4a18",
+          "title": "Unreleased Live Bootleg",
+          "status": "Bootleg",
+          "date": "",
+          "country": null
+        }
+      ]
+    }
+  ]
+}

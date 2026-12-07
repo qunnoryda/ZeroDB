@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Фон: rounded square в акценте темы (Palette.accent light #8C3826) -->
+  <rect x="0" y="0" width="512" height="512" rx="112" ry="112" fill="#8C3826"/>
+  <!-- Пластинка: тёмная тема (Palette.canvas dark #181A19 / text #222522) -->
+  <circle cx="256" cy="256" r="178" fill="#222522"/>
+  <!-- Дорожки -->
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#353B37" stroke-width="6"/>
+  <circle cx="256" cy="256" r="126" fill="none" stroke="#353B37" stroke-width="6"/>
+  <circle cx="256" cy="256" r="102" fill="none" stroke="#353B37" stroke-width="6"/>
+  <!-- Этикетка: акцент тёмной темы #F0A48D -->
+  <circle cx="256" cy="256" r="70" fill="#F0A48D"/>
+  <!-- Шпиндель -->
+  <circle cx="256" cy="256" r="12" fill="#181A19"/>
+  <!-- Блик -->
+  <path d="M 96 176 A 186 186 0 0 1 176 96" fill="none" stroke="#F2F1EB" stroke-opacity="0.18" stroke-width="10" stroke-linecap="round"/>
+</svg>

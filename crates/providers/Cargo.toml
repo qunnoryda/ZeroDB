@@ -1,0 +1,18 @@
+[package]
+name = "providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+core-model.workspace = true
+lofty.workspace = true
+blake3.workspace = true
+walkdir.workspace = true
+anyhow.workspace = true
+log.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[dev-dependencies]
+tempfile = "3"

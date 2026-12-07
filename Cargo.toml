@@ -1,0 +1,88 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core-model",
+    "crates/core",
+    "crates/storage",
+    "crates/audio",
+    "crates/providers",
+    "crates/metadata",
+    "crates/playlist-io",
+    "crates/sources",
+    "crates/adapter-host",
+    "crates/transfer",
+    "crates/app-slint",
+    "crates/installer",
+    "crates/adapter-ytdlp",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+authors = ["qunnoryda", "Claude (Anthropic)"]
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+core-model = { path = "crates/core-model" }
+phono-core = { path = "crates/core" }
+storage = { path = "crates/storage" }
+audio = { path = "crates/audio" }
+providers = { path = "crates/providers" }
+metadata = { path = "crates/metadata" }
+playlist-io = { path = "crates/playlist-io" }
+sources = { path = "crates/sources" }
+adapter-host = { path = "crates/adapter-host" }
+anyhow = "1"
+thiserror = "2"
+quick-xml = "0.41"
+csv = "1"
+encoding_rs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+strsim = "0.11"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+log = "0.4"
+md-5 = "0.10"
+getrandom = "0.2"
+percent-encoding = "2"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+lofty = "0.25.5"
+blake3 = "1"
+walkdir = "2"
+cpal = "0.18.2"
+rtrb = "0.4.1"
+rubato = "5.1.0"
+audioadapter = "5.0"
+audioadapter-buffers = "5.2"
+symphonia = { version = "0.6.1", features = ["flac", "isomp4", "ogg", "aac", "alac", "mp3", "pcm", "vorbis", "all-meta", "opt-simd"] }
+symphonia-core = "0.6.1"
+symphonia-opus = "0.1.3"
+slint = { version = "=1.18.1", default-features = false, features = ["compat-1-2", "backend-winit", "accessibility", "renderer-software", "std"] }
+slint-build = "=1.18.1"
+
+# Symphonia #619: embedded artwork retained in memory (see vendor/PATCHES.md)
+[patch.crates-io]
+symphonia-core = { path = "vendor/symphonia-core" }
+symphonia-metadata = { path = "vendor/symphonia-metadata" }
+symphonia-bundle-flac = { path = "vendor/symphonia-bundle-flac" }
+symphonia-format-isomp4 = { path = "vendor/symphonia-format-isomp4" }
+
+# Отладочные сборки: только номера строк — .pdb в несколько раз меньше (папка target росла до 60+ ГБ).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+# Установщик: важнее размер, чем скорость (цель — установщик ≤ 30 МБ). Плеер этот профиль не трогает.
+[profile.installer]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+
+# Сжатие плеера в build.rs установщика (40 МБ) — без оптимизации оно идёт минуты.
+[profile.release.build-override]
+opt-level = 3

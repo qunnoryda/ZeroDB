@@ -1,0 +1,35 @@
+[
+  {
+    "id": 2222001,
+    "name": "Harder Better Faster Stronger - Live",
+    "trackName": "Harder Better Faster Stronger",
+    "artistName": "Daft Punk",
+    "albumName": "Alive 2007",
+    "duration": 259.0,
+    "instrumental": false,
+    "plainLyrics": "Work it harder, make it better",
+    "syncedLyrics": null
+  },
+  {
+    "id": 2222002,
+    "name": "Harder, Better, Faster, Stronger",
+    "trackName": "Harder, Better, Faster, Stronger",
+    "artistName": "Daft Punk",
+    "albumName": "Discovery",
+    "duration": 225.0,
+    "instrumental": false,
+    "plainLyrics": "Work it harder, make it better\nDo it faster, makes us stronger",
+    "syncedLyrics": "[00:12.34] Work it harder, make it better"
+  },
+  {
+    "id": 2222003,
+    "name": "Harder, Better, Faster, Stronger",
+    "trackName": "Harder, Better, Faster, Stronger",
+    "artistName": "Daft Punk",
+    "albumName": "Karaoke Hits",
+    "duration": 240.0,
+    "instrumental": false,
+    "plainLyrics": null,
+    "syncedLyrics": null
+  }
+]
