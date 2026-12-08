@@ -19,11 +19,13 @@ export component Icon inherits Rectangle {
         height: root.size;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
+        animate colorize { duration: Motion.hover; }
     }
 }
 
 
 // Обложка: готовая миниатюра или заглушка с иконкой ноты.
+// Обе картинки всегда на месте: обложка плавно проявляется, когда появляется (has-image).
 export component Cover inherits Rectangle {
     in property <image> source;
     in property <bool> has-image: false;
@@ -36,19 +38,23 @@ export component Cover inherits Rectangle {
     border-radius: root.radius;
     clip: true;
 
-    if root.has-image : Image {
+    Image {
         source: root.source;
         width: root.width;
         height: root.height;
         image-fit: cover;
+        opacity: root.has-image ? 1 : 0;
+        animate opacity { duration: Motion.pop; easing: ease-out-quad; }
     }
-    if !root.has-image : Image {
+    Image {
         source: Icons.music;
         colorize: Palette.secondary;
         width: root.icon-size;
         height: root.icon-size;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
+        opacity: root.has-image ? 0 : 1;
+        animate opacity { duration: Motion.pop; easing: ease-out-quad; }
     }
     if root.source-mark == "YouTube" || root.source-mark == "YouTube Music" || root.source-mark == "SoundCloud" || root.source-mark == "Deezer" : Rectangle {
         property <length> d: root.width >= 96px ? 20px : 16px;
@@ -90,6 +96,7 @@ export component Button inherits Rectangle {
     animate background { duration: Motion.hover; easing: linear; }
     border-width: root.kind == 1 ? 1px : 0px;
     border-color: root.enabled ? Palette.outline : Palette.disabled-bg;
+    animate border-color { duration: Motion.hover; }
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => {
@@ -117,6 +124,9 @@ export component Button inherits Rectangle {
         padding-right: 16px;
         alignment: center;
         spacing: 8px;
+        // при нажатии содержимое сдвигается на 1 px вниз
+        y: area.pressed ? 1px : 0px;
+        animate y { duration: Motion.press; }
         if root.has-icon : Icon {
             source: root.icon;
             colorize: root.fg;
@@ -160,9 +170,28 @@ export component IconButton inherits Rectangle {
     in property <length> icon-size: Layout.icon;
     in property <color> base: Palette.canvas;
     in property <string> label;
-    // поворот иконки (например, шеврон вверх → вниз для «свернуть»)
+    // сдвиг значка по x при нажатии («назад»/«вперёд» толкаются в свою сторону)
+    in property <length> press-dx: 0px;
     out property <bool> hovered: area.has-hover;
     callback clicked();
+
+    // включили/выключили (сердечко, повтор, перемешивание): значок на миг увеличивается и «пружинит» обратно
+    property <bool> pop: false;
+    changed active => {
+        // при прокрутке ListView переиспользует строки — это не нажатие, не «пружиним»
+        if (!Motion.scrolling) {
+            root.pop = true;
+            pop-timer.running = true;
+        }
+    }
+    pop-timer := Timer {
+        interval: 110ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.pop = false;
+        }
+    }
 
     width: root.size;
     height: root.size;
@@ -191,10 +220,15 @@ export component IconButton inherits Rectangle {
     Image {
         source: root.icon;
         colorize: !root.enabled ? Palette.disabled-fg : (root.active ? Palette.accent : Palette.secondary);
-        width: root.icon-size;
-        height: root.icon-size;
-        x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2;
+        width: root.icon-size + (root.pop && !Motion.reduced ? 6px : 0px);
+        height: self.width;
+        x: (root.width - self.width) / 2 + (area.pressed ? root.press-dx : 0px);
+        // при нажатии значок сдвигается на 1 px вниз
+        y: (root.height - self.height) / 2 + (area.pressed ? 1px : 0px);
+        animate width { duration: root.pop ? 90ms : 260ms; easing: root.pop ? ease-out-quad : ease-out-back; }
+        animate x { duration: area.pressed ? Motion.press : 220ms; easing: area.pressed ? ease-out-quad : ease-out-back; }
+        animate y { duration: Motion.press; }
+        animate colorize { duration: Motion.hover; }
     }
 
     keys := FocusScope {
@@ -230,6 +264,7 @@ export component SearchField inherits Rectangle {
     background: Palette.surface;
     border-width: input.has-focus ? 2px : 1px;
     border-color: input.has-focus ? Palette.accent : Palette.outline;
+    animate border-color { duration: Motion.hover; }
 
     init => {
         if (root.autofocus) {
@@ -242,11 +277,12 @@ export component SearchField inherits Rectangle {
 
     Image {
         source: Icons.search;
-        colorize: Palette.secondary;
+        colorize: input.has-focus ? Palette.accent : Palette.secondary;
         width: 16px;
         height: 16px;
         x: 12px;
         y: (root.height - self.height) / 2;
+        animate colorize { duration: Motion.hover; }
     }
 
     input := TextInput {
@@ -273,10 +309,11 @@ export component SearchField inherits Rectangle {
         width: root.width - 36px - 40px;
         height: root.height;
         text: root.placeholder;
-        color: Palette.secondary;
+        color: input.has-focus ? Palette.disabled-fg : Palette.secondary;
         font-size: Type.body;
         vertical-alignment: center;
         visible: root.text == "";
+        animate color { duration: Motion.hover; }
     }
 
     if root.text == "" : Rectangle {
@@ -327,6 +364,8 @@ export component Slider inherits Rectangle {
     property <float> drag-value: 0;
     property <length> track-h: root.thick ? 6px : 4px;
     property <length> thumb: root.thick ? 16px : 12px;
+    // бегунок крупнее при наведении и перетаскивании (+4 px, центр остаётся на месте)
+    property <length> thumb-d: root.thumb + (root.hovered ? 4px : 0px);
 
     min-height: 16px;
 
@@ -337,6 +376,7 @@ export component Slider inherits Rectangle {
         height: root.track-h;
         border-radius: root.track-h / 2;
         background: Palette.rule;
+        animate height { duration: Motion.hover; }
     }
 
     fill := Rectangle {
@@ -346,18 +386,24 @@ export component Slider inherits Rectangle {
         height: root.track-h;
         border-radius: root.track-h / 2;
         background: root.enabled ? Palette.accent : Palette.disabled-fg;
+        // цвет плавно меняется при включении/выключении; ширину не анимируем — она идёт за тиками
+        animate background { duration: Motion.hover; }
+        animate height { duration: Motion.hover; }
     }
 
     thumb := Rectangle {
-        width: root.thumb;
-        height: root.thumb;
-        border-radius: root.thumb / 2;
+        width: root.thumb-d;
+        height: root.thumb-d;
+        border-radius: root.thumb-d / 2;
         border-width: 2px;
         border-color: Palette.surface;
-        background: Palette.accent;
-        x: Math.max(0px, Math.min(track.width - root.thumb, fill.width - root.thumb / 2));
+        background: root.enabled ? Palette.accent : Palette.disabled-fg;
+        x: Math.max(0px, Math.min(track.width - root.thumb-d, fill.width - root.thumb-d / 2));
         y: (root.height - self.height) / 2;
         visible: root.enabled;
+        animate width, height { duration: Motion.hover; easing: ease-out-quad; }
+        // при перетаскивании бегунок следует за мышью сразу, без запаздывания
+        animate x { duration: root.dragging ? 0ms : Motion.hover; }
     }
 
     area := TouchArea {
@@ -393,9 +439,12 @@ export component VSlider inherits Rectangle {
     in property <string> label;
     callback committed(float);
     out property <float> shown: root.dragging ? root.drag-value : root.value;
+    out property <bool> hovered: ta.has-hover || root.dragging;
 
     property <bool> dragging: false;
     property <float> drag-value: 0.5;
+    // бегунок крупнее при наведении (12 → 16 px)
+    property <length> thumb-d: root.hovered ? 16px : 12px;
 
     width: 24px;
     accessible-role: slider;
@@ -427,20 +476,23 @@ export component VSlider inherits Rectangle {
         y: track.y + track.height * (1 - Math.max(root.shown, 0.5));
         height: track.height * Math.abs(root.shown - 0.5);
         background: root.enabled ? Palette.accent : Palette.disabled-fg;
+        animate background { duration: Motion.hover; }
     }
 
     Rectangle {
-        width: 12px;
-        height: 12px;
-        border-radius: 6px;
+        width: root.thumb-d;
+        height: root.thumb-d;
+        border-radius: root.thumb-d / 2;
         border-width: 2px;
         border-color: Palette.surface;
         background: root.enabled ? Palette.accent : Palette.disabled-fg;
         x: (root.width - self.width) / 2;
-        y: track.y + track.height * (1 - Math.clamp(root.shown, 0, 1)) - 6px;
+        y: track.y + track.height * (1 - Math.clamp(root.shown, 0, 1)) - root.thumb-d / 2;
+        animate width, height { duration: Motion.hover; easing: ease-out-quad; }
+        animate background { duration: Motion.hover; }
     }
 
-    TouchArea {
+    ta := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
         pointer-event(event) => {
@@ -476,6 +528,19 @@ export component Badge inherits Rectangle {
     border-radius: 11px;
     background: kind == 0 ? Palette.success-soft : (kind == 1 ? Palette.selected : Palette.pressed);
 
+    // появление: один раз после первого кадра проявляется (pop)
+    property <bool> shown: false;
+    opacity: root.shown ? 1 : 0;
+    animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+    pop-timer := Timer {
+        interval: 1ms;
+        running: true;
+        triggered => {
+            root.shown = true;
+            self.running = false;
+        }
+    }
+
     Text {
         x: 8px;
         width: root.width - 16px;
@@ -501,6 +566,7 @@ export component Chip inherits Rectangle {
     background: root.selected ? Palette.accent : (area.has-hover ? Palette.hover : Palette.surface);
     border-width: root.selected ? 0px : 1px;
     border-color: Palette.outline;
+    animate background, border-color { duration: Motion.hover; }
     accessible-role: button;
     accessible-label: root.text;
 
@@ -511,6 +577,7 @@ export component Chip inherits Rectangle {
         font-weight: Type.semibold;
         horizontal-alignment: center;
         vertical-alignment: center;
+        animate color { duration: Motion.hover; }
     }
 
     area := TouchArea {
@@ -531,12 +598,14 @@ export component Toggle inherits Rectangle {
     height: 20px;
     border-radius: 10px;
     background: !root.enabled ? Palette.disabled-bg : (root.checked ? Palette.accent : Palette.pressed);
+    animate background { duration: Motion.pop; easing: ease-out-quad; }
     border-width: root.checked ? 0px : 1px;
     border-color: Palette.outline;
     accessible-role: switch;
     accessible-checkable: true;
     accessible-checked: root.checked;
 
+    // бегунок выезжает с небольшим «перелётом» (ease-out-back)
     Rectangle {
         x: root.checked ? parent.width - 18px : 3px;
         y: 3px;
@@ -544,6 +613,8 @@ export component Toggle inherits Rectangle {
         height: 14px;
         border-radius: 7px;
         background: root.checked ? Palette.on-accent : Palette.outline;
+        animate x { duration: Motion.pop; easing: ease-out-back; }
+        animate background { duration: Motion.pop; }
     }
 
     area := TouchArea {
@@ -581,6 +652,8 @@ export component TrackRow inherits Rectangle {
     in property <color> base: Palette.canvas;
     // 2: wide, 1: medium, 0: narrow — задаёт экран (единый с заголовком), см. TrackCols.mode-for
     in property <int> mode: 2;
+    // номер строки в «лесенке» появления экрана (см. Motion.stagger)
+    in property <int> enter-index: root.index;
 
     callback play();
     callback favorite-clicked(int);
@@ -595,8 +668,21 @@ export component TrackRow inherits Rectangle {
     height: Layout.row-h;
     background: (area.has-hover || numarea.has-hover) ? Palette.hover : root.base;
     animate background { duration: Motion.hover; easing: linear; }
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: list-item;
     accessible-label: root.title;
+
+    // полоска слева у играющего трека: выезжает по высоте
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: root.playing ? 20px : 0px;
+        border-radius: 2px;
+        background: Palette.accent;
+        animate height { duration: Motion.expand; easing: ease-out-quad; }
+    }
 
     // Обложка запрашивается, когда строка стоит на месте 120 мс: пока список листается,
     // строки переиспользуются и меняют index, и декодировать обложки для пролетающих строк незачем.
@@ -668,7 +754,8 @@ export component TrackRow inherits Rectangle {
                 font-size: Type.cap;
                 horizontal-alignment: center;
                 vertical-alignment: center;
-                visible: !(area.has-hover || numarea.has-hover || root.playing);
+                opacity: (area.has-hover || numarea.has-hover || root.playing) ? 0 : 1;
+                animate opacity { duration: Motion.hover; }
             }
             Image {
                 source: Icons.play;
@@ -677,7 +764,8 @@ export component TrackRow inherits Rectangle {
                 height: 16px;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                visible: area.has-hover || numarea.has-hover || root.playing;
+                opacity: (area.has-hover || numarea.has-hover || root.playing) ? 1 : 0;
+                animate opacity { duration: Motion.hover; }
             }
             numarea := TouchArea {
                 mouse-cursor: pointer;
@@ -830,14 +918,29 @@ export component CompactTrackRow inherits Rectangle {
     in property <string> duration;
     in property <bool> playing: false;
     in property <bool> show-menu: false;
+    // номер строки в «лесенке» появления экрана (см. Motion.stagger)
+    in property <int> enter-index: root.index;
     callback play();
     callback menu-requested(int, length, length);
 
     height: Layout.row-h-compact;
     background: (area.has-hover || numarea.has-hover || menu.hovered) ? Palette.hover : Palette.canvas;
     animate background { duration: Motion.hover; easing: linear; }
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: list-item;
     accessible-label: root.title;
+
+    // полоска слева у играющего трека: выезжает по высоте
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: root.playing ? 18px : 0px;
+        border-radius: 2px;
+        background: Palette.accent;
+        animate height { duration: Motion.expand; easing: ease-out-quad; }
+    }
 
     area := TouchArea {
         double-clicked => {
@@ -873,7 +976,8 @@ export component CompactTrackRow inherits Rectangle {
                 font-size: Type.cap;
                 horizontal-alignment: center;
                 vertical-alignment: center;
-                visible: !(area.has-hover || numarea.has-hover || root.playing);
+                opacity: (area.has-hover || numarea.has-hover || root.playing) ? 0 : 1;
+                animate opacity { duration: Motion.hover; }
             }
             Image {
                 source: Icons.play;
@@ -882,7 +986,8 @@ export component CompactTrackRow inherits Rectangle {
                 height: 16px;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                visible: area.has-hover || numarea.has-hover || root.playing;
+                opacity: (area.has-hover || numarea.has-hover || root.playing) ? 1 : 0;
+                animate opacity { duration: Motion.hover; }
             }
             numarea := TouchArea {
                 mouse-cursor: pointer;
@@ -954,10 +1059,17 @@ export component AlbumTile inherits Rectangle {
     callback clicked();
     callback cover-requested(int);
 
+    // номер плитки в «лесенке» появления экрана (см. Motion.stagger)
+    in property <int> enter-index: 0;
+
     height: root.width + 54px;
     border-radius: Layout.radius-m;
     background: area.has-hover ? Palette.hover : Palette.canvas;
     animate background { duration: Motion.hover; easing: linear; }
+    // тонкая рамка появляется при наведении
+    border-width: 1px;
+    border-color: area.has-hover ? Palette.rule : transparent;
+    animate border-color { duration: Motion.lift-time; }
     accessible-role: button;
     accessible-label: root.title;
     accessible-action-default => {
@@ -994,35 +1106,48 @@ export component AlbumTile inherits Rectangle {
         }
     }
 
-    VerticalLayout {
-        padding: 8px;
-        spacing: 8px;
-        Cover {
-            min-height: root.width - 16px;
-            max-height: root.width - 16px;
-            source: root.cover;
-            has-image: root.has-cover;
-            radius: 4px;
-            icon-size: 36px;
-        }
-        Text {
-            text: root.title;
-            font-family: Fonts.meta;
-            color: Palette.text;
-            font-size: Type.body;
-            font-weight: Type.semibold;
-            overflow: elide;
-            vertical-alignment: center;
-            max-height: 20px;
-        }
-        Text {
-            text: root.artist;
-            font-family: Fonts.meta;
-            color: Palette.secondary;
-            font-size: Type.cap;
-            overflow: elide;
-            vertical-alignment: center;
-            max-height: 18px;
+    // обёртка появления: проявление и сдвиг снизу; внутри — подъём при наведении
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        opacity: Motion.entering ? 0 : 1;
+        animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+        y: Motion.entering ? Motion.enter-offset : 0px;
+        animate y { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+
+        VerticalLayout {
+            padding: 8px;
+            spacing: 8px;
+            // подъём обложки и текста на 3 px при наведении
+            y: area.has-hover ? -Motion.lift : 0px;
+            animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+            Cover {
+                min-height: root.width - 16px;
+                max-height: root.width - 16px;
+                source: root.cover;
+                has-image: root.has-cover;
+                radius: 4px;
+                icon-size: 36px;
+            }
+            Text {
+                text: root.title;
+                font-family: Fonts.meta;
+                color: Palette.text;
+                font-size: Type.body;
+                font-weight: Type.semibold;
+                overflow: elide;
+                vertical-alignment: center;
+                max-height: 20px;
+            }
+            Text {
+                text: root.artist;
+                font-family: Fonts.meta;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                overflow: elide;
+                vertical-alignment: center;
+                max-height: 18px;
+            }
         }
     }
 }
@@ -1175,11 +1300,15 @@ export component NavItem inherits Rectangle {
     in property <bool> selected: false;
     in property <bool> compact: false;
     in property <color> base: Palette.canvas;
+    // false — выделение рисует родитель (скользящая подложка сайдбара), сам пункт прозрачен
+    in property <bool> own-highlight: true;
     callback clicked();
 
     height: 36px;
     border-radius: Layout.radius-s;
-    background: root.selected ? Palette.selected : (area.has-hover ? Palette.hover : root.base);
+    background: root.selected
+        ? (root.own-highlight ? Palette.selected : transparent)
+        : (area.has-hover ? Palette.hover : (root.own-highlight ? root.base : transparent));
     animate background { duration: Motion.hover; easing: linear; }
     accessible-role: tab;
     accessible-label: root.label;
@@ -1187,15 +1316,15 @@ export component NavItem inherits Rectangle {
         root.clicked();
     }
 
-    // полоса выбранного пункта 3 px слева
+    // полоса выбранного пункта 3 px слева: выезжает по высоте
     Rectangle {
         x: 0;
-        y: (root.height - 20px) / 2;
+        y: (root.height - self.height) / 2;
         width: 3px;
-        height: 20px;
+        height: root.selected && root.own-highlight ? 20px : 0px;
         border-radius: 2px;
-        background: root.selected ? Palette.accent : Palette.canvas;
-        visible: root.selected;
+        background: Palette.accent;
+        animate height { duration: Motion.expand; easing: ease-out-quad; }
     }
 
     HorizontalLayout {
@@ -1245,6 +1374,8 @@ export component QueueItem inherits Rectangle {
     in property <bool> current: false;
     in property <string> source: "Локально";
     in property <bool> offline: false;
+    // прозрачность 0..1: её ведёт панель очереди (появление со стаггером), здесь не анимируется
+    in property <float> reveal: 1;
     callback clicked();
     callback remove-clicked();
 
@@ -1252,6 +1383,7 @@ export component QueueItem inherits Rectangle {
     border-radius: Layout.radius-s;
     background: root.current ? Palette.selected : (area.has-hover ? Palette.hover : Palette.surface);
     animate background { duration: Motion.hover; easing: linear; }
+    opacity: root.reveal;
     accessible-role: list-item;
     accessible-label: root.title;
 
@@ -1260,6 +1392,17 @@ export component QueueItem inherits Rectangle {
         clicked => {
             root.clicked();
         }
+    }
+
+    // полоска у текущего трека в очереди: выезжает по высоте
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: root.current ? 24px : 0px;
+        border-radius: 2px;
+        background: Palette.accent;
+        animate height { duration: Motion.expand; easing: ease-out-quad; }
     }
 
     HorizontalLayout {
@@ -1317,7 +1460,8 @@ export component QueueItem inherits Rectangle {
                 font-size: Type.cap;
                 horizontal-alignment: right;
                 vertical-alignment: center;
-                visible: !(area.has-hover || rm.hovered);
+                opacity: (area.has-hover || rm.hovered) ? 0 : 1;
+                animate opacity { duration: Motion.hover; }
             }
             rm := IconButton {
                 x: parent.width - self.width;
@@ -1327,7 +1471,9 @@ export component QueueItem inherits Rectangle {
                 icon: Icons.x;
                 label: "Убрать из очереди";
                 base: root.current ? Palette.selected : Palette.surface;
-                visible: area.has-hover || rm.hovered;
+                opacity: (area.has-hover || rm.hovered) ? 1 : 0;
+                animate opacity { duration: Motion.hover; }
+                visible: self.opacity > 0;
                 clicked => {
                     root.remove-clicked();
                 }
@@ -1358,6 +1504,9 @@ export component EmptyState inherits Rectangle {
                 border-width: 1px;
                 border-color: Palette.rule;
                 background: Palette.surface;
+                // появление: 1-й шаг лесенки
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 Image {
                     source: root.icon;
                     colorize: Palette.secondary;
@@ -1375,6 +1524,8 @@ export component EmptyState inherits Rectangle {
             font-size: 24px;
             font-weight: Type.semibold;
             horizontal-alignment: center;
+            opacity: Motion.entering ? 0 : 1;
+            animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
         }
         HorizontalLayout {
             alignment: center;
@@ -1387,6 +1538,8 @@ export component EmptyState inherits Rectangle {
                 min-width: 200px;
                 preferred-width: 460px;
                 max-width: 460px;
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
             }
         }
         HorizontalLayout {
@@ -1431,7 +1584,7 @@ export component VolumePopButton inherits Rectangle {
         border-color: Palette.rule;
         opacity: root.vol-open ? 1 : 0;
         visible: self.opacity > 0;
-        animate opacity { duration: Motion.reduced ? 0ms : 120ms; }
+        animate opacity { duration: Motion.pop; easing: ease-out-quad; }
 
         vol-track := Rectangle {
             x: (parent.width - self.width) / 2;

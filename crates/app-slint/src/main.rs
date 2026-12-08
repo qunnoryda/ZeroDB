@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod artwork;
+mod backdrop;
 #[cfg(windows)]
 mod background;
 mod lyrics;
@@ -347,6 +348,10 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_request_online_top_cover(|i| with_presenter(move |p| p.request_online_top_cover(i as usize)));
     ui.on_request_online_release_cover(|k, i| with_presenter(move |p| p.request_online_release_cover(k, i as usize)));
     ui.on_open_online_release(|k, i| with_presenter(move |p| p.open_online_release(k, i as usize)));
+    ui.on_open_search_album(|i| with_presenter(move |p| p.open_search_album(i as usize)));
+    ui.on_toggle_album_saved(|| with_presenter(|p| p.toggle_album_saved()));
+    ui.on_open_saved_album(|i| with_presenter(move |p| p.open_saved_album(i as usize)));
+    ui.on_request_saved_album_cover(|i| with_presenter(move |p| p.request_saved_album_cover(i as usize)));
     // Поиск после паузы в наборе: иначе каждая буква шлёт запросы во все источники, а устаревшие
     // запросы (Internet Archive — до 11 HTTP-запросов при лимите 3/с) задерживают нужный.
     let search_timer = std::rc::Rc::new(slint::Timer::default());

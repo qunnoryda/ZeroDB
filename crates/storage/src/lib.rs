@@ -603,18 +603,32 @@ impl Db {
         Ok(tracks)
     }
 
-    /// Последние `limit` прослушиваний, сначала новые. Записи без локального файла пропускаются.
+    /// Последние `limit` прослушиваний, сначала новые: из фонотеки и из сети (YouTube, Deezer,
+    /// Jamendo…). Копия для строки — та, что играла (`candidate_id` истории), иначе локальная,
+    /// иначе первая сохранённая; записи без единой копии пропускаются.
     pub fn list_history(&self, limit: u32) -> Result<Vec<HistoryRow>> {
-        let sql = format!(
-            "SELECT {TRACK_COLUMNS}, h.played_at, h.listened_ms, h.completed FROM play_history h
-             JOIN recordings r ON r.id = h.recording_id {TRACK_JOINS}
+        let sql = "SELECT r.id, sel.id, r.title, r.artist_display, r.album_title, r.duration_ms, r.cover_key,
+                    f.recording_id IS NOT NULL,
+                    h.played_at, h.listened_ms, h.completed,
+                    sel.provider_id, sel.provider_display_name
+             FROM play_history h
+             JOIN recordings r ON r.id = h.recording_id
+             LEFT JOIN audio_candidates sel ON sel.id = COALESCE(
+                 (SELECT c.id FROM audio_candidates c WHERE c.id = h.candidate_id AND c.recording_id = r.id),
+                 (SELECT c.id FROM audio_candidates c WHERE c.recording_id = r.id AND c.provider_id = 'local'
+                  ORDER BY c.id LIMIT 1),
+                 (SELECT MIN(c.id) FROM audio_candidates c WHERE c.recording_id = r.id))
+             LEFT JOIN favorites f ON f.recording_id = r.id
+             WHERE sel.id IS NOT NULL
              ORDER BY h.played_at DESC, h.id DESC
-             LIMIT ?1"
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
+             LIMIT ?1";
+        let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map(params![i64::from(limit)], |r| {
+            let mut track = row_to_track(r)?;
+            let provider: Option<String> = r.get(11)?;
+            track.source = provider.filter(|p| p != "local").and(r.get::<_, Option<String>>(12)?);
             Ok(HistoryRow {
-                track: row_to_track(r)?,
+                track,
                 played_at_ms: r.get(8)?,
                 listened_ms: r.get(9)?,
                 completed: r.get::<_, i64>(10)? != 0,

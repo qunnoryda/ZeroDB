@@ -7,11 +7,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use core_model::{CoverKey, OnlineRelease, ReleaseKind};
+use core_model::{CoverKey, OnlineAlbum, OnlineRelease, ReleaseKind};
 use metadata::{Deezer, DzAlbum, DzTrack, Http};
 use providers::covers::CoverStore;
 use sources::{Actions, License, ProviderKind, RemoteTrack};
 
+/// Альбомов в выдаче поиска.
+pub const ALBUM_SEARCH_LIMIT: u32 = 12;
 /// Популярных треков на странице исполнителя.
 pub const TOP_LIMIT: u32 = 10;
 /// Потоков загрузки обложек.
@@ -193,6 +195,31 @@ pub fn fetch_release(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, 
         .filter_map(|u| covers.get(u).map(|k| (u.clone(), k.clone())))
         .collect();
     Ok(ReleaseFetch { release, artist: detail.artist, tracks, covers })
+}
+
+/// Альбомы каталога по запросу поиска (с обложками). Синглы в выдаче остаются: Deezer сам решает,
+/// что релевантно; повторы (explicit/clean) убираются так же, как на странице исполнителя.
+pub fn fetch_albums(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, query: &str) -> Result<Vec<OnlineAlbum>, String> {
+    let dz = Deezer::new(http.clone());
+    let hits = dz.search_album(query, ALBUM_SEARCH_LIMIT).map_err(err_text)?;
+    let mut out: Vec<(OnlineAlbum, Option<String>)> = Vec::new();
+    for (album, artist) in hits {
+        let Some((release, url)) = releases_from(vec![album]).pop() else { continue };
+        let dup = out.iter().any(|(a, _)| {
+            a.release.kind == release.kind && norm(&a.release.title) == norm(&release.title) && norm(&a.artist) == norm(&artist)
+        });
+        if !dup {
+            out.push((OnlineAlbum { release, artist }, url));
+        }
+    }
+    let covers = fetch_covers(http, store, memo, out.iter().filter_map(|(_, u)| u.clone()).collect());
+    Ok(out
+        .into_iter()
+        .map(|(mut a, url)| {
+            a.release.cover_key = url.and_then(|u| covers.get(&u).cloned());
+            a
+        })
+        .collect())
 }
 
 #[cfg(test)]

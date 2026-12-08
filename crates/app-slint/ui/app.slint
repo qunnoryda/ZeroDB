@@ -48,6 +48,21 @@ export component AppWindow inherits Window {
         if (root.page != 3) {
             root.search-return-page = root.page;
         }
+        // Переход между экранами: новый экран мгновенно ставится ниже и прозрачным, затем выезжает.
+        root.page-entering = true;
+        Motion.entering = true;
+        page-enter-timer.running = true;
+    }
+    // true — экран только что сменился (сдвинут и прозрачен, без анимации); false — выезжает на место.
+    property <bool> page-entering: false;
+    page-enter-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.page-entering = false;
+            Motion.entering = false;
+        }
     }
     // куда вернуться из «Сейчас играет» (кнопка «свернуть»)
     property <int> return-page: 0;
@@ -125,6 +140,17 @@ export component AppWindow inherits Window {
     in property <bool> search-searching: false;
     // плитки исполнителей вкладки «Всё»
     in property <[ArtistData]> search-artist-tiles;
+    // плитки альбомов вкладки «Всё» (до 6: фонотека, затем каталог Deezer)
+    in property <[AlbumData]> search-album-tiles;
+    // сохранённые («лайкнутые») релизы — раздел в «Избранном»
+    in property <[AlbumData]> saved-albums;
+    // экран «Альбом» показывает онлайн-релиз (есть сердечко) и сохранён ли он
+    in property <bool> album-online: false;
+    in property <bool> album-saved: false;
+    callback open-search-album(int);   // индекс в выдаче альбомов → page 2
+    callback toggle-album-saved();
+    callback open-saved-album(int);    // → page 2 (онлайн-релиз)
+    callback request-saved-album-cover(int);
 
     // ---------- Загрузки (индикатор над транспортом и список)
     in property <[TransferRowData]> transfers;
@@ -177,12 +203,18 @@ export component AppWindow inherits Window {
     in property <bool> now-has-cover: false;
     in property <image> now-cover-big;      // 512 px для экрана «Сейчас играет»
     in property <bool> now-big-has-cover: false;
+    // размытая обложка (48 px, растягивается) — фон экрана «Сейчас играет»
+    in property <image> now-backdrop;
+    in property <bool> now-has-backdrop: false;
     in property <bool> now-favorite: false;
     in property <int> now-recording-id: -1;
     // Текст песни (экран «Сейчас играет»): state 0 пусто, 1 синхронно, 2 обычный, 3 инструментал, 4 не найден
     in property <int> lyrics-state: 0;
     in property <[string]> lyrics-lines;
     in property <int> lyrics-index: -1;
+    // границы текущей строки текста (мс) — караоке-заливка
+    in property <int> lyrics-line-start: 0;
+    in property <int> lyrics-line-end: 0;
     in property <string> lyrics-plain;
     in property <string> lyrics-caption;
     // Позиция: Rust задаёт базу, окно интерполирует таймером только при is-playing и видимом окне.
@@ -420,10 +452,14 @@ export component AppWindow inherits Window {
     property <length> sidebar-w: root.compact-nav ? Layout.rail-w : Layout.sidebar-w;
     property <length> transport-h: Layout.transport-h;
     property <length> banner-h: root.error-text == "" ? 0px : 44px;
+    // плашка ошибки выдвигается сверху и плавно сдвигает экран
+    animate banner-h { duration: Motion.expand; easing: ease-out-quad; }
     // экран «Сейчас играет» (page 5) закрывает всё окно: без сайдбара, транспорта и основной области
     property <bool> now-playing-open: root.page == 5;
     property <bool> now-panel-shown: root.now-panel-open && !root.now-playing-open && root.width >= 1100px;
     property <length> now-panel-w: root.now-panel-shown ? Layout.now-panel-w : 0px;
+    // панель «Сейчас играет» выезжает справа, основная область плавно сужается
+    animate now-panel-w { duration: Motion.expand; easing: ease-out-quint; }
 
     // Переход на страницу исполнителя. Возврат — на текущую страницу; со «Сейчас играет» — на ту,
     // с которой его открыли (как у «свернуть»).
@@ -533,7 +569,8 @@ export component AppWindow inherits Window {
             y: 0;
             width: parent.width;
             height: root.banner-h;
-            visible: root.error-text != "";
+            visible: self.height > 0;
+            clip: true;
             background: Palette.surface;
             Rectangle {
                 x: 0;
@@ -568,10 +605,13 @@ export component AppWindow inherits Window {
 
         Rectangle {
             x: 0;
-            y: root.banner-h;
+            y: root.banner-h + (root.page-entering ? Motion.enter-offset : 0px);
             width: parent.width;
             height: parent.height - root.banner-h;
             clip: true;
+            opacity: root.page-entering ? 0 : 1;
+            animate y { duration: root.page-entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+            animate opacity { duration: root.page-entering ? 0ms : Motion.enter * 0.8; easing: ease-out-quad; }
 
             if root.page == 0 && !root.library-empty : TracksScreen {
                 width: parent.width;
@@ -619,6 +659,9 @@ export component AppWindow inherits Window {
                 album-has-cover: root.album-has-cover;
                 album-band: root.album-band;
                 album-tracks: root.album-tracks;
+                album-online: root.album-online;
+                album-saved: root.album-saved;
+                toggle-album-saved => { root.toggle-album-saved(); }
                 back-page: root.album-return-page;
                 online-metadata: root.online-metadata;
                 navigate(p) => { root.page = p; }
@@ -686,6 +729,12 @@ export component AppWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 tracks: root.favorites;
+                saved-albums: root.saved-albums;
+                open-saved-album(i) => {
+                    root.album-return-page = 6;
+                    root.open-saved-album(i);
+                }
+                request-saved-album-cover(i) => { root.request-saved-album-cover(i); }
                 play-track(i) => { root.play-favorite(i); }
                 play-all(s) => { root.play-favorites(s); }
                 toggle-favorite(id) => { root.toggle-favorite(id); }
@@ -725,6 +774,11 @@ export component AppWindow inherits Window {
                 search-pending: root.search-pending;
                 search-searching: root.search-searching;
                 search-artist-tiles: root.search-artist-tiles;
+                search-album-tiles: root.search-album-tiles;
+                album-clicked(i) => {
+                    root.album-return-page = 3;
+                    root.open-search-album(i);
+                }
                 search-tab-changed(t) => { root.search-tab-changed(t); }
                 artist-clicked(n) => {
                     if (root.search-artist-library-name(n) != "") {
@@ -960,8 +1014,8 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.now-panel-shown : NowPanel {
-        x: root.width - Layout.now-panel-w;
+    if root.now-panel-w > 0 : NowPanel {
+        x: root.width - root.now-panel-w;
         y: 0;
         width: Layout.now-panel-w;
         height: root.height - root.transport-h;
@@ -975,6 +1029,8 @@ export component AppWindow inherits Window {
         lyrics-state: root.lyrics-state;
         lyrics-lines: root.lyrics-lines;
         lyrics-index: root.lyrics-index;
+        lyrics-line-start: root.lyrics-line-start;
+        lyrics-line-end: root.lyrics-line-end;
         lyrics-plain: root.lyrics-plain;
         lyrics-caption: root.lyrics-caption;
         lyrics-position(ms) => { root.lyrics-position(ms); }
@@ -1001,6 +1057,8 @@ export component AppWindow inherits Window {
         format: root.now-format;
         cover: root.now-cover-big;
         has-cover: root.now-big-has-cover;
+        backdrop: root.now-backdrop;
+        has-backdrop: root.now-has-backdrop;
         position-ms: root.position-ms;
         duration-ms: root.duration-ms;
         shuffle: root.shuffle;
@@ -1014,6 +1072,8 @@ export component AppWindow inherits Window {
         lyrics-state: root.lyrics-state;
         lyrics-lines: root.lyrics-lines;
         lyrics-index: root.lyrics-index;
+        lyrics-line-start: root.lyrics-line-start;
+        lyrics-line-end: root.lyrics-line-end;
         lyrics-plain: root.lyrics-plain;
         lyrics-caption: root.lyrics-caption;
         lyrics-position(ms) => { root.lyrics-position(ms); }
@@ -1022,8 +1082,8 @@ export component AppWindow inherits Window {
         queue-open <=> root.queue-open;
         collapse => { root.page = root.return-page == 5 ? 0 : root.return-page; }
         toggle-play => { root.toggle-play(); }
-        next => { root.next(); }
-        previous => { root.previous(); }
+        next => { Motion.track-dir = 1; root.next(); }
+        previous => { Motion.track-dir = -1; root.previous(); }
         seek(ms) => { root.seek(ms); }
         toggle-shuffle => { root.toggle-shuffle(); }
         cycle-repeat => { root.cycle-repeat(); }
@@ -1070,8 +1130,8 @@ export component AppWindow inherits Window {
         panel-open <=> root.now-panel-open;
         panel-available: root.width >= 1100px;
         toggle-play => { root.toggle-play(); }
-        next => { root.next(); }
-        previous => { root.previous(); }
+        next => { Motion.track-dir = 1; root.next(); }
+        previous => { Motion.track-dir = -1; root.previous(); }
         seek(ms) => { root.seek(ms); }
         set-volume(v) => { root.set-volume(v); }
         toggle-mute => { root.toggle-mute(); }
@@ -1283,8 +1343,8 @@ export component AppWindow inherits Window {
         wait-text: root.wait-text;
         waiting: root.wait-pending;
         toggle-play => { root.toggle-play(); }
-        next => { root.next(); }
-        previous => { root.previous(); }
+        next => { Motion.track-dir = 1; root.next(); }
+        previous => { Motion.track-dir = -1; root.previous(); }
         seek(ms) => { root.seek(ms); }
         toggle-favorite-current => { root.toggle-favorite-current(); }
         toggle-on-top => { root.mini-on-top = !root.mini-on-top; }

@@ -21,6 +21,46 @@ export component Sidebar inherits Rectangle {
 
     background: Palette.canvas;
 
+    // Скользящая подложка выбранного пункта: переезжает к новому пункту, а не перескакивает.
+    property <length> sel-y: root.page == 13 || root.page == 3 ? nav-home.y
+        : root.page == 6 ? nav-fav.y
+        : root.page == 10 || root.page == 11 || root.page == 12 ? nav-pl.y
+        : root.page == 0 ? nav-tracks.y
+        : root.page == 1 || root.page == 2 ? nav-albums.y
+        : root.page == 8 || root.page == 9 ? nav-artists.y
+        : root.page == 7 ? nav-history.y
+        : root.page == 4 ? nav-settings.y
+        : -1px;
+    property <bool> sel-shown: root.sel-y >= 0;
+    // последняя позиция выбранного пункта: подложка гаснет на месте, когда выбран «чужой» экран
+    property <length> last-y: 0px;
+    changed sel-y => {
+        if (root.sel-y >= 0) {
+            root.last-y = root.sel-y;
+        }
+    }
+    sel-pill := Rectangle {
+        x: nav-home.x;
+        y: root.sel-shown ? root.sel-y : root.last-y;
+        width: nav-home.width;
+        height: 36px;
+        border-radius: Layout.radius-s;
+        background: Palette.selected;
+        opacity: root.sel-shown ? 1 : 0;
+        animate y { duration: Motion.reduced ? 0ms : 300ms; easing: ease-out-quint; }
+        animate opacity { duration: Motion.pop; }
+        animate width { duration: Motion.expand; easing: ease-out-quad; }
+        // полоса акцента слева: «вытягивается» при переезде
+        Rectangle {
+            x: 0;
+            y: (parent.height - self.height) / 2;
+            width: 3px;
+            height: 20px;
+            border-radius: 2px;
+            background: Palette.accent;
+        }
+    }
+
     // правая граница 1 px
     Rectangle {
         x: root.width - 1px;
@@ -58,14 +98,16 @@ export component Sidebar inherits Rectangle {
 
         Rectangle { height: 8px; }
 
-        NavItem {
+        nav-home := NavItem {
+            own-highlight: false;
             icon: Icons.house;
             label: "Главная";
             selected: root.page == 13 || root.page == 3;
             compact: root.compact;
             clicked => { root.navigate(13); }
         }
-        NavItem {
+        nav-fav := NavItem {
+            own-highlight: false;
             icon: Icons.heart;
             label: "Избранное";
             count: root.favorites-count > 0 ? "\{root.favorites-count}" : "";
@@ -73,7 +115,8 @@ export component Sidebar inherits Rectangle {
             compact: root.compact;
             clicked => { root.navigate(6); }
         }
-        NavItem {
+        nav-pl := NavItem {
+            own-highlight: false;
             icon: Icons.list-music;
             label: "Плейлисты";
             count: root.playlist-count > 0 ? "\{root.playlist-count}" : "";
@@ -101,7 +144,8 @@ export component Sidebar inherits Rectangle {
             }
         }
 
-        NavItem {
+        nav-tracks := NavItem {
+            own-highlight: false;
             icon: Icons.music;
             label: "Треки";
             count: root.track-count > 0 ? "\{root.track-count}" : "";
@@ -109,21 +153,24 @@ export component Sidebar inherits Rectangle {
             compact: root.compact;
             clicked => { root.navigate(0); }
         }
-        NavItem {
+        nav-albums := NavItem {
+            own-highlight: false;
             icon: Icons.disc;
             label: "Альбомы";
             selected: root.page == 1 || root.page == 2;
             compact: root.compact;
             clicked => { root.navigate(1); }
         }
-        NavItem {
+        nav-artists := NavItem {
+            own-highlight: false;
             icon: Icons.mic;
             label: "Исполнители";
             selected: root.page == 8 || root.page == 9;
             compact: root.compact;
             clicked => { root.navigate(8); }
         }
-        NavItem {
+        nav-history := NavItem {
+            own-highlight: false;
             icon: Icons.clock;
             label: "История";
             selected: root.page == 7;
@@ -153,7 +200,8 @@ export component Sidebar inherits Rectangle {
         }
         if !root.compact && root.recent.length > 0 : Rectangle { height: 12px; }
 
-        NavItem {
+        nav-settings := NavItem {
+            own-highlight: false;
             icon: Icons.settings;
             label: "Настройки";
             selected: root.page == 4;
@@ -170,6 +218,7 @@ export component PlayButton inherits Rectangle {
     in property <length> size: 44px;
     in property <length> icon-size: 20px;
     callback clicked();
+    out property <bool> hovered: area.has-hover;
 
     width: root.size;
     height: root.size;
@@ -185,13 +234,57 @@ export component PlayButton inherits Rectangle {
         }
     }
 
+    // кольцо-«пульс» при смене play/pause: в покое ring-go = true (кольца не видно);
+    // при смене сбрасывается мгновенно, а через 16 мс разово растёт на 6 px и гаснет
+    property <bool> ring-go: true;
+    changed playing => {
+        root.ring-go = false;
+        ring-timer.running = true;
+    }
+    ring-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.ring-go = true;
+        }
+    }
+    Rectangle {
+        property <length> grow: root.ring-go ? 6px : 0px;
+        x: -self.grow / 2;
+        y: -self.grow / 2;
+        width: root.width + self.grow;
+        height: root.height + self.grow;
+        border-radius: (root.size + self.grow) / 2;
+        border-width: 2px;
+        border-color: Palette.accent;
+        opacity: root.ring-go ? 0 : 0.6;
+        animate opacity { duration: root.ring-go ? Motion.expand : 0ms; easing: ease-out-quad; }
+        animate width, height, x, y, border-radius { duration: root.ring-go ? Motion.expand : 0ms; easing: ease-out-quad; }
+    }
+
+    // значки «играть» и «пауза» перекрестно проявляются; при нажатии — сдвиг на 1 px вниз
     Image {
-        source: root.playing ? Icons.pause : Icons.play;
+        source: Icons.pause;
         colorize: root.enabled ? Palette.on-accent : Palette.disabled-fg;
         width: root.icon-size;
         height: root.icon-size;
-        x: (root.width - self.width) / 2 + (root.playing ? 0px : 1px);
-        y: (root.height - self.height) / 2;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2 + (area.pressed ? 1px : 0px);
+        opacity: root.playing ? 1 : 0;
+        animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+        animate y { duration: Motion.press; }
+    }
+    Image {
+        source: Icons.play;
+        colorize: root.enabled ? Palette.on-accent : Palette.disabled-fg;
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (root.width - self.width) / 2 + 1px;
+        y: (root.height - self.height) / 2 + (area.pressed ? 1px : 0px);
+        opacity: root.playing ? 0 : 1;
+        animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+        animate y { duration: Motion.press; }
     }
 
     area := TouchArea {
@@ -245,7 +338,9 @@ component VolumeControl inherits Rectangle {
         border-width: root.editing ? 1px : 0px;
         border-color: Palette.accent;
         background: root.editing || num-ta.has-hover ? Palette.hover : Palette.surface;
-        visible: root.show-number;
+        opacity: root.show-number ? 1 : 0;
+        animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+        visible: self.opacity > 0;
 
         if !root.editing : Text {
             text: root.percent;
@@ -342,6 +437,22 @@ export component TransportBar inherits Rectangle {
     // перейти в мини-плеер
     callback mini();
 
+    // смена трека: обложка и название мгновенно уезжают за край со стороны нового трека
+    // (Motion.track-dir), гаснут, и через 16 мс плавно возвращаются на место (одноразовый таймер)
+    property <bool> track-fade: false;
+    changed now-title => {
+        root.track-fade = true;
+        track-fade-timer.running = true;
+    }
+    track-fade-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.track-fade = false;
+        }
+    }
+
     property <float> progress: root.duration-ms > 0 ? (root.position-ms / 1.0) / root.duration-ms : 0;
 
     background: Palette.surface;
@@ -383,7 +494,7 @@ export component TransportBar inherits Rectangle {
             min-width: 280px;
             max-width: 280px;
             // клик по обложке/названию открывает «Сейчас играет» (под layout: кнопка сердца перехватывает раньше)
-            TouchArea {
+            left-area := TouchArea {
                 width: parent.width;
                 height: parent.height;
                 enabled: root.has-track;
@@ -395,34 +506,74 @@ export component TransportBar inherits Rectangle {
                 spacing: 12px;
                 VerticalLayout {
                     alignment: center;
-                    Cover {
+                    // обложка: при наведении на блок приподнимается на 2 px с мягкой тенью;
+                    // при смене трека въезжает со стороны нового трека
+                    mini-cover := Rectangle {
+                        property <bool> lifted: left-area.has-hover && root.has-track;
                         min-width: 48px;
                         max-width: 48px;
                         min-height: 48px;
                         max-height: 48px;
-                        source: root.now-cover;
-                        has-image: root.now-has-cover;
-                        icon-size: 20px;
-                        radius: 4px;
+                        // подложка с тенью той же формы, что и обложка
+                        Rectangle {
+                            x: root.track-fade ? Motion.track-dir * Motion.slide-offset : 0px;
+                            y: mini-cover.lifted ? -2px : 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            background: Palette.pressed;
+                            border-radius: 4px;
+                            drop-shadow-color: #00000040;
+                            drop-shadow-blur: mini-cover.lifted ? 12px : 6px;
+                            drop-shadow-offset-y: mini-cover.lifted ? 4px : 2px;
+                            opacity: root.track-fade ? 0 : 1;
+                            animate opacity { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
+                            animate x { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
+                            animate y, drop-shadow-blur, drop-shadow-offset-y { duration: Motion.hover; easing: ease-out-quad; }
+                        }
+                        Cover {
+                            x: root.track-fade ? Motion.track-dir * Motion.slide-offset : 0px;
+                            y: mini-cover.lifted ? -2px : 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.now-cover;
+                            has-image: root.now-has-cover;
+                            icon-size: 20px;
+                            radius: 4px;
+                            opacity: root.track-fade ? 0 : 1;
+                            animate opacity { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
+                            animate x { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
+                            animate y { duration: Motion.hover; easing: ease-out-quad; }
+                        }
                     }
                 }
                 VerticalLayout {
                     horizontal-stretch: 1;
                     alignment: center;
                     spacing: 2px;
-                    Text {
-                        text: root.now-title;
-                        font-family: Fonts.meta;
-                        color: root.has-track ? Palette.text : Palette.secondary;
-                        font-size: Type.body;
-                        font-weight: Type.semibold;
-                        overflow: elide;
-                        vertical-alignment: center;
+                    // название в обёртке: уезжает по x (Text в layout сам x не меняет)
+                    Rectangle {
+                        height: 20px;
+                        Text {
+                            x: root.track-fade ? Motion.track-dir * Motion.slide-offset : 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            text: root.now-title;
+                            font-family: Fonts.meta;
+                            color: root.has-track ? Palette.text : Palette.secondary;
+                            font-size: Type.body;
+                            font-weight: Type.semibold;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            opacity: root.track-fade ? 0 : 1;
+                            animate opacity { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
+                            animate x { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
+                        }
                     }
                     // исполнитель — ссылка на его страницу; стоит поверх области «развернуть»
                     Rectangle {
                         height: 18px;
                         Text {
+                            x: root.track-fade ? Motion.track-dir * Motion.slide-offset : 0px;
                             width: parent.width;
                             height: parent.height;
                             // во время ожидания — статус; при долгом ожидании — подсказка «другая копия»
@@ -433,6 +584,9 @@ export component TransportBar inherits Rectangle {
                             font-size: Type.cap;
                             overflow: elide;
                             vertical-alignment: center;
+                            opacity: root.track-fade ? 0 : 1;
+                            animate opacity { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
+                            animate x { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
                         }
                         TouchArea {
                             width: parent.width;
@@ -751,7 +905,9 @@ export component MiniPlayer inherits Rectangle {
     background: Palette.surface;
 
     // перехватывает щелчки, чтобы они не доходили до окна под мини-плеером
-    TouchArea { }
+    hover-ta := TouchArea { }
+    // кнопки проявляются при наведении на окно (в покое — полупрозрачные)
+    property <bool> revealed: hover-ta.has-hover || fav.hovered || prev-btn.hovered || next-btn.hovered || mp-play.hovered || restore-btn.hovered || pin-btn.hovered;
 
     // прогресс по верхней кромке; полоса 8 px для щелчка
     Rectangle {
@@ -823,21 +979,25 @@ export component MiniPlayer inherits Rectangle {
             VerticalLayout {
                 alignment: start;
                 spacing: 4px;
-                IconButton {
+                restore-btn := IconButton {
                     size: 32px;
                     icon-size: 16px;
                     icon: Icons.maximize;
                     label: "Развернуть окно";
                     base: Palette.surface;
+                    opacity: root.revealed ? 1 : 0.35;
+                    animate opacity { duration: Motion.hover; }
                     clicked => { root.restore(); }
                 }
-                IconButton {
+                pin-btn := IconButton {
                     size: 32px;
                     icon-size: 16px;
                     icon: Icons.pin;
                     active: root.on-top;
                     label: root.on-top ? "Не поверх окон" : "Поверх окон";
                     base: Palette.surface;
+                    opacity: root.revealed ? 1 : 0.35;
+                    animate opacity { duration: Motion.hover; }
                     clicked => { root.toggle-on-top(); }
                 }
             }
@@ -848,37 +1008,43 @@ export component MiniPlayer inherits Rectangle {
             spacing: 12px;
             VerticalLayout {
                 alignment: center;
-                IconButton {
+                fav := IconButton {
                     icon: root.now-favorite ? Icons.heart-filled : Icons.heart;
                     active: root.now-favorite;
                     enabled: root.has-track;
                     label: "В избранное";
                     base: Palette.surface;
+                    opacity: root.revealed ? 1 : 0.35;
+                    animate opacity { duration: Motion.hover; }
                     clicked => { root.toggle-favorite-current(); }
                 }
             }
             VerticalLayout {
                 alignment: center;
-                IconButton {
+                prev-btn := IconButton {
                     icon: Icons.skip-back;
                     enabled: root.has-track;
                     label: "Предыдущий трек";
                     base: Palette.surface;
+                    opacity: root.revealed ? 1 : 0.35;
+                    animate opacity { duration: Motion.hover; }
                     clicked => { root.previous(); }
                 }
             }
-            PlayButton {
+            mp-play := PlayButton {
                 playing: root.is-playing;
                 enabled: root.has-track;
                 clicked => { root.toggle-play(); }
             }
             VerticalLayout {
                 alignment: center;
-                IconButton {
+                next-btn := IconButton {
                     icon: Icons.skip-forward;
                     enabled: root.has-track;
                     label: "Следующий трек";
                     base: Palette.surface;
+                    opacity: root.revealed ? 1 : 0.35;
+                    animate opacity { duration: Motion.hover; }
                     clicked => { root.next(); }
                 }
             }
@@ -897,6 +1063,15 @@ export component QueuePanel inherits Rectangle {
     callback remove(int);
 
     background: Palette.surface;
+    // сдвиг панели от открытого положения (0..queue-offset): невидимый элемент считает его по родителю
+    offset-probe := Rectangle {
+        width: 0px;
+        height: 0px;
+        x: Math.clamp(root.x - (parent.width - root.width), 0px, Motion.queue-offset);
+    }
+    // доля открытия 0..1 (1 — открыта); прозрачность следует за сдвигом, поэтому панель проявляется во время выезда
+    property <float> open-t: 1 - (offset-probe.x / 1px) / (Motion.queue-offset / 1px);
+    opacity: root.open-t;
     // левая граница 1 px
     Rectangle {
         x: 0;
@@ -906,7 +1081,7 @@ export component QueuePanel inherits Rectangle {
         background: Palette.rule;
     }
 
-    // сдвиг 8 px и появление за 140 мс ease-out (без прозрачности)
+    // сдвиг 8 px и появление за 140 мс ease-out (вместе с прозрачностью через open-t)
     animate x { duration: Motion.queue-open; easing: ease-out; }
 
     // заголовок 64
@@ -975,6 +1150,8 @@ export component QueuePanel inherits Rectangle {
 
         for entry[i] in root.queue : QueueItem {
             width: list.width;
+            // строки появляются «лесенкой» по ходу открытия (первые 8 с шагом 0.06 доли открытия)
+            reveal: Math.clamp((root.open-t - Math.min(i, 8) * 0.06) * 2, 0, 1);
             entry-id: entry.entry-id;
             title: entry.title;
             artist: entry.artist;

@@ -156,6 +156,8 @@ impl Presenter {
                     ui.set_album_meta(message.into());
                 }
             }
+            OnlineEvent::Albums { query, albums } => self.on_search_albums(query, albums),
+            OnlineEvent::SavedReleases(list) => self.on_saved_releases(ui, list),
         }
     }
 
@@ -266,10 +268,17 @@ impl Presenter {
 
     /// Клик по плитке релиза: экран «Альбом» сразу (шапка из плитки), треки — когда придут.
     pub fn open_online_release(&mut self, kind: i32, index: usize) {
-        let Some(ui) = self.ui() else { return };
         let idx = if kind == 0 { self.online_artist.latest.get(index) } else { self.online_artist.albums.get(index) };
         let Some(release) = idx.and_then(|&i| self.online_artist.data.as_ref()?.releases.get(i)).cloned() else { return };
         let artist = self.online_artist.data.as_ref().map(|d| d.name.clone()).unwrap_or_default();
+        self.open_release(release, artist);
+    }
+
+    /// Онлайн-релиз на экране «Альбом» (со страницы исполнителя, из поиска, из сохранённых).
+    pub(super) fn open_release(&mut self, release: OnlineRelease, artist: String) {
+        let Some(ui) = self.ui() else { return };
+        self.albums_online.current = Some(OnlineAlbum { release: release.clone(), artist: artist.clone() });
+        self.sync_album_saved(&ui);
         self.open_album = None;
         self.online_artist.release_tracks = Some(Vec::new());
         self.online_artist.pending_release = Some(release.id);
@@ -300,6 +309,10 @@ impl Presenter {
 
     fn show_online_release(&mut self, ui: &AppWindow, d: OnlineReleaseDetail) {
         self.fill_online_album_header(ui, &d.release, &d.artist);
+        // Выдача поиска альбомов приходит без даты: сохраняем релиз уже с полными данными.
+        if self.albums_online.current.as_ref().is_some_and(|c| c.release.id == d.release.id) {
+            self.albums_online.current = Some(OnlineAlbum { release: d.release.clone(), artist: d.artist.clone() });
+        }
         let minutes = d.tracks.iter().filter_map(|t| t.duration_ms).map(u64::from).sum::<u64>() / 60_000;
         let mut meta = format!("{} · {} · {} мин", release_subtitle(&d.release), super::tracks_word(d.tracks.len()), minutes);
         if !d.playable {
@@ -320,6 +333,10 @@ impl Presenter {
     pub(super) fn leave_online_album(&mut self) {
         self.online_artist.release_tracks = None;
         self.online_artist.pending_release = None;
+        self.albums_online.current = None;
+        if let Some(ui) = self.ui() {
+            self.sync_album_saved(&ui);
+        }
     }
 
     /// Временная запись сохранена: новые id в популярных треках и треклисте релиза.

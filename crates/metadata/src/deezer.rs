@@ -132,6 +132,16 @@ impl Deezer {
         }
     }
 
+    /// Поиск альбомов по свободному запросу (до `limit`): альбом и имя исполнителя.
+    pub fn search_album(&self, query: &str, limit: u32) -> Result<Vec<(DzAlbum, String)>> {
+        let url = format!("{BASE}/search/album");
+        let limit = limit.to_string();
+        match self.http.get_text(Service::Deezer, &url, &[("q", query), ("limit", limit.as_str())])? {
+            Some(body) => parse_album_search(&body),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Free-text track search with `track:"…" artist:"…"` fielded syntax.
     pub fn search_track(&self, title: &str, artist: &str) -> Result<Vec<DzTrack>> {
         let q = format!(
@@ -180,6 +190,22 @@ pub fn parse_list<T: serde::de::DeserializeOwned>(json: &str) -> Result<Vec<T>> 
     }
     let data = v.get("data").cloned().unwrap_or(Value::Array(Vec::new()));
     Ok(serde_json::from_value(data)?)
+}
+
+/// Parse `/search/album`: альбомы с вложенным `artist.name`.
+pub fn parse_album_search(json: &str) -> Result<Vec<(DzAlbum, String)>> {
+    let v: Value = serde_json::from_str(json)?;
+    if is_no_data(&v)? {
+        return Ok(Vec::new());
+    }
+    let Some(data) = v.get("data").and_then(Value::as_array) else { return Ok(Vec::new()) };
+    let mut out = Vec::with_capacity(data.len());
+    for item in data {
+        let album: DzAlbum = serde_json::from_value(item.clone())?;
+        let artist = item.pointer("/artist/name").and_then(Value::as_str).unwrap_or_default().to_owned();
+        out.push((album, artist));
+    }
+    Ok(out)
 }
 
 /// Parse `/album/{id}`: у треков релиза нет поля `album` — подставляем сам релиз.
@@ -282,6 +308,17 @@ impl From<RawTrack> for DzTrack {
 #[cfg(test)]
 mod artist_tests {
     use super::*;
+
+    #[test]
+    fn parses_album_search_with_artist() {
+        let json = r#"{"data":[{"id":302127,"title":"Discovery","record_type":"album","cover_medium":"https://e/c.jpg","artist":{"id":27,"name":"Daft Punk"}}],"total":1}"#;
+        let hits = parse_album_search(json).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0.id, 302127);
+        assert_eq!(hits[0].0.title, "Discovery");
+        assert_eq!(hits[0].1, "Daft Punk");
+        assert!(parse_album_search(r#"{"error":{"code":800,"message":"no data"}}"#).unwrap().is_empty());
+    }
 
     #[test]
     fn parses_artists_and_albums() {

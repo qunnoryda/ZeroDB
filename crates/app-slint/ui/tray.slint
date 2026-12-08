@@ -16,6 +16,7 @@ component TrayMenuItem inherits Rectangle {
     height: 32px;
     border-radius: 4px;
     background: ta.pressed ? Palette.pressed : (ta.has-hover ? Palette.hover : transparent);
+    animate background { duration: Motion.hover; }
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
@@ -83,6 +84,37 @@ export component TrayPlayer inherits Window {
     init => { Palette.mode = root.theme-mode; }
     changed theme-mode => { Palette.mode = root.theme-mode; }
 
+    // Окно показано: при каждом показе содержимое каскадом проявляется заново.
+    // shown сбрасывается при смене видимости и через 16 мс снова становится true.
+    property <bool> shown: false;
+    shown-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.shown = true;
+        }
+    }
+    changed visible => {
+        root.shown = false;
+        shown-timer.running = true;
+    }
+
+    // смена трека: заголовок ненадолго гаснет и проявляется
+    property <bool> title-shown: true;
+    title-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.title-shown = true;
+        }
+    }
+    changed now-title => {
+        root.title-shown = false;
+        title-timer.running = true;
+    }
+
     // рамка окна 1 px
     Rectangle {
         border-width: 1px;
@@ -99,6 +131,8 @@ export component TrayPlayer inherits Window {
         has-image: root.now-has-cover;
         icon-size: 20px;
         radius: 4px;
+        opacity: root.shown ? 1 : 0;
+        animate opacity { delay: root.shown ? Motion.stagger(0) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quad; }
     }
     VerticalLayout {
         x: 78px;
@@ -107,6 +141,8 @@ export component TrayPlayer inherits Window {
         height: 52px;
         alignment: center;
         spacing: 2px;
+        opacity: root.shown ? 1 : 0;
+        animate opacity { delay: root.shown ? Motion.stagger(1) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quad; }
         Text {
             text: root.has-track ? root.now-title : "Ничего не играет";
             font-family: Fonts.meta;
@@ -114,6 +150,8 @@ export component TrayPlayer inherits Window {
             font-size: Type.body;
             font-weight: Type.semibold;
             overflow: elide;
+            opacity: root.title-shown ? 1 : 0;
+            animate opacity { duration: root.title-shown ? Motion.pop : Motion.press; easing: ease-out-quad; }
         }
         Text {
             text: root.wait-text != "" ? root.wait-text : root.now-artist;
@@ -121,6 +159,8 @@ export component TrayPlayer inherits Window {
             color: root.wait-text != "" ? Palette.accent : Palette.secondary;
             font-size: Type.cap;
             overflow: elide;
+            opacity: root.title-shown ? 1 : 0;
+            animate opacity { duration: root.title-shown ? Motion.pop : Motion.press; easing: ease-out-quad; }
         }
     }
     more := IconButton {
@@ -133,6 +173,8 @@ export component TrayPlayer inherits Window {
         label: "Ещё";
         base: Palette.surface;
         clicked => { root.menu-open = !root.menu-open; }
+        opacity: root.shown ? 1 : 0;
+        animate opacity { delay: root.shown ? Motion.stagger(1) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quad; }
     }
 
     // ---------- кнопки
@@ -144,6 +186,8 @@ export component TrayPlayer inherits Window {
         height: 44px;
         alignment: center;
         spacing: 10px;
+        opacity: root.shown ? 1 : 0;
+        animate opacity { delay: root.shown ? Motion.stagger(2) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quad; }
         VerticalLayout {
             alignment: center;
             IconButton {
@@ -211,6 +255,8 @@ export component TrayPlayer inherits Window {
         color: Palette.secondary;
         font-size: 11px;
         vertical-alignment: center;
+        opacity: root.shown ? 1 : 0;
+        animate opacity { delay: root.shown ? Motion.stagger(3) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quad; }
     }
     Slider {
         x: 52px;
@@ -220,6 +266,8 @@ export component TrayPlayer inherits Window {
         enabled: root.has-track && root.duration-ms > 0 && !root.waiting;
         value: root.duration-ms > 0 ? (root.position-ms / 1.0) / root.duration-ms : 0;
         committed(v) => { root.seek(Math.round(v * root.duration-ms)); }
+        opacity: root.shown ? 1 : 0;
+        animate opacity { delay: root.shown ? Motion.stagger(3) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quad; }
     }
     Text {
         x: root.width - 14px - 36px;
@@ -231,6 +279,8 @@ export component TrayPlayer inherits Window {
         font-size: 11px;
         horizontal-alignment: right;
         vertical-alignment: center;
+        opacity: root.shown ? 1 : 0;
+        animate opacity { delay: root.shown ? Motion.stagger(3) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quad; }
     }
 
     // ---------- громкость: значок справа от кнопок; при наведении над ним выезжает вертикальная
@@ -254,7 +304,7 @@ export component TrayPlayer inherits Window {
         border-color: Palette.rule;
         opacity: root.vol-open ? 1 : 0;
         visible: self.opacity > 0;
-        animate opacity { duration: Motion.reduced ? 0ms : 120ms; }
+        animate opacity { duration: Motion.pop; }
 
         vol-track := Rectangle {
             x: (parent.width - self.width) / 2;
@@ -345,15 +395,27 @@ export component TrayPlayer inherits Window {
         label: root.muted ? "Включить звук" : "Выключить звук";
         base: root.vol-open ? Palette.hover : Palette.surface;
         clicked => { root.toggle-mute(); }
+        opacity: root.shown ? 1 : 0;
+        animate opacity { delay: root.shown ? Motion.stagger(3) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quad; }
     }
 
     // ---------- меню «⋯»: щелчок мимо закрывает
     if root.menu-open : TouchArea {
         clicked => { root.menu-open = false; }
     }
-    if root.menu-open : Rectangle {
+    // меню выезжает сверху вниз и проявляется (shown — через один кадр после создания)
+    if root.menu-open : menu-box := Rectangle {
+        property <bool> shown: false;
+        Timer {
+            interval: 16ms;
+            running: true;
+            triggered => {
+                self.running = false;
+                menu-box.shown = true;
+            }
+        }
         x: root.width - 14px - self.width;
-        y: more.y + more.height + 4px;
+        y: more.y + more.height + 4px + (self.shown ? 0px : -6px);
         width: 168px;
         height: 3 * 32px + 8px;
         border-radius: 6px;
@@ -362,6 +424,9 @@ export component TrayPlayer inherits Window {
         border-color: Palette.rule;
         drop-shadow-blur: 8px;
         drop-shadow-color: #00000040;
+        opacity: self.shown ? 1 : 0;
+        animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+        animate y { duration: Motion.pop; easing: ease-out-quint; }
         VerticalLayout {
             padding: 4px;
             TrayMenuItem {

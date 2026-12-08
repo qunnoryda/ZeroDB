@@ -267,6 +267,46 @@ fn history_newest_first_with_limit_and_clear() {
 }
 
 #[test]
+fn history_includes_remote_recordings_with_source() {
+    let mut db = db_with_root();
+    let (a, _) = db
+        .upsert_local_track("/music", &track("/music/a.mp3", "Alpha", "X", "", None))
+        .unwrap();
+    let rec = crate::remote::NewRemoteRecording {
+        title: "Online".into(),
+        artist: "Y".into(),
+        album: String::new(),
+        version_tag: String::new(),
+        duration_ms: Some(200_000),
+        isrc: None,
+        origin: "remote:jamendo".into(),
+    };
+    let cand = crate::remote::NewRemoteCandidate {
+        provider_key: "jamendo".into(),
+        provider_name: "Jamendo".into(),
+        external_id: "42".into(),
+        origin: "remote:jamendo".into(),
+        codec: None,
+        bitrate_kbps: None,
+        license_url: None,
+        license_label: None,
+        download_allowed: false,
+        stream_allowed: true,
+        external_url: None,
+    };
+    let p = db.promote_remote(None, Some(&rec), &[cand]).unwrap();
+    db.append_history_full(a, None, 1_000, 60_000, false).unwrap();
+    db.append_history_full(p.recording_id, Some(p.candidates[0]), 2_000, 60_000, false).unwrap();
+
+    let rows = db.list_history(10).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].track.title, "Online");
+    assert_eq!(rows[0].track.source.as_deref(), Some("Jamendo"));
+    assert_eq!(rows[0].track.candidate_id, p.candidates[0]);
+    assert_eq!(rows[1].track.source, None);
+}
+
+#[test]
 fn history_completed_flag_and_single_removal() {
     let mut db = db_with_root();
     let (a, c) = db

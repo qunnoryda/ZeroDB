@@ -45,6 +45,10 @@ pub enum Target {
     HomeRecent(usize),
     /// Плитка исполнителя на вкладке «Всё» экрана поиска (128 px).
     SearchTile(usize),
+    /// Плитка альбома на вкладке «Всё» экрана поиска (256 px).
+    SearchAlbumTile(usize),
+    /// Плитка сохранённого релиза в «Избранном» (256 px).
+    SavedAlbum(usize),
     /// Страница исполнителя, данные из сети: популярный трек (64 px), плитки релизов (256 px).
     OnlineTop(usize),
     OnlineLatest(usize),

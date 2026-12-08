@@ -38,7 +38,7 @@ impl SearchArtist {
 
 /// Состояние вкладок и ожидания источников.
 pub(super) struct SearchUi {
-    /// 0 «Всё», 1 «Треки», 2 «Исполнители».
+    /// 0 «Всё», 1 «Треки», 2 «Исполнители», 3 «Альбомы».
     pub tab: i32,
     /// Запрос отправлен, и не все источники ответили.
     pub searching: bool,
@@ -155,9 +155,9 @@ impl Presenter {
         }
     }
 
-    /// Вкладка выдачи: 0 «Всё», 1 «Треки», 2 «Исполнители».
+    /// Вкладка выдачи: 0 «Всё», 1 «Треки», 2 «Исполнители», 3 «Альбомы».
     pub fn search_tab_changed(&mut self, tab: i32) {
-        self.search_ui.tab = tab.clamp(0, 2);
+        self.search_ui.tab = tab.clamp(0, 3);
         self.rebuild_search();
     }
 

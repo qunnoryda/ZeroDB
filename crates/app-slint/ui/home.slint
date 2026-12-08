@@ -31,16 +31,20 @@ component CoverAsk {
 }
 
 // Заголовок раздела 32: название (h3), счётчик, шеврон-переключатель; справа ссылка.
+// Появление при открытии экрана — каскадом по enter-index.
 component SectionHead inherits Rectangle {
     in property <string> title;
     in property <string> count;
     in property <bool> toggle: false;
     in property <bool> open: false;
     in property <string> link;
+    in property <int> enter-index: 0;
     callback toggled();
     callback link-clicked();
 
     height: 32px;
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
 
     head := Rectangle {
         x: 0;
@@ -48,6 +52,7 @@ component SectionHead inherits Rectangle {
         height: parent.height;
         border-radius: Layout.radius-s;
         background: root.toggle && head-area.pressed ? Palette.pressed : (root.toggle && head-area.has-hover ? Palette.hover : Palette.canvas);
+        animate background { duration: Motion.hover; easing: linear; }
         accessible-role: button;
         accessible-label: root.title + (root.count != "" ? ", " + root.count : "") + (root.toggle ? (root.open ? ", развёрнуто" : ", свёрнуто") : "");
         accessible-action-default => { if (root.toggle) { root.toggled(); } }
@@ -87,6 +92,7 @@ component SectionHead inherits Rectangle {
         height: parent.height;
         border-radius: Layout.radius-s;
         background: link-area.has-hover ? Palette.hover : Palette.canvas;
+        animate background { duration: Motion.hover; easing: linear; }
         accessible-role: button;
         accessible-label: root.link;
         accessible-action-default => { root.link-clicked(); }
@@ -113,9 +119,10 @@ component SectionHead inherits Rectangle {
     }
 }
 
-// Плитка 144: обложка 128 + название + подпись. Hover — заливка и кнопка «Играть» в углу обложки.
+// Плитка 144: обложка 128 + название + подпись. Hover — подъём обложки с тенью и кнопка «Играть» в углу.
 component HomeTile inherits Rectangle {
     in property <int> index;
+    in property <int> enter-index: 0;
     in property <string> title;
     in property <string> subtitle;
     in property <image> cover;
@@ -130,11 +137,16 @@ component HomeTile inherits Rectangle {
     callback menu-requested(length, length);
     callback cover-requested(int);
 
+    // курсор над плиткой или кнопкой «Играть»
+    property <bool> hot: area.has-hover || play-area.has-hover;
+
     width: 144px;
     height: root.subtitle != "" ? 188px : 168px;
     border-radius: Layout.radius-m;
     background: area.has-hover ? Palette.hover : Palette.canvas;
     animate background { duration: Motion.hover; easing: linear; }
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: button;
     accessible-label: root.title + (root.subtitle != "" ? " — " + root.subtitle : "") + (root.heart ? ", в избранном" : "");
     accessible-action-default => { root.clicked(); }
@@ -154,94 +166,128 @@ component HomeTile inherits Rectangle {
         }
     }
 
-    Cover {
-        x: 8px;
-        y: 8px;
-        width: 128px;
-        height: 128px;
-        source: root.cover;
-        has-image: root.has-cover;
-        radius: 4px;
-        icon-size: 40px;
-        source-mark: root.source;
-    }
-    if !root.has-cover && root.playlist-icon : Rectangle {
-        x: 8px;
-        y: 8px;
-        width: 128px;
-        height: 128px;
-        border-radius: 4px;
-        background: Palette.pressed;
-        Image {
-            source: Icons.list-music;
-            colorize: Palette.secondary;
-            width: 40px;
-            height: 40px;
+    // всё содержимое выезжает снизу при появлении экрана
+    body := Rectangle {
+        width: root.width;
+        height: root.height;
+        y: Motion.entering ? Motion.enter-offset : 0px;
+        animate y { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+
+        // обложка и значки: подъём на lift при наведении
+        art := Rectangle {
+            width: root.width;
+            height: root.height;
+            y: area.has-hover ? -Motion.lift : 0px;
+            animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+
+            // тень под обложкой проявляется при наведении
+            Rectangle {
+                x: 8px;
+                y: 8px;
+                width: 128px;
+                height: 128px;
+                border-radius: 4px;
+                background: Palette.pressed;
+                drop-shadow-color: #00000040;
+                drop-shadow-offset-y: 4px;
+                drop-shadow-blur: area.has-hover ? 14px : 0px;
+                animate drop-shadow-blur { duration: Motion.lift-time; easing: ease-out-quad; }
+            }
+            Cover {
+                x: 8px;
+                y: 8px;
+                width: 128px;
+                height: 128px;
+                source: root.cover;
+                has-image: root.has-cover;
+                radius: 4px;
+                icon-size: 40px;
+                source-mark: root.source;
+            }
+            if !root.has-cover && root.playlist-icon : Rectangle {
+                x: 8px;
+                y: 8px;
+                width: 128px;
+                height: 128px;
+                border-radius: 4px;
+                background: Palette.pressed;
+                Image {
+                    source: Icons.list-music;
+                    colorize: Palette.secondary;
+                    width: 40px;
+                    height: 40px;
+                }
+            }
+            if root.heart : Rectangle {
+                x: 8px + 96px;
+                y: 8px + 8px;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: Palette.surface;
+                Image {
+                    source: Icons.heart-filled;
+                    colorize: Palette.accent;
+                    width: 14px;
+                    height: 14px;
+                }
+            }
+            // кнопка «Играть» появляется снизу-вверх при наведении
+            play-btn := Rectangle {
+                visible: root.show-play;
+                opacity: root.hot ? 1 : 0;
+                x: 8px + 80px;
+                y: 8px + 80px + (root.hot ? 0px : 6px);
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                background: play-area.has-hover ? Palette.accent-hover : Palette.accent;
+                animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+                animate y { duration: Motion.pop; easing: ease-out-quad; }
+                Image {
+                    source: root.playing ? Icons.pause : Icons.play;
+                    colorize: Palette.on-accent;
+                    width: 18px;
+                    height: 18px;
+                }
+                play-area := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.play(); }
+                }
+            }
         }
-    }
-    if root.heart : Rectangle {
-        x: 8px + 96px;
-        y: 8px + 8px;
-        width: 24px;
-        height: 24px;
-        border-radius: 12px;
-        background: Palette.surface;
-        Image {
-            source: Icons.heart-filled;
-            colorize: Palette.accent;
-            width: 14px;
-            height: 14px;
+        Text {
+            x: 8px;
+            y: 8px + 128px + 6px;
+            width: 128px;
+            height: 20px;
+            text: root.title;
+            font-family: Fonts.meta;
+            color: root.playing ? Palette.accent : Palette.text;
+            font-size: Type.body;
+            font-weight: Type.semibold;
+            overflow: elide;
+            vertical-alignment: center;
         }
-    }
-    Rectangle {
-        visible: root.show-play && (area.has-hover || play-area.has-hover);
-        x: 8px + 80px;
-        y: 8px + 80px;
-        width: 40px;
-        height: 40px;
-        border-radius: 20px;
-        background: play-area.has-hover ? Palette.accent-hover : Palette.accent;
-        Image {
-            source: root.playing ? Icons.pause : Icons.play;
-            colorize: Palette.on-accent;
-            width: 18px;
+        if root.subtitle != "" : Text {
+            x: 8px;
+            y: 8px + 128px + 6px + 20px;
+            width: 128px;
             height: 18px;
+            text: root.subtitle;
+            font-family: Fonts.meta;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            overflow: elide;
+            vertical-alignment: center;
         }
-        play-area := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.play(); }
-        }
-    }
-    Text {
-        x: 8px;
-        y: 8px + 128px + 6px;
-        width: 128px;
-        height: 20px;
-        text: root.title;
-        font-family: Fonts.meta;
-        color: root.playing ? Palette.accent : Palette.text;
-        font-size: Type.body;
-        font-weight: Type.semibold;
-        overflow: elide;
-        vertical-alignment: center;
-    }
-    if root.subtitle != "" : Text {
-        x: 8px;
-        y: 8px + 128px + 6px + 20px;
-        width: 128px;
-        height: 18px;
-        text: root.subtitle;
-        font-family: Fonts.meta;
-        color: Palette.secondary;
-        font-size: Type.cap;
-        overflow: elide;
-        vertical-alignment: center;
     }
 }
 
-// Плитка исполнителя 128: круглый аватар 112 + имя.
+// Плитка исполнителя 128: круглый аватар 112 + имя. Hover — подъём аватара.
 component ArtistTile inherits Rectangle {
     in property <int> index;
+    in property <int> enter-index: 0;
     in property <string> name;
     in property <image> cover;
     in property <bool> has-cover: false;
@@ -252,6 +298,9 @@ component ArtistTile inherits Rectangle {
     height: 160px;
     border-radius: Layout.radius-m;
     background: area.has-hover ? Palette.hover : Palette.canvas;
+    animate background { duration: Motion.hover; easing: linear; }
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: button;
     accessible-label: root.name + ", исполнитель";
     accessible-action-default => { root.clicked(); }
@@ -264,55 +313,79 @@ component ArtistTile inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    Rectangle {
-        x: 8px;
-        y: 8px;
-        width: 112px;
-        height: 112px;
-        background: Palette.pressed;
-        if root.has-cover : Image {
-            source: root.cover;
-            width: parent.width;
-            height: parent.height;
-            image-fit: ImageFit.cover;
+    // всё содержимое выезжает снизу при появлении экрана
+    body := Rectangle {
+        width: root.width;
+        height: root.height;
+        y: Motion.entering ? Motion.enter-offset : 0px;
+        animate y { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+
+        Rectangle {
+            x: 8px;
+            y: area.has-hover ? 8px - Motion.lift : 8px;
+            width: 112px;
+            height: 112px;
+            background: Palette.pressed;
+            animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+            // кольцо accent вокруг аватара при наведении (2 px снаружи, едет вместе с аватаром)
+            Rectangle {
+                x: -2px;
+                y: -2px;
+                width: 116px;
+                height: 116px;
+                border-radius: 58px;
+                border-width: area.has-hover ? 2px : 0px;
+                border-color: Palette.accent;
+                animate border-width { duration: Motion.hover; easing: ease-out-quad; }
+            }
+            if root.has-cover : Image {
+                source: root.cover;
+                width: parent.width;
+                height: parent.height;
+                image-fit: ImageFit.cover;
+            }
+            if !root.has-cover : Image {
+                source: Icons.mic;
+                colorize: Palette.secondary;
+                width: 40px;
+                height: 40px;
+            }
+            CircleMask {
+                size: 112px;
+                bg: root.background;
+            }
         }
-        if !root.has-cover : Image {
-            source: Icons.mic;
-            colorize: Palette.secondary;
-            width: 40px;
-            height: 40px;
+        Text {
+            x: 4px;
+            y: 8px + 112px + 8px;
+            width: 120px;
+            height: 20px;
+            text: root.name;
+            font-family: Fonts.meta;
+            color: Palette.text;
+            font-size: Type.body;
+            horizontal-alignment: center;
+            overflow: elide;
+            vertical-alignment: center;
         }
-        CircleMask {
-            size: 112px;
-            bg: root.background;
-        }
-    }
-    Text {
-        x: 4px;
-        y: 8px + 112px + 8px;
-        width: 120px;
-        height: 20px;
-        text: root.name;
-        font-family: Fonts.meta;
-        color: Palette.text;
-        font-size: Type.body;
-        horizontal-alignment: center;
-        overflow: elide;
-        vertical-alignment: center;
     }
 }
 
-// Круглая стрелка 36 поверх ряда исполнителей.
+// Круглая стрелка 36 поверх ряда исполнителей: появляется плавно.
 component RowArrow inherits Rectangle {
     in property <image> icon;
     in property <string> label;
     callback clicked();
+    property <bool> shown: false;
     width: 36px;
     height: 36px;
     border-radius: 18px;
     border-width: 1px;
     border-color: Palette.outline;
     background: a.pressed ? Palette.pressed : (a.has-hover ? Palette.hover : Palette.surface);
+    opacity: root.shown ? 1 : 0;
+    animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+    init => { root.shown = true; }
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
@@ -328,13 +401,17 @@ component RowArrow inherits Rectangle {
     }
 }
 
-// Подвал раскрытого списка: «Показано N из M», «Показать ещё», «Свернуть».
+// Подвал раскрытого списка: «Показано N из M», «Показать ещё», «Свернуть». Появляется плавно.
 component ListFooter inherits Rectangle {
     in property <int> shown;
     in property <int> total;
     callback more();
     callback collapse();
+    property <bool> appeared: false;
     height: 52px;
+    opacity: root.appeared ? 1 : 0;
+    animate opacity { duration: Motion.enter; easing: ease-out-quad; }
+    init => { root.appeared = true; }
     HorizontalLayout {
         padding-left: 12px;
         spacing: 8px;
@@ -468,11 +545,17 @@ export component HomeScreen inherits Rectangle {
             font-size: Type.h2;
             font-weight: Type.semibold;
             vertical-alignment: center;
+            opacity: Motion.entering ? 0 : 1;
+            animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
         }
         SearchField {
             width: root.width - 48px < 280px ? root.width - 48px : Math.min(520px, root.width - 48px);
             x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            // поле «садится» сверху и проявляется первым
+            y: (parent.height - self.height) / 2 + (Motion.entering ? -Motion.enter-offset / 2 : 0px);
+            opacity: Motion.entering ? 0 : 1;
+            animate y { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+            animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
             placeholder: "Поиск по фонотеке и сетевым источникам";
             text <=> root.query;
             edited(t) => {
@@ -532,6 +615,7 @@ export component HomeScreen inherits Rectangle {
                 SectionHead {
                     title: "Недавние плейлисты";
                     link: "Все";
+                    enter-index: 0;
                     link-clicked => { root.show-playlists(); }
                 }
                 HorizontalLayout {
@@ -542,6 +626,7 @@ export component HomeScreen inherits Rectangle {
                         visible: i < root.tiles;
                         width: i < root.tiles ? 144px : 0px;
                         index: i;
+                        enter-index: i + 1;
                         title: p.name;
                         subtitle: "";
                         cover: p.cover;
@@ -561,6 +646,7 @@ export component HomeScreen inherits Rectangle {
                 SectionHead {
                     title: "Исполнители";
                     link: "Все";
+                    enter-index: 1;
                     link-clicked => { root.show-artists(); }
                 }
                 Rectangle {
@@ -585,6 +671,7 @@ export component HomeScreen inherits Rectangle {
                         alignment: start;
                         for a[i] in root.artists : ArtistTile {
                             index: i;
+                            enter-index: i + 2;
                             name: a.name;
                             cover: a.cover;
                             has-cover: a.has-cover;
@@ -618,6 +705,7 @@ export component HomeScreen inherits Rectangle {
                     toggle: true;
                     open: root.liked-open;
                     link: root.liked-open ? "Открыть «Избранное»" : "";
+                    enter-index: 2;
                     toggled => {
                         let opening = !root.liked-open;
                         root.toggle-liked();
@@ -636,6 +724,7 @@ export component HomeScreen inherits Rectangle {
                         visible: i < root.tiles;
                         width: i < root.tiles ? 144px : 0px;
                         index: i;
+                        enter-index: i + 3;
                         title: t.title;
                         subtitle: t.artist;
                         cover: t.cover;
@@ -688,6 +777,7 @@ export component HomeScreen inherits Rectangle {
                     toggle: true;
                     open: root.recent-open;
                     link: root.recent-open ? "Открыть «Историю»" : "";
+                    enter-index: 3;
                     toggled => {
                         let opening = !root.recent-open;
                         root.toggle-recent();
@@ -705,6 +795,7 @@ export component HomeScreen inherits Rectangle {
                         visible: i < root.tiles;
                         width: i < root.tiles ? 144px : 0px;
                         index: i;
+                        enter-index: i + 4;
                         title: t.title;
                         subtitle: t.artist;
                         cover: t.cover;

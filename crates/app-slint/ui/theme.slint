@@ -106,6 +106,38 @@ export global Motion {
     out property <duration> hover: (reduced || scrolling) ? 0ms : 100ms;
     out property <duration> queue-open: reduced ? 0ms : 140ms;
     out property <length> queue-offset: 8px;
+
+    // Анимации появления и переходов. Software-рендерер не умеет scale/rotate — только
+    // opacity, x/y, размеры и цвета. Все анимации — разовые (по событию), без бесконечных циклов.
+    // Появление экрана/блока: прозрачность 0 → 1 и сдвиг на enter-offset снизу вверх.
+    out property <duration> enter: reduced ? 0ms : 320ms;
+    // Быстрое появление мелочей (значки, подсказки, меню).
+    out property <duration> pop: reduced ? 0ms : 180ms;
+    // Раскрытие/сворачивание панелей и разделов (ширина, высота).
+    out property <duration> expand: reduced ? 0ms : 240ms;
+    // Отклик на нажатие (сдвиг на 1px, цвет).
+    out property <duration> press: reduced ? 0ms : 80ms;
+    // Подъём карточки при наведении (сдвиг содержимого на lift вверх).
+    out property <duration> lift-time: (reduced || scrolling) ? 0ms : 160ms;
+    out property <length> lift: reduced ? 0px : 3px;
+    out property <length> enter-offset: reduced ? 0px : 16px;
+    out property <length> slide-offset: reduced ? 0px : 28px;
+
+    // true на один кадр после смены экрана (ставит AppWindow): всё, что привязано к флагу, мгновенно
+    // прячется, а при сбросе в false — выезжает. Элементы, созданные позже (прокрутка), уже видят false
+    // и не анимируются. Шаблон:
+    //   opacity: Motion.entering ? 0 : 1;
+    //   animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(i); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+    in-out property <bool> entering: false;
+
+    // Направление последней смены трека: 1 — вперёд («следующий», конец трека), −1 — назад.
+    // Ставит AppWindow перед next()/previous(); по нему обложка и название уезжают в нужную сторону.
+    in-out property <int> track-dir: 1;
+
+    // Задержка «лесенки» для i-го элемента: не больше 12 шагов, чтобы длинные списки не ждали.
+    pure public function stagger(i: int) -> duration {
+        return Motion.reduced ? 0ms : Math.min(Math.max(i, 0), 12) * 35ms;
+    }
 }
 
 // Смена значения = «запросить обложки видимых строк заново» (после восстановления окна):

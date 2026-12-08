@@ -16,6 +16,7 @@ use crate::media_controls::{MediaSmtc, Playback, TrackMeta};
 use crate::{AlbumData, AppWindow, ArtistData, CoverSync, HistoryRowData, QueueRowData, SearchItemData, TrackRowData, TransferRowData};
 
 mod adapters;
+mod albums_online;
 mod artist_online;
 mod equalizer;
 mod home;
@@ -39,6 +40,10 @@ enum SearchMeta {
     Strip,
     /// Строка вкладки «Исполнители».
     Artist,
+    /// Ряд плиток альбомов вкладки «Всё».
+    AlbumStrip,
+    /// Строка вкладки «Альбомы» (индекс в `albums_online.hits`).
+    Album(usize),
     Record { recording: RecordingId, remote: bool },
     Copy { recording: RecordingId, candidate: CandidateId },
 }
@@ -162,6 +167,8 @@ pub struct Presenter {
     home: home::HomeState,
     /// Онлайн-раздел страницы исполнителя и онлайн-релиз на экране «Альбом».
     online_artist: artist_online::OnlineArtistState,
+    /// Альбомы в поиске и сохранённые релизы (presenter/albums_online.rs).
+    albums_online: albums_online::AlbumsState,
     /// Адаптеры и аккаунты (presenter/adapters.rs).
     adapters: adapters::AdaptersState,
     eq: equalizer::EqState,
@@ -234,6 +241,7 @@ impl Presenter {
             playlists: playlists::PlaylistState::new(ui),
             home: home::HomeState::new(ui),
             online_artist: artist_online::OnlineArtistState::new(ui),
+            albums_online: albums_online::AlbumsState::new(ui),
             adapters: adapters::AdaptersState::new(ui),
             eq: equalizer::EqState::new(ui),
         };
@@ -549,14 +557,14 @@ impl Presenter {
         self.now_cover_key = key.clone();
         ui.set_now_has_cover(false);
         ui.set_now_big_has_cover(false);
+        ui.set_now_has_backdrop(false);
         if let Some(key) = key {
             if let Some((img, _)) = self.request(&key, NOW_COVER_PX, Target::Now) {
                 ui.set_now_cover(img);
                 ui.set_now_has_cover(true);
             }
             if let Some((img, _)) = self.request(&key, NOW_LARGE_COVER_PX, Target::NowLarge) {
-                ui.set_now_cover_big(img);
-                ui.set_now_big_has_cover(true);
+                set_now_big(ui, img, true);
             }
         }
         self.refresh_now_format(ui);
@@ -832,6 +840,9 @@ impl Presenter {
         if let Some(ui) = self.ui() {
             ui.set_search_too_short(false);
         }
+        if retry.is_none() {
+            self.request_search_albums();
+        }
         self.search_ui.searching = true;
         // С чипом одного источника локального батча нет: ждём именно этот источник.
         self.search_ui.pending = match &provider_filter {
@@ -862,6 +873,7 @@ impl Presenter {
     /// Чип источника: тот же запрос с другим фильтром.
     pub fn search_filter_changed(&mut self, filter: i32) {
         self.search_filter = filter;
+        self.reset_search_albums();
         if self.search_query.trim().chars().count() >= MIN_SEARCH_CHARS {
             self.start_search(None);
         }
@@ -1043,9 +1055,24 @@ impl Presenter {
 
         // Исполнители выдачи нужны вкладкам «Всё» (плитки) и «Исполнители».
         self.search_ui.artists = self.collect_search_artists();
+        self.collect_album_hits();
         let tab = self.search_ui.tab;
 
-        if tab == 2 {
+        if tab == 3 {
+            for (i, h) in self.albums_online.hits.iter().enumerate() {
+                let (title, artist, detail, cover) = self.album_hit_view(h);
+                items.push(SearchItemData {
+                    kind: 6,
+                    recording_id: i as i32,
+                    title: title.into(),
+                    artist: artist.into(),
+                    detail: detail.into(),
+                    ..Default::default()
+                });
+                meta.push(SearchMeta::Album(i));
+                covers.push(cover);
+            }
+        } else if tab == 2 {
             for a in self.search_ui.artists.iter().take(search::MAX_ARTIST_ROWS) {
                 items.push(SearchItemData {
                     kind: 4,
@@ -1061,6 +1088,12 @@ impl Presenter {
                 push_search_header(&mut items, &mut meta, &mut covers, "Исполнители");
                 items.push(SearchItemData { kind: 3, ..Default::default() });
                 meta.push(SearchMeta::Strip);
+                covers.push(None);
+            }
+            if tab == 0 && !self.albums_online.hits.is_empty() {
+                push_search_header(&mut items, &mut meta, &mut covers, "Альбомы");
+                items.push(SearchItemData { kind: 5, ..Default::default() });
+                meta.push(SearchMeta::AlbumStrip);
                 covers.push(None);
             }
             if !local.is_empty() {
@@ -1087,6 +1120,7 @@ impl Presenter {
             ui.set_search_searching(searching);
         }
         self.refresh_search_tiles();
+        self.refresh_album_tiles();
         // Выдача короткая — обложки сразу для первых строк.
         for i in 0..self.search_meta.len().min(60) {
             if let Some(key) = self.search_covers[i].clone()
@@ -1565,6 +1599,8 @@ impl Presenter {
                 self.home_target_key(t)
             }
             Target::SearchTile(i) => self.search_tile_key(i),
+            Target::SearchAlbumTile(i) => self.album_tile_key(i),
+            Target::SavedAlbum(i) => self.saved_album_key(i),
             Target::OnlineTop(_) | Target::OnlineLatest(_) | Target::OnlineAlbum(_) => self.online_target_key(t),
         };
         k.map(|k| k.0)
@@ -1619,8 +1655,7 @@ impl Presenter {
             }
             Target::NowLarge => {
                 if let Some(ui) = self.ui() {
-                    ui.set_now_cover_big(img);
-                    ui.set_now_big_has_cover(has);
+                    set_now_big(&ui, img, has);
                 }
             }
             Target::AlbumHeader => {
@@ -1655,6 +1690,8 @@ impl Presenter {
                 self.set_home_image(t, img, has)
             }
             Target::SearchTile(i) => self.set_search_tile_image(i, img, has),
+            Target::SearchAlbumTile(i) => self.set_album_tile_image(i, img, has),
+            Target::SavedAlbum(i) => self.set_saved_album_image(i, img, has),
             Target::OnlineTop(_) | Target::OnlineLatest(_) | Target::OnlineAlbum(_) => self.set_online_image(t, img, has),
         }
     }
@@ -2019,6 +2056,9 @@ impl Presenter {
         let index = current_line_index(&self.lyrics_times, position_ms).map_or(-1, |i| i as i32);
         if index != self.lyrics_index {
             self.lyrics_index = index;
+            let (start, end) = line_bounds(&self.lyrics_times, index);
+            ui.set_lyrics_line_start(start);
+            ui.set_lyrics_line_end(end);
             ui.set_lyrics_index(index);
         }
     }
@@ -2614,12 +2654,18 @@ pub fn history_day(played_at_ms: i64, now: DateTime<Local>) -> String {
 pub fn history_when(h: &HistoryEntry, _now: DateTime<Local>) -> String {
     let Some(utc) = DateTime::from_timestamp_millis(h.played_at_ms) else { return String::new() };
     let time = utc.with_timezone(&Local).format("%H:%M").to_string();
-    match h.track.duration_ms {
+    let mut out = match h.track.duration_ms {
         Some(d) if !h.completed && h.listened_ms > 0 && h.listened_ms < u64::from(d) => {
             format!("{time} · {} из {}", format_duration(Some(h.listened_ms)), format_duration(Some(u64::from(d))))
         }
         _ => time,
+    };
+    // сетевая запись: откуда играла («YouTube Music», «Jamendo»…)
+    if let Some(src) = h.track.source.as_deref().filter(|s| !s.is_empty()) {
+        out.push_str(" · ");
+        out.push_str(src);
     }
+    out
 }
 
 pub fn format_duration(ms: Option<u64>) -> String {
@@ -2678,10 +2724,40 @@ fn pseudo_random(n: usize) -> usize {
     t as usize % n
 }
 
+/// Большая обложка «Сейчас играет» и размытый фон из неё.
+fn set_now_big(ui: &AppWindow, img: Image, has: bool) {
+    let backdrop = if has { crate::backdrop::blurred(&img) } else { None };
+    ui.set_now_has_backdrop(backdrop.is_some());
+    ui.set_now_backdrop(backdrop.unwrap_or_default());
+    ui.set_now_cover_big(img);
+    ui.set_now_big_has_cover(has);
+}
+
+/// Границы строки `index` для караоке-заливки: от её времени до следующей строки, но не дольше
+/// `LINE_MAX_MS` (после последней строки и в длинных проигрышах заливка не растягивается на минуту).
+fn line_bounds(times: &[u64], index: i32) -> (i32, i32) {
+    const LINE_MAX_MS: u64 = 8_000;
+    let Some(&start) = usize::try_from(index).ok().and_then(|i| times.get(i)) else { return (0, 0) };
+    let next = times.get(index as usize + 1).copied().unwrap_or(start + LINE_MAX_MS);
+    let end = next.min(start + LINE_MAX_MS).max(start + 1);
+    (start.min(i32::MAX as u64) as i32, end.min(i32::MAX as u64) as i32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn line_bounds_until_next_line_capped() {
+        let t = [1_000, 3_500, 20_000];
+        assert_eq!(line_bounds(&t, 0), (1_000, 3_500));
+        // длинный проигрыш: не дольше 8 с
+        assert_eq!(line_bounds(&t, 1), (3_500, 11_500));
+        assert_eq!(line_bounds(&t, 2), (20_000, 28_000));
+        assert_eq!(line_bounds(&t, -1), (0, 0));
+        assert_eq!(line_bounds(&t, 9), (0, 0));
+    }
 
     #[test]
     fn durations_and_plurals() {

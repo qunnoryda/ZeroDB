@@ -80,12 +80,25 @@ pub struct OnlineReleaseDetail {
     pub playable: bool,
 }
 
+/// Релиз каталога вместе с исполнителем: строка поиска альбомов и сохранённый («лайкнутый») релиз.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnlineAlbum {
+    pub release: OnlineRelease,
+    pub artist: String,
+}
+
 #[derive(Clone, Debug)]
 pub enum OnlineCommand {
     /// Найти исполнителя по имени: придёт `OnlineEvent::Artist`.
     Artist { name: String },
     /// Треклист релиза: придёт `OnlineEvent::Release`.
     OpenRelease { release_id: u64 },
+    /// Альбомы каталога по запросу поиска: придёт `OnlineEvent::Albums`.
+    SearchAlbums { query: String },
+    /// Сохранить релиз в избранное (без сети): придёт `OnlineEvent::SavedReleases`.
+    SaveRelease(OnlineAlbum),
+    /// Убрать релиз из избранного: придёт `OnlineEvent::SavedReleases`.
+    ForgetRelease { release_id: u64 },
 }
 
 #[derive(Clone, Debug)]
@@ -95,4 +108,8 @@ pub enum OnlineEvent {
     ArtistFailed { query: String, message: String },
     Release(OnlineReleaseDetail),
     ReleaseFailed { release_id: u64, message: String },
+    /// Альбомы по запросу (пусто — ничего не нашли или сеть не ответила).
+    Albums { query: String, albums: Vec<OnlineAlbum> },
+    /// Сохранённые релизы, недавно сохранённые сначала (при старте и после каждого изменения).
+    SavedReleases(Vec<OnlineAlbum>),
 }

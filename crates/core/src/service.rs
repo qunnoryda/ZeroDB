@@ -725,6 +725,7 @@ impl Core {
             online_metadata: self.online_metadata,
         };
         self.emit(e);
+        self.emit_saved_releases();
     }
 
     fn queue_reset(&mut self) {
