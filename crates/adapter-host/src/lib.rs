@@ -29,7 +29,7 @@ pub const TIMEOUT_RESOLVE: Duration = Duration::from_secs(180);
 /// Таймаут `adapter.account.connect` (пользователь входит в браузере).
 pub const TIMEOUT_CONNECT: Duration = Duration::from_secs(300);
 /// Таймаут `adapter.playlist` (большой плейлист листается несколько минут).
-pub const TIMEOUT_PLAYLIST: Duration = Duration::from_secs(120);
+pub const TIMEOUT_PLAYLIST: Duration = Duration::from_secs(600);
 
 /// Код JSON-RPC ошибки «нужен вход в аккаунт».
 const CODE_NEEDS_LOGIN: i64 = -32001;

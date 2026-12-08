@@ -510,6 +510,8 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_playlist_find(|i| with_presenter(move |p| p.playlist_find(i)));
     ui.on_request_playlist_cover(|i| with_presenter(move |p| p.request_playlist_cover(i)));
     ui.on_request_playlist_track_cover(|i| with_presenter(move |p| p.request_playlist_track_cover(i)));
+    ui.on_refresh_playlist(|| with_presenter(|p| p.refresh_playlist()));
+    ui.on_playlist_scrolled(|y| with_presenter(move |p| p.playlist_scrolled(y)));
     ui.on_add_to_playlist(|rec, pid| with_presenter(move |p| p.add_to_playlist(rec, pid)));
     ui.on_add_search_to_playlist(|i, pid| with_presenter(move |p| p.add_search_to_playlist(i, pid)));
     ui.on_import_choose_file(|| {

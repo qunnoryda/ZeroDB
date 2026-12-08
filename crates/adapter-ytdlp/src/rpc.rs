@@ -308,8 +308,42 @@ fn playlist(params: &Value) -> Result<Value, RpcError> {
         deno: ytdlp::deno(),
         ..Default::default()
     };
-    let info = parse_output(&ytdlp::run_opts(&exe, &opts, &url)?)?;
+    let mut info = parse_output(&ytdlp::run_opts(&exe, &opts, &url)?)?;
+    let missing = logic::untitled_entry_urls(&info);
+    if !missing.is_empty() {
+        let full = fetch_full_entries(&exe, &opts, &missing);
+        logic::fill_untitled_entries(&mut info, &full);
+    }
     Ok(logic::playlist_from_info(service, &info))
+}
+
+/// Сколько процессов yt-dlp догружают треки плейлиста одновременно.
+const FILL_WORKERS: usize = 4;
+
+/// Полные данные треков по ссылкам (`-j`, по JSON на строку), в [`FILL_WORKERS`] процессов.
+/// Недоступные треки пропускаются.
+fn fetch_full_entries(exe: &std::path::Path, opts: &Opts, urls: &[String]) -> Vec<Value> {
+    let chunk = urls.len().div_ceil(FILL_WORKERS).max(1);
+    let mut base: Vec<String> =
+        ["-j", "--no-warnings", "--no-progress", "--ignore-errors", "--skip-download"].map(String::from).to_vec();
+    base.extend(opts.cookies.iter().cloned());
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = urls
+            .chunks(chunk)
+            .map(|part| {
+                let mut args = base.clone();
+                args.extend(part.iter().cloned());
+                scope.spawn(move || ytdlp::run_partial(exe, &args).unwrap_or_default())
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .flat_map(|out| {
+                out.lines().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()).collect::<Vec<_>>()
+            })
+            .collect()
+    })
 }
 
 #[cfg(test)]

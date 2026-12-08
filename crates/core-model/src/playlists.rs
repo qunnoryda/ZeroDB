@@ -263,6 +263,9 @@ pub enum PlaylistCommand {
     FindMatches { item_id: PlaylistItemId },
     /// Выбрать другую копию/запись для строки («Другая копия»). Временная запись сохраняется ядром.
     ChooseMatch { item_id: PlaylistItemId, recording_id: RecordingId, candidate_id: Option<CandidateId> },
+    /// Обновить по сети тексты, обложки и исполнителей всех записей плейлиста, по одной записи
+    /// за раз. Повторная команда во время обновления его отменяет. Придут `RefreshProgress`.
+    RefreshMetadata { playlist_id: PlaylistId },
 }
 
 #[derive(Clone, Debug)]
@@ -290,6 +293,9 @@ pub enum PlaylistEvent {
     /// Плейлист сохранён в M3U8 (`ExportM3u`): `written` строк записано, `skipped` — без локального
     /// файла (сетевые копии и «только метаданные»). Ошибка записи приходит как `CoreEvent::Error`.
     Exported { playlist_id: PlaylistId, path: String, written: u32, skipped: u32 },
+    /// Ход `RefreshMetadata`: обработано `done` из `total`. `done == total` — обновление закончено
+    /// (или отменено: тогда `cancelled`).
+    RefreshProgress { playlist_id: PlaylistId, done: u32, total: u32, cancelled: bool },
 }
 
 #[cfg(test)]

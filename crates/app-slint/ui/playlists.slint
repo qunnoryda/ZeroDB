@@ -979,6 +979,14 @@ export component PlaylistScreen inherits Rectangle {
     callback play-next-track(int);
     callback enqueue-track(int);
     callback picker-requested(int, length, length);
+    // «Обновить информацию»: тексты, обложки, исполнители — по очереди для всех треков
+    in property <bool> refreshing: false;
+    in property <int> refresh-done: 0;
+    in property <int> refresh-total: 0;
+    callback refresh-metadata();           // во время обновления — остановить
+    // прокрутка списка: восстанавливается при открытии экрана (после «Сейчас играет»)
+    in property <length> initial-scroll: 0px;
+    callback scroll-changed(length);
 
     background: Palette.canvas;
     clip: true;
@@ -1009,7 +1017,40 @@ export component PlaylistScreen inherits Rectangle {
         }
     }
 
-    init => { keys.focus(); }
+    // прокрутка восстановлена: до этого изменения content-y (раскладка списка) не запоминаются
+    property <bool> scroll-restored: false;
+    property <int> restore-tries: 0;
+    // ждём строк плейлиста (после смены плейлиста они приходят не сразу), затем прокручиваем
+    restore-timer := Timer {
+        interval: 30ms;
+        running: false;
+        triggered => {
+            if (root.tracks.length == 0 && root.restore-tries < 60) {
+                root.restore-tries += 1;
+                return;
+            }
+            self.running = false;
+            let max = Math.max(0px, list.content-height - list.visible-height);
+            list.content-y = -Math.min(root.initial-scroll, max);
+            root.scroll-restored = true;
+        }
+    }
+
+    function restore-scroll() {
+        root.scroll-restored = false;
+        root.restore-tries = 0;
+        restore-timer.running = true;
+    }
+
+    init => {
+        keys.focus();
+        root.restore-scroll();
+    }
+
+    changed playlist-id => {
+        root.restore-scroll();
+        list.content-y = 0px;
+    }
 
     // выбрать строку и прокрутить её в видимую область (строки по 48)
     function select-row(i: int) {
@@ -1315,6 +1356,16 @@ export component PlaylistScreen inherits Rectangle {
                         enabled: root.tracks.length > 0;
                         clicked => { root.play(true); }
                     }
+                    Button {
+                        text: root.refreshing ? "Стоп · \{root.refresh-done} из \{root.refresh-total}" : "Обновить";
+                        kind: 1;
+                        has-icon: true;
+                        icon: root.refreshing ? Icons.x : Icons.refresh;
+                        width: root.refreshing ? 196px : 136px;
+                        enabled: root.tracks.length > 0;
+                        accessible-label: root.refreshing ? "Остановить обновление информации" : "Обновить информацию о треках: обложки, тексты, исполнители";
+                        clicked => { root.refresh-metadata(); }
+                    }
                     IconButton {
                         size: 36px;
                         icon: Icons.more-horizontal;
@@ -1340,7 +1391,12 @@ export component PlaylistScreen inherits Rectangle {
                 y: 0;
                 width: parent.width;
                 height: parent.height;
-                changed content-y => { Motion.scroll-tick += 1; }
+                changed content-y => {
+                    Motion.scroll-tick += 1;
+                    if (root.scroll-restored) {
+                        root.scroll-changed(-self.content-y);
+                    }
+                }
                 for t[i] in root.tracks : PlTrackRow {
                     width: list.width;
                     wheel-direct: true;

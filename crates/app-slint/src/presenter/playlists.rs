@@ -1,5 +1,6 @@
 //! Плейлисты, импорт и отчёт сопоставления. Контракт — блок «Плейлисты и импорт» в `ui/app.slint`.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -65,6 +66,11 @@ pub(super) struct PlaylistState {
     undo_timer: Timer,
     /// Скрывает сообщение снекбара (`playlist-notice`).
     notice_timer: Timer,
+    /// Прокрутка списка по плейлистам (в пикселях от начала): экран пересоздаётся после
+    /// «Сейчас играет» и при каждом открытии плейлиста.
+    scroll: HashMap<PlaylistId, f32>,
+    /// Плейлист, для которого идёт «Обновить информацию».
+    refreshing: Option<PlaylistId>,
 }
 
 impl PlaylistState {
@@ -94,6 +100,8 @@ impl PlaylistState {
             pending_remove_pid: None,
             undo_timer: Timer::default(),
             notice_timer: Timer::default(),
+            scroll: HashMap::new(),
+            refreshing: None,
         };
         ui.set_playlists(ModelRc::from(state.tiles.clone()));
         ui.set_recent_playlists(ModelRc::from(state.recent.clone()));
@@ -173,6 +181,18 @@ impl Presenter {
                     text.push_str(&format!(", без локального файла пропущено: {skipped}"));
                 }
                 self.show_playlist_notice(ui, text);
+            }
+            PlaylistEvent::RefreshProgress { playlist_id, done, total, cancelled } => {
+                let running = !cancelled && done < total;
+                self.playlists.refreshing = running.then_some(playlist_id);
+                if self.playlists.opened == Some(playlist_id) {
+                    ui.set_playlist_refreshing(running);
+                    ui.set_playlist_refresh_done(done as i32);
+                    ui.set_playlist_refresh_total(total as i32);
+                    if !running && !cancelled && total > 0 {
+                        self.show_playlist_notice(ui, format!("Информация обновлена: {}", tracks_word(total as usize)));
+                    }
+                }
             }
             PlaylistEvent::MatchOptions { item_id, rows, done } => {
                 if self.playlists.expanded == Some(item_id) {
@@ -338,6 +358,13 @@ impl Presenter {
             self.clear_playlist_detail(ui);
         }
         self.playlists.opened = Some(id);
+        ui.set_playlist_scroll(self.playlists.scroll.get(&id).copied().unwrap_or(0.0));
+        let refreshing = self.playlists.refreshing == Some(id);
+        ui.set_playlist_refreshing(refreshing);
+        if !refreshing {
+            ui.set_playlist_refresh_done(0);
+            ui.set_playlist_refresh_total(0);
+        }
         self.playlists.opened_order.retain(|x| *x != id);
         self.playlists.opened_order.insert(0, id);
         self.refresh_recent();
@@ -356,10 +383,41 @@ impl Presenter {
         ui.set_playlist_review_count(playlist.doubtful_count as i32);
         self.artwork.forget_targets(|t| matches!(t, Target::PlaylistTrack(_)));
         let active = self.active_recording;
-        let data: Vec<PlaylistTrackData> = items.iter().map(|t| playlist_track_data(t, active)).collect();
+        // Тот же плейлист пришёл заново (после изменений): готовые миниатюры строк с той же
+        // обложкой остаются, чтобы список не мигал заглушками.
+        let mut kept: HashMap<PlaylistItemId, (CoverKey, Image)> = HashMap::new();
+        if self.playlists.detail.as_ref().is_some_and(|d| d.id == playlist.id) {
+            for (i, old) in self.playlists.items.iter().enumerate() {
+                if let (Some(key), Some(d)) = (old.cover_key.clone(), self.playlists.tracks.row_data(i))
+                    && d.has_cover
+                {
+                    kept.insert(old.item_id, (key, d.cover));
+                }
+            }
+        }
+        let data: Vec<PlaylistTrackData> = items
+            .iter()
+            .map(|t| {
+                let mut d = playlist_track_data(t, active);
+                if let Some((key, img)) = kept.remove(&t.item_id)
+                    && t.cover_key.as_ref() == Some(&key)
+                {
+                    d.cover = img;
+                    d.has_cover = true;
+                }
+                d
+            })
+            .collect();
+        let reused: Vec<usize> = data.iter().enumerate().filter(|(_, d)| d.has_cover).map(|(i, _)| i).collect();
         self.playlists.tracks.set_vec(data);
         self.playlists.items = items;
         self.playlists.detail = Some(playlist);
+        // Оставленные миниатюры снова привязываем к кешу обложек (вытеснение, обновления).
+        for i in reused {
+            if let Some(key) = self.playlists.items.get(i).and_then(|t| t.cover_key.clone()) {
+                let _ = self.request(&key, ROW_COVER_PX, Target::PlaylistTrack(i));
+            }
+        }
         self.refresh_playlist_covers();
     }
 
@@ -472,6 +530,23 @@ impl Presenter {
         }
         self.artwork.forget_targets(|t| matches!(t, Target::PlaylistTrack(_)));
         self.refresh_playlist_covers();
+    }
+
+    /// «Обновить информацию» открытого плейлиста; во время обновления — остановить.
+    pub fn refresh_playlist(&mut self) {
+        if let Some(pid) = self.playlists.opened {
+            self.send_playlist(PlaylistCommand::RefreshMetadata { playlist_id: pid });
+        }
+    }
+
+    /// Прокрутка списка открытого плейлиста (запоминается до следующего открытия экрана).
+    pub fn playlist_scrolled(&mut self, y: f32) {
+        let Some(pid) = self.playlists.opened else { return };
+        let y = y.max(0.0);
+        self.playlists.scroll.insert(pid, y);
+        if let Some(ui) = self.ui() {
+            ui.set_playlist_scroll(y);
+        }
     }
 
     /// Сохранить плейлист в M3U8 (путь выбран в диалоге).

@@ -64,7 +64,7 @@ const GENIUS_MIN_SCORE: f32 = 0.75;
 /// Сколько вариантов запроса максимум отдаём в сеть за одно задание.
 const MAX_VARIANTS: usize = 6;
 /// Сколько лучших вариантов запроса текста опрашиваем параллельно (каждый — по всем источникам).
-const LYRICS_VARIANTS: usize = 2;
+const LYRICS_VARIANTS: usize = 3;
 /// Срок ожидания ответов источников текста. Ответ позже срока игнорируется.
 pub const LYRICS_DEADLINE: Duration = Duration::from_secs(8);
 
@@ -135,7 +135,24 @@ fn clean_artist(artist: &str) -> String {
         return String::new();
     }
     let a = a.strip_suffix(" - Topic").or_else(|| a.strip_suffix(" – Topic")).unwrap_or(a);
-    clean_piece(a)
+    // Имена аккаунтов SoundCloud: «lil_peep», «artist.official», «ArtistOfficial», «ArtistVEVO».
+    let spaced = a.replace(['_'], " ");
+    clean_piece(strip_account_suffix(spaced.trim()))
+}
+
+/// Срезает приписки аккаунта в конце имени: «official», «VEVO», «(Official)» — слитно или
+/// через пробел/точку/дефис. Имя целиком из приписки не трогаем.
+fn strip_account_suffix(a: &str) -> &str {
+    let lower = a.to_ascii_lowercase();
+    for suffix in ["(official)", "[official]", "official", "vevo"] {
+        if lower.len() > suffix.len() && lower.ends_with(suffix) {
+            let head = a[..a.len() - suffix.len()].trim_end_matches([' ', '.', '-', '|']);
+            if !head.is_empty() {
+                return head;
+            }
+        }
+    }
+    a
 }
 
 /// Отрезает хвост « | …» (часто «| Official Video» или название канала).
@@ -175,6 +192,17 @@ const NOISE_PHRASES: &[&str] = &[
     "music video",
     "mv",
     "4k",
+    // переделки загрузчиков: текст и обложка у них от оригинала
+    "slowed",
+    "sped up",
+    "speed up",
+    "reverb",
+    "bass boosted",
+    "8d",
+    "nightcore",
+    "unreleased",
+    "leak",
+    "snippet",
 ];
 
 /// Удаляет скобочные группы `(…)` и `[…]`, содержащие шумовую фразу из [`NOISE_PHRASES`].
@@ -225,7 +253,7 @@ fn split_dash(s: &str) -> Option<(&str, &str)> {
 /// убирает обрамление и лишние пробелы.
 fn clean_piece(s: &str) -> String {
     let lower = s.to_ascii_lowercase();
-    let cut = [" feat.", " feat ", " ft.", " ft ", " featuring "]
+    let cut = [" feat.", " feat ", " ft.", " ft ", " featuring ", " w/ "]
         .iter()
         .filter_map(|p| lower.find(p))
         .min()
@@ -310,6 +338,10 @@ pub trait MetadataSource: Send + Sync {
     fn genius_lyrics(&self, url: &str) -> anyhow::Result<Option<String>>;
     /// Скачивает изображение по URL из ответа сервиса.
     fn download(&self, url: &str) -> anyhow::Result<Option<Vec<u8>>>;
+    /// Адрес обложки по ссылке на страницу трека (oEmbed SoundCloud/YouTube).
+    fn page_thumbnail(&self, _page_url: &str) -> anyhow::Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 /// Боевая реализация поверх клиентов крейта `metadata` (с общими лимитами запросов).
@@ -416,6 +448,9 @@ impl MetadataSource for HttpSource {
     }
     fn download(&self, url: &str) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(self.http.get_image(url)?)
+    }
+    fn page_thumbnail(&self, page_url: &str) -> anyhow::Result<Option<String>> {
+        Ok(metadata::oembed::thumbnail(&self.http, page_url)?)
     }
 }
 
@@ -1099,7 +1134,16 @@ pub enum JobKind {
     /// `queries` — варианты запроса по порядку (см. `title_artist_variants`); берётся первый найденный.
     Lyrics { recording_id: RecordingId, queries: Vec<LyricsQuery>, snapshot: Snapshot },
     /// `background` — номер фонового прохода (None для срочного задания). `want` — что искать.
-    Cover { recording_id: RecordingId, queries: Vec<TrackQuery>, snapshot: Snapshot, background: Option<u64>, want: Want },
+    /// `page_url` — страница трека на SoundCloud/YouTube: если каталоги обложки не дали, берём
+    /// обложку страницы (oEmbed) как временную.
+    Cover {
+        recording_id: RecordingId,
+        queries: Vec<TrackQuery>,
+        snapshot: Snapshot,
+        background: Option<u64>,
+        want: Want,
+        page_url: Option<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -1127,6 +1171,9 @@ pub enum EnrichResult {
 #[derive(Default)]
 struct Queues {
     urgent: VecDeque<Job>,
+    /// Пакетное обновление (плейлист): после срочных, раньше фонового прохода; не очищается
+    /// перезапуском фонового прохода.
+    batch: VecDeque<Job>,
     background: VecDeque<Job>,
     closed: bool,
 }
@@ -1187,10 +1234,23 @@ impl Enricher {
         self.shared.ready.notify_one();
     }
 
-    /// Устанавливает эпоху: задания прежней эпохи не выполняются. Фоновая очередь очищается.
+    /// Ставит задание пакетного обновления (см. [`Queues::batch`]).
+    pub fn submit_batch(&self, job: Job) {
+        let mut q = self.shared.lock();
+        if q.closed {
+            return;
+        }
+        q.batch.push_back(job);
+        drop(q);
+        self.shared.ready.notify_one();
+    }
+
+    /// Устанавливает эпоху: задания прежней эпохи не выполняются. Фоновая и пакетная очереди очищаются.
     pub fn set_epoch(&self, epoch: u64) {
         self.shared.epoch.store(epoch, AtomicOrdering::SeqCst);
-        self.shared.lock().background.clear();
+        let mut q = self.shared.lock();
+        q.background.clear();
+        q.batch.clear();
     }
 
     /// Снимает все ещё не начатые фоновые задания.
@@ -1232,6 +1292,9 @@ fn worker_loop(
                 if let Some(j) = q.urgent.pop_front() {
                     break j;
                 }
+                if let Some(j) = q.batch.pop_front() {
+                    break j;
+                }
                 if let Some(j) = q.background.pop_front() {
                     break j;
                 }
@@ -1253,7 +1316,7 @@ fn run_job(source: &Arc<dyn MetadataSource>, store: &CoverStore, caa: &mut CaaMe
             let (outcome, cache) = run_lyrics(source, &queries, &snapshot, LYRICS_DEADLINE);
             EnrichResult::Lyrics { epoch, recording_id, outcome, cache }
         }
-        JobKind::Cover { recording_id, queries, snapshot, background, want } => {
+        JobKind::Cover { recording_id, queries, snapshot, background, want, page_url } => {
             let mut found = CoverFound::default();
             let mut cache = Vec::new();
             for query in &queries {
@@ -1264,10 +1327,21 @@ fn run_job(source: &Arc<dyn MetadataSource>, store: &CoverStore, caa: &mut CaaMe
                     break;
                 }
             }
+            if want.cover && found.cover.is_none() && let Some(page) = page_url.as_deref() {
+                found.cover = page_cover(source.as_ref(), store, page);
+            }
             found.cache = cache;
             EnrichResult::Cover { epoch, recording_id, background, found }
         }
     }
+}
+
+/// Обложка со страницы трека (SoundCloud/YouTube, oEmbed). Сохраняется как обложка из выдачи
+/// поиска: позже её заменит найденная в каталогах.
+fn page_cover(src: &dyn MetadataSource, store: &CoverStore, page_url: &str) -> Option<StoredCover> {
+    let url = attempt("oEmbed", src.page_thumbnail(page_url)).flatten()?;
+    let bytes = attempt("обложка страницы", src.download(&url)).flatten();
+    store_image(store, bytes, storage::SEARCH_COVER_SOURCE)
 }
 
 /// Свежесть записи кеша: моложе 30 дней относительно `now_ms`.
@@ -1307,6 +1381,18 @@ mod tests {
 
     fn has(v: &[(String, String)], t: &str, a: &str) -> bool {
         v.iter().any(|(x, y)| x == t && y == a)
+    }
+
+    #[test]
+    fn variants_clean_soundcloud_accounts_and_remakes() {
+        let v = title_artist_variants("Star Shopping (slowed + reverb)", "lil_peep_official");
+        assert_eq!(v[0], ("Star Shopping".to_owned(), "lil peep".to_owned()), "{v:?}");
+        let v = title_artist_variants("Song w/ Friend [prod. by X]", "ArtistVEVO");
+        assert_eq!(v[0], ("Song".to_owned(), "Artist".to_owned()), "{v:?}");
+        let v = title_artist_variants("Song", "Band.Official");
+        assert_eq!(v[0], ("Song".to_owned(), "Band".to_owned()), "{v:?}");
+        // имя целиком из приписки не трогаем
+        assert_eq!(title_artist_variants("Song", "Official")[0].1, "Official");
     }
 
     #[test]

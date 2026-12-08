@@ -244,6 +244,10 @@ export component AppWindow inherits Window {
     in property <int> playlist-review-count: 0;
     in property <[image]> playlist-covers;  // 0–4 обложки: 4 — мозаика, 1–3 — первая, 0 — заглушка
     in property <[PlaylistTrackData]> playlist-tracks;
+    in property <bool> playlist-refreshing: false;   // идёт «Обновить информацию» открытого плейлиста
+    in property <int> playlist-refresh-done: 0;
+    in property <int> playlist-refresh-total: 0;
+    in property <length> playlist-scroll: 0px;       // запомненная прокрутка открытого плейлиста
     // мастер импорта (модальное окно поверх текущей страницы)
     in-out property <bool> import-open: false;
     // ---------- Импорт из YouTube / SoundCloud (адаптер)
@@ -407,6 +411,8 @@ export component AppWindow inherits Window {
     callback playlist-find(int);            // playlist-tracks[index] «Только метаданные» → отчёт, вкладка «Не найдено», панель открыта
     callback request-playlist-cover(int);   // playlists[index]
     callback request-playlist-track-cover(int); // playlist-tracks[index]
+    callback refresh-playlist();            // открытый плейлист: обновить информацию (повторно — остановить)
+    callback playlist-scrolled(length);     // прокрутка открытого плейлиста (запоминается в Rust)
     callback add-to-playlist(int, int);     // recording-id, playlist id (-1 — новый плейлист с этим треком)
     callback add-search-to-playlist(int, int); // search-items[index] (запись или копия), playlist id (-1 — новый)
     callback import-choose-file();          // Rust открывает диалог, заполняет import-file и import-name
@@ -977,6 +983,12 @@ export component AppWindow inherits Window {
                 play-next-track(id) => { root.play-next-track(id); }
                 enqueue-track(id) => { root.enqueue-track(id); }
                 picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
+                refreshing: root.playlist-refreshing;
+                refresh-done: root.playlist-refresh-done;
+                refresh-total: root.playlist-refresh-total;
+                refresh-metadata => { root.refresh-playlist(); }
+                initial-scroll: root.playlist-scroll;
+                scroll-changed(y) => { root.playlist-scrolled(y); }
             }
 
             if root.page == 12 : ImportReportScreen {

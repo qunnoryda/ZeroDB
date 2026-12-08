@@ -6,7 +6,7 @@
 //!    и отдаёт их рабочему потоку (`import_match::match_all`): 500 строк не держат актор.
 //! 3. `ImportMsg::Matched` — запись плейлиста, строк «только метаданные» и `track_mappings`, отчёт.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -55,6 +55,19 @@ pub(super) struct PlaylistState {
     /// Поиск вариантов для строки отчёта.
     match_search: Option<(SearchRequestId, PlaylistItemId)>,
     next_search: u64,
+    /// Обновление метаданных плейлиста (`RefreshMetadata`).
+    pub(super) refresh: Option<PlaylistRefresh>,
+}
+
+/// Обновление метаданных плейлиста: записи обрабатываются по одной — следующая ставится,
+/// когда пришли ответы о тексте и обложке текущей.
+pub(super) struct PlaylistRefresh {
+    pub(super) playlist_id: PlaylistId,
+    pub(super) queue: VecDeque<RecordingId>,
+    pub(super) total: u32,
+    pub(super) done: u32,
+    /// Текущая запись и сколько ответов обогащения от неё ещё ждём.
+    pub(super) current: Option<(RecordingId, u8)>,
 }
 
 /// Строка файла в `playlist_items.raw_import_ref` (JSON).
@@ -183,6 +196,102 @@ impl Core {
             P::ChooseMatch { item_id, recording_id, candidate_id } => {
                 self.choose_match(item_id, recording_id, candidate_id)
             }
+            P::RefreshMetadata { playlist_id } => self.start_playlist_refresh(playlist_id),
+        }
+    }
+
+    // ------------------------------------------------------------------ обновление метаданных
+
+    /// Начать обновление плейлиста; повторная команда для того же плейлиста — отмена.
+    fn start_playlist_refresh(&mut self, playlist_id: PlaylistId) {
+        if let Some(r) = self.playlists.refresh.take() {
+            self.emit_playlist(PlaylistEvent::RefreshProgress {
+                playlist_id: r.playlist_id,
+                done: r.done,
+                total: r.total,
+                cancelled: true,
+            });
+            if r.playlist_id == playlist_id {
+                return;
+            }
+        }
+        if !self.online_metadata {
+            return self.error("Обновление недоступно: поиск метаданных в сети выключен в настройках");
+        }
+        let tracks = match self.db.playlist_tracks(playlist_id) {
+            Ok(t) => t,
+            Err(e) => return self.error(format!("Плейлист не прочитан: {e}")),
+        };
+        let mut queue: VecDeque<RecordingId> = VecDeque::with_capacity(tracks.len());
+        for t in &tracks {
+            if !queue.contains(&t.recording_id) {
+                queue.push_back(t.recording_id);
+            }
+        }
+        let total = queue.len() as u32;
+        self.emit_playlist(PlaylistEvent::RefreshProgress { playlist_id, done: 0, total, cancelled: false });
+        if total == 0 {
+            return;
+        }
+        self.playlists.refresh = Some(PlaylistRefresh { playlist_id, queue, total, done: 0, current: None });
+        self.pump_playlist_refresh();
+    }
+
+    /// Ставит задания для следующей записи, если текущая обработана.
+    pub(super) fn pump_playlist_refresh(&mut self) {
+        loop {
+            let Some(r) = self.playlists.refresh.as_mut() else { return };
+            if r.current.is_some() {
+                return;
+            }
+            let Some(id) = r.queue.pop_front() else {
+                let (playlist_id, total) = (r.playlist_id, r.total);
+                self.playlists.refresh = None;
+                self.emit_playlist(PlaylistEvent::RefreshProgress { playlist_id, done: total, total, cancelled: false });
+                // Новые названия, обложки и исполнители — в открытом плейлисте и в списках.
+                self.playlist_changed(playlist_id);
+                self.flush_library_lists(true);
+                return;
+            };
+            let jobs = self.submit_refresh_jobs(id);
+            let Some(r) = self.playlists.refresh.as_mut() else { return };
+            if jobs > 0 {
+                r.current = Some((id, jobs));
+                return;
+            }
+            r.done += 1;
+            let (playlist_id, done, total) = (r.playlist_id, r.done, r.total);
+            self.emit_playlist(PlaylistEvent::RefreshProgress { playlist_id, done, total, cancelled: false });
+        }
+    }
+
+    /// Пришёл ответ обогащения о записи: если это текущая запись обновления — учесть его.
+    pub(super) fn playlist_refresh_answer(&mut self, recording_id: RecordingId) {
+        let Some(r) = self.playlists.refresh.as_mut() else { return };
+        let Some((id, left)) = r.current.as_mut() else { return };
+        if *id != recording_id {
+            return;
+        }
+        *left = left.saturating_sub(1);
+        if *left > 0 {
+            return;
+        }
+        r.current = None;
+        r.done += 1;
+        let (playlist_id, done, total) = (r.playlist_id, r.done, r.total);
+        self.emit_playlist(PlaylistEvent::RefreshProgress { playlist_id, done, total, cancelled: false });
+        self.pump_playlist_refresh();
+    }
+
+    /// Сеть выключили или ядро сбросило очередь обогащения: обновление прерывается.
+    pub(super) fn cancel_playlist_refresh(&mut self) {
+        if let Some(r) = self.playlists.refresh.take() {
+            self.emit_playlist(PlaylistEvent::RefreshProgress {
+                playlist_id: r.playlist_id,
+                done: r.done,
+                total: r.total,
+                cancelled: true,
+            });
         }
     }
 

@@ -76,6 +76,19 @@ pub fn run(exe: &Path, args: &[String]) -> Result<String, RpcError> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Как [`run`], но с `--ignore-errors`: ненулевой код при непустом stdout — частичный успех
+/// (часть ссылок недоступна), возвращаем то, что получено.
+pub fn run_partial(exe: &Path, args: &[String]) -> Result<String, RpcError> {
+    let out = run_raw(exe, args)
+        .map_err(|e| RpcError::new(GENERAL, format!("не удалось запустить yt-dlp: {e}")))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status.success() || !stdout.trim().is_empty() {
+        return Ok(stdout);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    Err(crate::logic::classify(&stderr))
+}
+
 /// Прошёл ли вызов с кодом 0 (ошибка запуска — тоже «нет»).
 pub fn succeeds(exe: &Path, args: &[String]) -> bool {
     run_raw(exe, args).is_ok_and(|o| o.status.success())

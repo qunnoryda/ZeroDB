@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 if (-not $NoBuild) {
     Push-Location $repo
-    cargo build --release -p app-slint
+    cargo build --release -p app-slint -p adapter-ytdlp
     if ($LASTEXITCODE -ne 0) { throw "сборка не удалась" }
     Pop-Location
 }
@@ -32,6 +32,14 @@ for ($try = 1; ; $try++) {
     }
 }
 $exe = Join-Path $dir 'phonotheque.exe'
+
+# Адаптер YouTube/SoundCloud (если его поставил установщик): обновляем вместе с плеером.
+$adapterDir = Join-Path $dir 'adapters\ytdlp'
+$adapterSrc = Join-Path $repo 'target\release\zerodb-ytdlp.exe'
+if ((Test-Path $adapterDir) -and (Test-Path $adapterSrc)) {
+    Copy-Item $adapterSrc (Join-Path $adapterDir 'zerodb-ytdlp.exe') -Force
+    Write-Host "Адаптер: $(Join-Path $adapterDir 'zerodb-ytdlp.exe')"
+}
 
 $shell = New-Object -ComObject WScript.Shell
 $targets = @(

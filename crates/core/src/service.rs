@@ -553,13 +553,7 @@ impl Core {
                     }
                     let events = self.remote.on_outcome(&self.db, outcome);
                     self.emit_all(events);
-                    for (recording_id, key) in self.remote.take_promoted_covers() {
-                        match self.db.set_recording_cover(recording_id, &key.0, 0, storage::SEARCH_COVER_SOURCE) {
-                            Ok(true) => self.cover_applied(recording_id, key.0),
-                            Ok(false) => {}
-                            Err(e) => log::warn!("обложка из выдачи не сохранена: {e}"),
-                        }
-                    }
+                    self.apply_promoted_covers();
                 }
                 Msg::SourceTest(outcome) => {
                     let events = self.sources.on_test_outcome(outcome);
@@ -1591,6 +1585,26 @@ impl Core {
         }
     }
 
+    /// Докачанные миниатюры выдачи для сохранённых записей без обложки: в БД и в интерфейс.
+    fn apply_promoted_covers(&mut self) {
+        let ready = self.remote.take_promoted_covers();
+        let mut changed = false;
+        for (recording_id, key) in ready {
+            match self.db.set_recording_cover(recording_id, &key.0, 0, storage::SEARCH_COVER_SOURCE) {
+                Ok(true) => {
+                    self.cover_applied(recording_id, key.0);
+                    changed = true;
+                }
+                Ok(false) => {}
+                Err(e) => log::warn!("обложка из выдачи не сохранена: {e}"),
+            }
+        }
+        // Плитка плейлиста берёт обложку первой записи: список плейлистов присылаем заново.
+        if changed {
+            self.send_playlists();
+        }
+    }
+
     /// Плейлист сервиса получен: треки сохраняются как сетевые записи, создаётся плейлист ZeroDB.
     fn finish_adapter_import(
         &mut self,
@@ -1606,17 +1620,29 @@ impl Core {
             }
             Ok(dump) => {
                 let mut items = Vec::with_capacity(dump.tracks.len());
+                let mut covers: Vec<(RecordingId, String)> = Vec::new();
                 for t in &dump.tracks {
                     let (rec, cand) = crate::adapters::import_rows(&adapter_id, &service, &title_svc, t);
                     match self.db.promote_remote(None, Some(&rec), std::slice::from_ref(&cand)) {
-                        Ok(p) => items.push(storage::NewPlaylistItem {
-                            recording_id: p.recording_id,
-                            preferred_candidate_id: p.candidates.first().copied(),
-                            source_key: None,
-                            raw_import_ref: t.page_url.clone(),
-                        }),
+                        Ok(p) => {
+                            if let Some(url) = t.cover_url.as_deref().filter(|u| u.starts_with("https://")) {
+                                covers.push((p.recording_id, url.to_owned()));
+                            }
+                            items.push(storage::NewPlaylistItem {
+                                recording_id: p.recording_id,
+                                preferred_candidate_id: p.candidates.first().copied(),
+                                source_key: None,
+                                raw_import_ref: t.page_url.clone(),
+                            });
+                        }
                         Err(e) => log::warn!("трек импорта не сохранён: {e}"),
                     }
+                }
+                // Обложки треков из выдачи сервиса (у SoundCloud без обложки — аватар автора).
+                if !covers.is_empty() {
+                    let pid = core_model::adapter_provider_id(&adapter_id, &service);
+                    self.remote.fetch_saved_covers(&pid, &title_svc, covers);
+                    self.apply_promoted_covers();
                 }
                 let name = if dump.title.trim().is_empty() { format!("Из {title_svc}") } else { dump.title.trim().to_owned() };
                 match self.db.create_playlist(&name, PlaylistKind::Imported, None) {
@@ -2006,6 +2032,7 @@ impl Core {
         self.save_setting("metadata.online", if enabled { "1" } else { "0" });
         self.enrich_epoch += 1;
         self.enricher.set_epoch(self.enrich_epoch);
+        self.cancel_playlist_refresh();
         self.restart_background_pass();
         if enabled && let Some(id) = self.queue.active().map(|e| e.recording_id) {
             self.on_track_started(id);
@@ -2058,7 +2085,26 @@ impl Core {
         }
     }
 
+    /// Задания обновления плейлиста для записи (текст и обложка мимо кеша, в пакетную очередь).
+    /// Возвращает, сколько заданий поставлено (сколько ответов ждать).
+    fn submit_refresh_jobs(&mut self, id: RecordingId) -> u8 {
+        let Some(meta) = self.recording_meta(id) else { return 0 };
+        let mut jobs = 0;
+        self.enricher.submit_batch(self.lyrics_job(&meta, true));
+        jobs += 1;
+        if let Some(job) = self.cover_job(&meta, true, None) {
+            self.enricher.submit_batch(job);
+            jobs += 1;
+        }
+        jobs
+    }
+
     fn request_lyrics(&mut self, meta: &RecordingMeta, force: bool) {
+        let job = self.lyrics_job(meta, force);
+        self.enricher.submit(job, true);
+    }
+
+    fn lyrics_job(&self, meta: &RecordingMeta, force: bool) -> Job {
         let queries: Vec<LyricsQuery> = title_artist_variants(&meta.title, &meta.artist)
             .into_iter()
             .map(|(title, artist)| LyricsQuery {
@@ -2070,23 +2116,30 @@ impl Core {
             .collect();
         let keys: Vec<_> = queries.iter().flat_map(lyrics_cache_keys).collect();
         let snapshot = if force { Snapshot::new() } else { self.snapshot_for(&keys) };
-        let job = Job {
-            epoch: self.enrich_epoch,
-            kind: JobKind::Lyrics { recording_id: meta.recording_id, queries, snapshot },
-        };
-        self.enricher.submit(job, true);
+        Job { epoch: self.enrich_epoch, kind: JobKind::Lyrics { recording_id: meta.recording_id, queries, snapshot } }
     }
 
     /// `background` — номер прохода для фонового задания; None — срочное (текущий трек).
     /// Ставит задание обложки и/или определения исполнителя. Возвращает false, если делать нечего:
     /// у записи уже есть обложка и исполнитель известен.
     fn request_cover(&mut self, meta: &RecordingMeta, force: bool, background: Option<u64>) -> bool {
+        match self.cover_job(meta, force, background) {
+            Some(job) => {
+                self.enricher.submit(job, background.is_none());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Задание обложки и/или определения исполнителя; None — делать нечего.
+    fn cover_job(&self, meta: &RecordingMeta, force: bool, background: Option<u64>) -> Option<Job> {
         let want = Want {
             cover: meta.cover_key.is_none() || meta.cover_provisional,
             identity: meta.artist == UNKNOWN_ARTIST,
         };
         if !want.cover && !want.identity {
-            return false;
+            return None;
         }
         let queries: Vec<TrackQuery> = title_artist_variants(&meta.title, &meta.artist)
             .into_iter()
@@ -2102,12 +2155,19 @@ impl Core {
             snapshot.extend(self.snapshot_for(&caa_keys));
             snapshot
         };
-        let job = Job {
-            epoch: self.enrich_epoch,
-            kind: JobKind::Cover { recording_id: meta.recording_id, queries, snapshot, background, want },
+        // Трек SoundCloud/YouTube без обложки: если каталоги ничего не дадут, возьмём обложку страницы.
+        let page_url = if meta.cover_key.is_none() {
+            self.db.recording_page_url(meta.recording_id).unwrap_or_else(|e| {
+                log::warn!("ссылка на страницу трека не прочитана: {e}");
+                None
+            })
+        } else {
+            None
         };
-        self.enricher.submit(job, background.is_none());
-        true
+        Some(Job {
+            epoch: self.enrich_epoch,
+            kind: JobKind::Cover { recording_id: meta.recording_id, queries, snapshot, background, want, page_url },
+        })
     }
 
     /// Свежие (не старше 30 дней) ответы из кеша для ключей задания.
@@ -2149,6 +2209,7 @@ impl Core {
         match result {
             EnrichResult::Lyrics { epoch, recording_id, outcome, cache } => {
                 self.apply_cache(cache);
+                let refresh_answer = epoch == self.enrich_epoch;
                 let current = epoch == self.enrich_epoch
                     && self.online_metadata
                     && self.lyrics_recording == Some(recording_id);
@@ -2172,6 +2233,9 @@ impl Core {
                     }
                 }
                 self.flush_library_lists(false);
+                if refresh_answer {
+                    self.playlist_refresh_answer(recording_id);
+                }
             }
             EnrichResult::Cover { epoch, recording_id, background, found } => {
                 let CoverFound { cover, mb_recording_id, isrc, identity, cache } = found;
@@ -2207,6 +2271,9 @@ impl Core {
                     self.bg_running = false;
                     self.bg_cursor = recording_id.0;
                     self.pump_background();
+                }
+                if current && background.is_none() {
+                    self.playlist_refresh_answer(recording_id);
                 }
             }
         }

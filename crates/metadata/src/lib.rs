@@ -17,6 +17,7 @@ pub mod lrclib;
 pub mod matching;
 pub mod musicbrainz;
 pub mod netease;
+pub mod oembed;
 pub mod ovh;
 pub mod ratelimit;
 

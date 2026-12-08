@@ -786,6 +786,20 @@ impl Db {
         Ok(meta)
     }
 
+    /// Страница записи на SoundCloud или YouTube (ссылка сетевого кандидата), если есть.
+    pub fn recording_page_url(&self, id: RecordingId) -> Result<Option<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT external_url FROM audio_candidates
+             WHERE recording_id = ?1 AND external_url IS NOT NULL AND external_url <> ''
+             ORDER BY id",
+        )?;
+        let urls = stmt.query_map(params![id.0], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(urls.into_iter().find(|u| {
+            let u = u.to_ascii_lowercase();
+            u.contains("soundcloud.com/") || u.contains("youtube.com/") || u.contains("youtu.be/")
+        }))
+    }
+
     /// Первая локальная запись с id > `after` без обложки (для фонового прохода по библиотеке).
     pub fn next_recording_without_cover(&self, after: i64) -> Result<Option<RecordingId>> {
         let id = self

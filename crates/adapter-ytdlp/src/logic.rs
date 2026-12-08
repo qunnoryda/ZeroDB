@@ -310,6 +310,57 @@ pub fn playlist_from_info(service: &str, info: &Value) -> Value {
     json!({"title": title, "tracks": tracks})
 }
 
+/// Ссылки записей плейлиста без названия: плоская выдача SoundCloud для обычных плейлистов
+/// (sets) отдаёт только адрес трека — полные данные надо догрузить отдельно.
+pub fn untitled_entry_urls(info: &Value) -> Vec<String> {
+    info.get("entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|e| !e.is_null() && str_of(e, "title").is_none_or(|t| t.trim().is_empty()))
+        .filter_map(|e| str_of(e, "url").or(str_of(e, "webpage_url")).map(str::to_owned))
+        .take(PLAYLIST_CAP)
+        .collect()
+}
+
+/// Адрес для сопоставления: без схемы, `www.`/`m.`, хвостового `/` и параметров.
+fn url_key(u: &str) -> String {
+    let u = u.trim();
+    let u = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")).unwrap_or(u);
+    let u = u.strip_prefix("www.").or_else(|| u.strip_prefix("m.")).unwrap_or(u);
+    let u = u.split(['?', '#']).next().unwrap_or(u);
+    u.trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// Подставляет догруженные полные записи (`-j` по ссылкам) вместо записей без названия.
+/// Сопоставление по `original_url`/`webpage_url`/`url`; альбом из плоской записи сохраняется.
+pub fn fill_untitled_entries(info: &mut Value, full: &[Value]) {
+    let mut by_url: std::collections::HashMap<String, &Value> = std::collections::HashMap::new();
+    for f in full {
+        for k in ["original_url", "webpage_url", "url"] {
+            if let Some(u) = str_of(f, k) {
+                by_url.entry(url_key(u)).or_insert(f);
+            }
+        }
+    }
+    let Some(entries) = info.get_mut("entries").and_then(Value::as_array_mut) else { return };
+    for e in entries.iter_mut() {
+        if e.is_null() || str_of(e, "title").is_some_and(|t| !t.trim().is_empty()) {
+            continue;
+        }
+        let Some(u) = str_of(e, "url").or(str_of(e, "webpage_url")) else { continue };
+        if let Some(f) = by_url.get(&url_key(u)) {
+            let mut merged = (*f).clone();
+            if merged.get("album").is_none_or(Value::is_null)
+                && let Some(album) = e.get("album").filter(|a| !a.is_null())
+            {
+                merged["album"] = album.clone();
+            }
+            *e = merged;
+        }
+    }
+}
+
 /// Доп. аргументы yt-dlp для плейлиста: не листать дальше [`PLAYLIST_CAP`] записей.
 pub fn playlist_extra() -> Vec<String> {
     vec!["--playlist-end".to_owned(), PLAYLIST_CAP.to_string()]
@@ -361,6 +412,25 @@ pub fn cli_args(opts: &Opts, target: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soundcloud_set_entries_are_filled_from_full_info() {
+        let mut info = json!({"title": "Set", "entries": [
+            {"_type": "url_transparent", "url": "https://soundcloud.com/forss/city-ports", "album": "Soulhack"},
+            {"_type": "url_transparent", "url": "https://soundcloud.com/forss/gone"},
+            {"title": "Ready", "url": "https://soundcloud.com/forss/ready"}
+        ]});
+        assert_eq!(
+            untitled_entry_urls(&info),
+            ["https://soundcloud.com/forss/city-ports", "https://soundcloud.com/forss/gone"]
+        );
+        let full = [json!({"title": "City Ports", "uploader": "Forss", "webpage_url": "https://soundcloud.com/forss/city-ports/"})];
+        fill_untitled_entries(&mut info, &full);
+        let t = playlist_from_info("soundcloud", &info);
+        let titles: Vec<&str> = t["tracks"].as_array().unwrap().iter().map(|x| x["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, ["City Ports", "Ready"]);
+        assert_eq!(t["tracks"][0]["album"], "Soulhack");
+    }
 
     #[test]
     fn split_title_cases() {

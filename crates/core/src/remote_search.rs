@@ -169,8 +169,8 @@ pub struct RemoteSearch {
     /// URL, которые не удалось скачать, и те, что качаются сейчас.
     cover_failed: HashSet<String>,
     cover_inflight: HashSet<String>,
-    /// Запись сохранили, пока её обложка ещё качалась: URL → постоянная запись.
-    promoted_wait: HashMap<String, RecordingId>,
+    /// Запись сохранили, пока её обложка ещё качалась: URL → постоянные записи.
+    promoted_wait: HashMap<String, Vec<RecordingId>>,
     /// Миниатюры для сохранённых записей (докачанные после сохранения или найденные в новой выдаче):
     /// ядро пишет их в БД, если у записи нет обложки ([`Self::take_promoted_covers`]).
     promoted_ready: Vec<(RecordingId, CoverKey)>,
@@ -242,6 +242,27 @@ impl RemoteSearch {
         }
         self.prune();
         rows
+    }
+
+    /// Обложки сохранённых записей по URL из выдачи (импорт плейлиста сервиса): уже скачанные
+    /// сразу попадают в [`Self::take_promoted_covers`], остальные качаются в фоне и придут туда же.
+    pub fn fetch_saved_covers(&mut self, provider_id: &ProviderId, provider_name: &str, items: Vec<(RecordingId, String)>) {
+        let mut fetch = Vec::new();
+        for (rec, url) in items {
+            if let Some(key) = self.cover_cache.get(&url) {
+                self.promoted_ready.push((rec, key.clone()));
+                continue;
+            }
+            if self.cover_failed.contains(&url) {
+                continue;
+            }
+            self.promoted_wait.entry(url.clone()).or_default().push(rec);
+            if self.cover_inflight.insert(url.clone()) {
+                fetch.push(url);
+            }
+        }
+        let request_id = self.session.as_ref().map_or(SearchRequestId(0), |s| s.request_id);
+        self.spawn_covers(request_id, provider_id, provider_name, fetch);
     }
 
     /// Обложки записей, сохранённых до того, как докачалась их миниатюра. Ядро пишет их в БД
@@ -362,10 +383,10 @@ impl RemoteSearch {
     fn on_covers(&mut self, outcome: RemoteOutcome) -> Vec<CoreEvent> {
         for (url, key) in &outcome.covers {
             self.cover_inflight.remove(url);
-            if let Some(rec) = self.promoted_wait.remove(url)
+            if let Some(recs) = self.promoted_wait.remove(url)
                 && let Some(k) = key
             {
-                self.promoted_ready.push((rec, k.clone()));
+                self.promoted_ready.extend(recs.into_iter().map(|rec| (rec, k.clone())));
             }
             match key {
                 Some(k) => {
@@ -560,7 +581,7 @@ impl RemoteSearch {
             },
             None => {
                 if let Some(url) = urls.into_iter().find(|u| !self.cover_failed.contains(u)) {
-                    self.promoted_wait.insert(url.clone(), persistent);
+                    self.promoted_wait.entry(url.clone()).or_default().push(persistent);
                     // строка была ниже первых `COVER_ROWS` — миниатюру ещё никто не качал
                     if !self.cover_inflight.contains(&url)
                         && let Some(request_id) = self.session.as_ref().map(|s| s.request_id)
