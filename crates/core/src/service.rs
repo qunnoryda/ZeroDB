@@ -32,7 +32,9 @@ use crate::sources_cfg::{ConfigSourceBuilder, CredentialStore, KeyringStore, Sou
 use transfer::{DbCacheIndex, TransferEvent};
 use crate::replaygain::{parse_preamp_db, replay_gain_factor, sanitize_preamp_db};
 
+mod online;
 mod playlists;
+use online::OnlineMsg;
 use playlists::{ImportMsg, PlaylistState};
 
 /// Порт плеера: ядро не знает о конкретном аудиодвижке (его подключает app).
@@ -141,6 +143,8 @@ enum Msg {
     Adapter(AdapterMsg),
     /// Источник ответил ссылкой (или файлом) для воспроизведения/фоновой загрузки (`spawn_resolve`).
     Resolved { purpose: ResolvePurpose, candidate: CandidateId, result: Result<FetchSpec, String> },
+    /// Онлайн-данные исполнителя или релиза (`service/online.rs`).
+    Online(OnlineMsg),
 }
 
 /// Зачем запрашивали ссылку у источника.
@@ -372,6 +376,9 @@ struct Core {
     playlists: PlaylistState,
     /// Внешние адаптеры и аккаунты в них.
     adapters: AdaptersRuntime,
+    /// Онлайн-страница исполнителя: HTTP (с ограничением частоты) и уже скачанные обложки.
+    online_http: metadata::Http,
+    online_memo: crate::online::CoverMemo,
 }
 
 impl Core {
@@ -490,6 +497,8 @@ impl Core {
             remote,
             playlists: PlaylistState::default(),
             adapters,
+            online_http: metadata::Http::new(),
+            online_memo: crate::online::CoverMemo::default(),
         }
     }
 
@@ -541,6 +550,13 @@ impl Core {
                     }
                     let events = self.remote.on_outcome(&self.db, outcome);
                     self.emit_all(events);
+                    for (recording_id, key) in self.remote.take_promoted_covers() {
+                        match self.db.set_recording_cover(recording_id, &key.0, 0, storage::SEARCH_COVER_SOURCE) {
+                            Ok(true) => self.cover_applied(recording_id, key.0),
+                            Ok(false) => {}
+                            Err(e) => log::warn!("обложка из выдачи не сохранена: {e}"),
+                        }
+                    }
                 }
                 Msg::SourceTest(outcome) => {
                     let events = self.sources.on_test_outcome(outcome);
@@ -550,6 +566,7 @@ impl Core {
                 Msg::Adapter(AdapterMsg::Playlist { adapter_id, service, result }) => {
                     self.finish_adapter_import(adapter_id, service, result);
                 }
+                Msg::Online(msg) => self.finish_online(msg),
                 Msg::Adapter(msg) => {
                     let (events, changed) = self.adapters.on_msg(msg);
                     if changed {
@@ -916,7 +933,7 @@ impl Core {
                 self.playback_changed();
             }
             C::StartSearch { request_id, query, provider_filter, local_only } => {
-                let events = self.remote.start_search(&self.db, request_id, &query, provider_filter, local_only);
+                let events = self.remote.start_search(&self.db, request_id, &query, provider_filter, local_only, false);
                 self.emit_all(events);
             }
             C::CancelSearch { request_id } => self.remote.cancel(request_id),
@@ -933,6 +950,7 @@ impl Core {
                 self.push_sources();
                 self.emit_all(events);
             }
+            C::Online(cmd) => self.handle_online(cmd),
             C::Adapters(cmd) => {
                 let (events, changed) = self.adapters.handle(&self.db, cmd);
                 if changed {
@@ -2059,7 +2077,10 @@ impl Core {
     /// Ставит задание обложки и/или определения исполнителя. Возвращает false, если делать нечего:
     /// у записи уже есть обложка и исполнитель известен.
     fn request_cover(&mut self, meta: &RecordingMeta, force: bool, background: Option<u64>) -> bool {
-        let want = Want { cover: meta.cover_key.is_none(), identity: meta.artist == UNKNOWN_ARTIST };
+        let want = Want {
+            cover: meta.cover_key.is_none() || meta.cover_provisional,
+            identity: meta.artist == UNKNOWN_ARTIST,
+        };
         if !want.cover && !want.identity {
             return false;
         }

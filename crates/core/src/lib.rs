@@ -3,6 +3,7 @@
 pub mod adapters;
 pub mod downloads;
 pub mod enrich;
+pub mod online;
 pub mod import_match;
 pub mod queue;
 pub mod remote_search;

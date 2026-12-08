@@ -647,7 +647,7 @@ impl Core {
         self.playlists.next_search += 1;
         let request_id = SearchRequestId(MATCH_SEARCH_BASE + self.playlists.next_search);
         self.playlists.match_search = Some((request_id, item_id));
-        let events = self.remote.start_search(&self.db, request_id, &query, None, false);
+        let events = self.remote.start_search(&self.db, request_id, &query, None, false, true);
         self.emit_all(events);
     }
 

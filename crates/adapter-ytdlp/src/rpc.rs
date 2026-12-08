@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use serde_json::{Value, json};
 
 use crate::logic::{self, Opts};
-use crate::{config, deezer, files, mp4, ytdlp};
+use crate::{config, deezer, files, mp4, ytdlp, ytmusic};
 
 pub const NEED_LOGIN: i64 = -32001;
 pub const NOT_FOUND: i64 = -32002;
@@ -100,6 +100,8 @@ fn capabilities() -> Value {
              "collections": false, "playlists": true},
             {"id": "deezer", "title": "Deezer", "account": false, "search": true,
              "collections": false, "playlists": true},
+            {"id": "ytmusic", "title": "YouTube Music", "account": false, "search": true,
+             "collections": false, "playlists": false},
         ],
     })
 }
@@ -111,8 +113,10 @@ fn search(params: &Value) -> Result<Value, RpcError> {
         return Ok(json!({"tracks": []}));
     }
     let limit = logic::search_limit(params.get("limit"));
-    if service == "deezer" {
-        return deezer::search(query, limit);
+    match service {
+        "deezer" => return deezer::search(query, limit),
+        "ytmusic" => return ytmusic::search(query, limit),
+        _ => {}
     }
     let exe = ytdlp::exe()?;
     let cfg = config::load(&config::path());
@@ -142,7 +146,12 @@ fn resolve(params: &Value) -> Result<Value, RpcError> {
         return Err(RpcError::new(NOT_FOUND, "пустой идентификатор"));
     }
     match service {
-        "youtube" => download(&format!("https://www.youtube.com/watch?v={tid}"), "youtube", "youtube-%(id)s"),
+        "youtube" | "ytmusic" => {
+            if !tid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                return Err(RpcError::new(NOT_FOUND, "неверный id видео"));
+            }
+            download(&format!("https://www.youtube.com/watch?v={tid}"), "youtube", &format!("{service}-%(id)s"))
+        }
         "deezer" => resolve_deezer(tid),
         _ => download(tid, service, &format!("{service}-%(id)s")),
     }

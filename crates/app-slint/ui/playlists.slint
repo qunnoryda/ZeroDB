@@ -2,9 +2,9 @@
 // мастер импорта и попап «Добавить в плейлист». Контракт с Rust — в app.slint (не менять здесь).
 
 import { PlaylistTileData, PlaylistTrackData, MatchRowData, MatchOptionData } from "types.slint";
-import { Palette, Layout, Type, Motion, Fmt, Fonts } from "theme.slint";
+import { Palette, Layout, Type, Motion, Fmt, Fonts, TrackCols, CoverSync } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Icon, IconButton, Button } from "components.slint";
+import { Icon, IconButton, Button, Cover } from "components.slint";
 import { TopBar } from "screens.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
@@ -516,7 +516,7 @@ export component PlaylistsScreen inherits Rectangle {
 
 // ---------- 11: Плейлист
 
-// Строка плейлиста 48: ручка 20 · № 32 · название/исполнитель (fill) · альбом 144 · доступность 232 · время 48 · «…» 28.
+// Строка плейлиста 48: ручка 20 · № 32 · обложка 40 · название/исполнитель (fill) · альбом 144 · доступность 232 · время 48 · «…» 28.
 component PlTrackRow inherits Rectangle {
     in property <int> index;
     in property <string> title;
@@ -528,6 +528,11 @@ component PlTrackRow inherits Rectangle {
     in property <bool> playing: false;
     in property <bool> selected: false;
     in property <bool> dragging: false;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    // обложки ещё нет: запросить, когда строка постоит на месте (как в TrackRow)
+    in property <bool> want-cover: false;
+    callback cover-requested(int);
     callback play();
     callback select();
     callback find();
@@ -543,6 +548,29 @@ component PlTrackRow inherits Rectangle {
     property <color> fg: root.unavailable ? Palette.disabled-fg : Palette.text;
     property <bool> press-down: false;
     property <bool> did-drag: false;
+
+    property <int> cover-epoch: CoverSync.epoch;
+    changed cover-epoch => {
+        if (root.want-cover) {
+            cover-timer.restart();
+        }
+    }
+    cover-timer := Timer {
+        interval: 120ms;
+        triggered => {
+            root.cover-requested(root.index);
+        }
+    }
+    init => {
+        if (root.want-cover) {
+            cover-timer.restart();
+        }
+    }
+    changed index => {
+        if (root.want-cover) {
+            cover-timer.restart();
+        }
+    }
 
     height: Layout.row-h;
     background: root.dragging ? Palette.surface : root.row-bg;
@@ -658,6 +686,19 @@ component PlTrackRow inherits Rectangle {
             vertical-alignment: center;
         }
         VerticalLayout {
+            alignment: center;
+            Cover {
+                width: TrackCols.cover;
+                height: TrackCols.cover;
+                source: root.cover;
+                has-image: root.has-cover;
+                icon-size: 16px;
+                radius: 4px;
+                source-mark: root.availability == 1 ? root.source : "";
+                opacity: root.unavailable ? 0.5 : 1;
+            }
+        }
+        VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             Text {
@@ -766,6 +807,11 @@ component PlTableHead inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
+        // под обложку строки
+        Rectangle {
+            min-width: TrackCols.cover;
+            max-width: TrackCols.cover;
+        }
         Text {
             horizontal-stretch: 1;
             text: "Название";
@@ -831,6 +877,7 @@ export component PlaylistScreen inherits Rectangle {
 
     callback back();
     callback undo-remove();
+    callback request-track-cover(int); // tracks[index] — строка постояла на месте без обложки
     callback export-m3u();
     callback rename(string);
     callback delete-confirmed();
@@ -1189,6 +1236,10 @@ export component PlaylistScreen inherits Rectangle {
                     availability: t.availability;
                     source: t.source;
                     playing: t.playing;
+                    cover: t.cover;
+                    has-cover: t.has-cover;
+                    want-cover: !t.has-cover;
+                    cover-requested(idx) => { root.request-track-cover(idx); }
                     selected: i == root.sel;
                     dragging: root.drag-active && root.drag-from == i;
                     play => { root.play-item(i); }

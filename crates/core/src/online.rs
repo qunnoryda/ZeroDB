@@ -1,0 +1,262 @@
+//! Онлайн-данные исполнителя и релизов из публичного API Deezer (без ключа).
+//!
+//! Сеть и загрузка обложек идут в рабочем потоке ([`fetch_artist`], [`fetch_release`]); результат
+//! возвращается ядру. Ядро превращает треки во временные записи поиска (`RemoteSearch::register_tracks`),
+//! чтобы их можно было играть через сервис адаптера `deezer` (звук — с YouTube).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use core_model::{CoverKey, OnlineRelease, ReleaseKind};
+use metadata::{Deezer, DzAlbum, DzTrack, Http};
+use providers::covers::CoverStore;
+use sources::{Actions, License, ProviderKind, RemoteTrack};
+
+/// Популярных треков на странице исполнителя.
+pub const TOP_LIMIT: u32 = 10;
+/// Потоков загрузки обложек.
+const COVER_THREADS: usize = 6;
+
+/// URL обложки → ключ в хранилище (общий для всех запросов, чтобы не качать повторно).
+pub type CoverMemo = Arc<Mutex<HashMap<String, CoverKey>>>;
+
+/// Исполнитель из сети, до регистрации треков в поиске.
+#[derive(Debug)]
+pub struct ArtistFetch {
+    pub query: String,
+    pub name: String,
+    pub picture_key: Option<CoverKey>,
+    pub fans: Option<u64>,
+    pub top: Vec<RemoteTrack>,
+    pub releases: Vec<OnlineRelease>,
+    /// Скачанные обложки (URL → ключ) для треков: ядро подставляет их во временные записи.
+    pub covers: Vec<(String, CoverKey)>,
+}
+
+#[derive(Debug)]
+pub struct ReleaseFetch {
+    pub release: OnlineRelease,
+    pub artist: String,
+    pub tracks: Vec<RemoteTrack>,
+    pub covers: Vec<(String, CoverKey)>,
+}
+
+fn norm(s: &str) -> String {
+    s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Первый исполнитель с тем же именем (без учёта регистра); иначе первый в выдаче.
+pub fn pick_artist<'a>(name: &str, found: &'a [metadata::DzArtist]) -> Option<&'a metadata::DzArtist> {
+    let want = norm(name);
+    found.iter().find(|a| norm(&a.name) == want).or(found.first())
+}
+
+/// Релизы: новые сначала, повторы (одинаковые название и тип — например, explicit и clean) убраны.
+pub fn releases_from(albums: Vec<DzAlbum>) -> Vec<(OnlineRelease, Option<String>)> {
+    let mut out: Vec<(OnlineRelease, Option<String>)> = Vec::new();
+    let mut sorted = albums;
+    sorted.sort_by(|a, b| b.release_date.cmp(&a.release_date));
+    for a in sorted {
+        let kind = ReleaseKind::from_deezer(&a.record_type);
+        if out.iter().any(|(r, _)| r.kind == kind && norm(&r.title) == norm(&a.title)) {
+            continue;
+        }
+        // 250 px хватает плитке (256): страница открывается быстрее, чем с 500 px
+        let url = a.cover_medium.clone().or(a.cover_big.clone()).or(a.cover_xl.clone());
+        out.push((
+            OnlineRelease { id: a.id, title: a.title, kind, release_date: a.release_date, cover_key: None },
+            url,
+        ));
+    }
+    out
+}
+
+/// Трек Deezer → `RemoteTrack` сервиса адаптера `deezer` (id — id трека в Deezer).
+pub fn remote_track(t: &DzTrack) -> RemoteTrack {
+    RemoteTrack {
+        provider: ProviderKind::External,
+        remote_id: t.id.to_string(),
+        title: t.title.clone(),
+        artist: t.artist.clone(),
+        album: t.album_title.clone().filter(|a| !a.trim().is_empty()),
+        duration_ms: (t.duration_s > 0).then(|| u64::from(t.duration_s) * 1000),
+        isrc: t.isrc.clone(),
+        // та же 250 px, что у плиток релизов (одна загрузка на альбом); обогащение потом найдёт крупнее
+        cover_url: t.cover_medium.clone().or(t.cover_big.clone()).or(t.cover_xl.clone()),
+        format: None,
+        bitrate_kbps: None,
+        license: License::default(),
+        actions: Actions { stream: true, download: true, open_source_page: true },
+        page_url: Some(format!("https://www.deezer.com/track/{}", t.id)),
+    }
+}
+
+/// Скачивает обложки по URL параллельно; уже известные берёт из `memo`. Ошибки пропускаются.
+fn fetch_covers(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, urls: Vec<String>) -> HashMap<String, CoverKey> {
+    let mut out = HashMap::new();
+    let mut todo = Vec::new();
+    {
+        let known = memo.lock().unwrap_or_else(|e| e.into_inner());
+        for u in urls {
+            if out.contains_key(&u) || todo.contains(&u) {
+                continue;
+            }
+            match known.get(&u) {
+                Some(k) => {
+                    out.insert(u, k.clone());
+                }
+                None => todo.push(u),
+            }
+        }
+    }
+    let Some(store) = store else { return out };
+    let queue = Mutex::new(todo);
+    let found = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..COVER_THREADS {
+            s.spawn(|| {
+                loop {
+                    let Some(url) = queue.lock().unwrap_or_else(|e| e.into_inner()).pop() else { break };
+                    let key = http
+                        .get_image_as(metadata::Service::Deezer, &url)
+                        .ok()
+                        .flatten()
+                        .and_then(|bytes| store.store(&bytes).ok())
+                        .map(|(key, _)| key);
+                    if let Some(key) = key {
+                        found.lock().unwrap_or_else(|e| e.into_inner()).push((url, key));
+                    }
+                }
+            });
+        }
+    });
+    let found = found.into_inner().unwrap_or_default();
+    let mut known = memo.lock().unwrap_or_else(|e| e.into_inner());
+    for (u, k) in found {
+        known.insert(u.clone(), k.clone());
+        out.insert(u, k);
+    }
+    out
+}
+
+fn err_text(e: impl std::fmt::Display) -> String {
+    format!("Deezer не ответил: {e}")
+}
+
+/// Исполнитель по имени: фото, популярные треки, релизы и их обложки.
+pub fn fetch_artist(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, query: &str) -> Result<ArtistFetch, String> {
+    let dz = Deezer::new(http.clone());
+    let found = dz.search_artist(query).map_err(err_text)?;
+    let artist = pick_artist(query, &found).ok_or_else(|| "Исполнителя нет в каталоге Deezer".to_owned())?.clone();
+    let top = dz.artist_top(artist.id, TOP_LIMIT).map_err(err_text)?;
+    let albums = dz.artist_albums(artist.id).map_err(err_text)?;
+    let releases = releases_from(albums);
+    let top: Vec<RemoteTrack> = top.iter().map(remote_track).collect();
+
+    let picture_url = artist.picture_xl.clone().or(artist.picture_big.clone());
+    let mut urls: Vec<String> = picture_url.iter().cloned().collect();
+    urls.extend(top.iter().filter_map(|t| t.cover_url.clone()));
+    urls.extend(releases.iter().filter_map(|(_, u)| u.clone()));
+    let covers = fetch_covers(http, store, memo, urls);
+
+    let releases = releases
+        .into_iter()
+        .map(|(mut r, url)| {
+            r.cover_key = url.and_then(|u| covers.get(&u).cloned());
+            r
+        })
+        .collect();
+    let track_covers =
+        top.iter().filter_map(|t| t.cover_url.as_ref()).filter_map(|u| covers.get(u).map(|k| (u.clone(), k.clone()))).collect();
+    Ok(ArtistFetch {
+        query: query.to_owned(),
+        name: artist.name,
+        picture_key: picture_url.and_then(|u| covers.get(&u).cloned()),
+        fans: artist.nb_fan,
+        top,
+        releases,
+        covers: track_covers,
+    })
+}
+
+/// Релиз с треклистом и обложкой.
+pub fn fetch_release(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, id: u64) -> Result<ReleaseFetch, String> {
+    let dz = Deezer::new(http.clone());
+    let detail = dz.album(id).map_err(err_text)?.ok_or_else(|| "Релиз не найден".to_owned())?;
+    let (mut release, url) = releases_from(vec![detail.album.clone()]).pop().ok_or_else(|| "Релиз не найден".to_owned())?;
+    let tracks: Vec<RemoteTrack> = detail.tracks.iter().map(remote_track).collect();
+    let covers = fetch_covers(http, store, memo, url.iter().cloned().collect());
+    release.cover_key = url.as_ref().and_then(|u| covers.get(u).cloned());
+    let covers = tracks
+        .iter()
+        .filter_map(|t| t.cover_url.as_ref())
+        .filter_map(|u| covers.get(u).map(|k| (u.clone(), k.clone())))
+        .collect();
+    Ok(ReleaseFetch { release, artist: detail.artist, tracks, covers })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metadata::DzArtist;
+
+    fn artist(id: u64, name: &str) -> DzArtist {
+        DzArtist { id, name: name.into(), picture_big: None, picture_xl: None, nb_fan: None, nb_album: None }
+    }
+
+    fn album(id: u64, title: &str, kind: &str, date: &str) -> DzAlbum {
+        DzAlbum {
+            id,
+            title: title.into(),
+            record_type: kind.into(),
+            release_date: date.into(),
+            cover_medium: Some(format!("c{id}")),
+            cover_big: None,
+            cover_xl: None,
+        }
+    }
+
+    #[test]
+    fn picks_exact_name_first() {
+        let found = [artist(1, "Kino Tribute"), artist(2, "кино"), artist(3, "Кино")];
+        assert_eq!(pick_artist("Кино", &found).unwrap().id, 2);
+        assert_eq!(pick_artist("Unknown", &found).unwrap().id, 1);
+        assert!(pick_artist("x", &[]).is_none());
+    }
+
+    #[test]
+    fn releases_newest_first_without_duplicates() {
+        let r = releases_from(vec![
+            album(1, "Discovery", "album", "2001-03-07"),
+            album(2, "Random Access Memories", "album", "2013-05-17"),
+            album(3, "Discovery", "album", "2001-03-07"),
+            album(4, "Get Lucky", "single", "2013-04-19"),
+        ]);
+        let ids: Vec<u64> = r.iter().map(|(x, _)| x.id).collect();
+        assert_eq!(ids, [2, 4, 1]);
+        assert_eq!(r[1].0.kind, ReleaseKind::Single);
+        assert_eq!(r[0].0.year(), "2013");
+        assert_eq!(r[0].1.as_deref(), Some("c2"));
+    }
+
+    #[test]
+    fn deezer_track_becomes_downloadable_remote_track() {
+        let t = DzTrack {
+            id: 3135556,
+            title: "Harder".into(),
+            artist: "Daft Punk".into(),
+            album_title: Some("Discovery".into()),
+            duration_s: 224,
+            isrc: Some("GBDUW0000059".into()),
+            cover_small: None,
+            cover_medium: Some("m".into()),
+            cover_big: Some("b".into()),
+            cover_xl: None,
+        };
+        let r = remote_track(&t);
+        assert_eq!(r.remote_id, "3135556");
+        assert_eq!(r.duration_ms, Some(224_000));
+        assert_eq!(r.cover_url.as_deref(), Some("m"));
+        assert!(r.actions.download && r.actions.stream);
+    }
+}

@@ -463,6 +463,27 @@ fn set_recording_cover_never_overwrites_and_merges_origin() {
 }
 
 #[test]
+fn search_cover_is_provisional_and_replaced_by_network_cover() {
+    let mut db = db_with_root();
+    let (rid, _) = db.upsert_local_track("/music", &track("/music/a.flac", "A", "X", "Al", Some(1))).unwrap();
+
+    assert!(db.set_recording_cover(rid, &"ab".repeat(32), 0, crate::SEARCH_COVER_SOURCE).unwrap());
+    let meta = db.recording_meta(rid).unwrap().unwrap();
+    assert_eq!(meta.cover_key.as_deref(), Some("ab".repeat(32).as_str()));
+    assert!(meta.cover_provisional);
+    // Вторая миниатюра из поиска не заменяет первую.
+    assert!(!db.set_recording_cover(rid, &"cd".repeat(32), 0, crate::SEARCH_COVER_SOURCE).unwrap());
+
+    // Обложка из сети заменяет миниатюру и сама уже не временная.
+    assert!(db.set_recording_cover(rid, &"ef".repeat(32), 7, "CoverArtArchive").unwrap());
+    let meta = db.recording_meta(rid).unwrap().unwrap();
+    assert_eq!(meta.cover_key.as_deref(), Some("ef".repeat(32).as_str()));
+    assert!(!meta.cover_provisional);
+    assert_eq!(db.metadata_origin(rid).unwrap().as_deref(), Some("tags=LocalFileTags;cover=CoverArtArchive"));
+    assert!(!db.set_recording_cover(rid, &"ab".repeat(32), 0, crate::SEARCH_COVER_SOURCE).unwrap());
+}
+
+#[test]
 fn rescan_keeps_downloaded_cover_and_matched_ids() {
     let mut db = db_with_root();
     let (rid, _) = db.upsert_local_track("/music", &track("/music/a.flac", "A", "X", "Al", Some(1))).unwrap();

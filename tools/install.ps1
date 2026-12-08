@@ -16,10 +16,21 @@ if (-not $NoBuild) {
 $src = Join-Path $repo 'target\release\phonotheque.exe'
 $dir = Join-Path $env:LOCALAPPDATA 'Programs\Phonotheque'
 New-Item -ItemType Directory -Force $dir | Out-Null
-Get-Process phonotheque -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -eq (Join-Path $dir 'phonotheque.exe') } |
-    Stop-Process -Force
-Copy-Item $src (Join-Path $dir 'phonotheque.exe') -Force
+$running = Get-Process phonotheque -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq (Join-Path $dir 'phonotheque.exe') }
+$running | Stop-Process -Force
+# exe освобождается не сразу после Stop-Process: ждём, иначе Copy-Item падает «файл занят».
+$running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+# Даже после выхода процесса exe бывает занят ещё секунду-две (антивирус досматривает файл): повторяем.
+for ($try = 1; ; $try++) {
+    try {
+        Copy-Item $src (Join-Path $dir 'phonotheque.exe') -Force -ErrorAction Stop
+        break
+    } catch {
+        if ($try -ge 20) { throw }
+        Start-Sleep -Milliseconds 500
+    }
+}
 $exe = Join-Path $dir 'phonotheque.exe'
 
 $shell = New-Object -ComObject WScript.Shell

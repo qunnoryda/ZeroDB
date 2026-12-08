@@ -21,7 +21,7 @@ pub mod ovh;
 pub mod ratelimit;
 
 pub use coverart::CoverArtArchive;
-pub use deezer::{Deezer, DzTrack};
+pub use deezer::{Deezer, DzAlbum, DzAlbumDetail, DzArtist, DzTrack};
 pub use error::{MetaError, Result};
 pub use genius::{Genius, GeniusSong};
 pub use http::{Http, Service, USER_AGENT};

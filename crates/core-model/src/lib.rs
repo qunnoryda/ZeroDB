@@ -7,10 +7,12 @@ pub mod live;
 pub mod adapters;
 pub mod playlists;
 pub mod equalizer;
+pub mod online;
 
 pub use adapters::*;
 pub use playlists::*;
 pub use equalizer::*;
+pub use online::*;
 
 // ============================================================================
 // 1. Идентификаторы и версионирование
@@ -453,6 +455,8 @@ pub enum UiCommand {
     Playlist(PlaylistCommand),
     /// Внешние адаптеры и аккаунты в них.
     Adapters(AdapterCommand),
+    /// Онлайн-данные исполнителя и релизов.
+    Online(OnlineCommand),
     /// Корректное завершение ядра.
     Shutdown,
 }
@@ -568,6 +572,8 @@ pub enum CoreEvent {
     Playlist(PlaylistEvent),
     /// Установленные адаптеры, их сервисы и аккаунты.
     AdaptersState { adapters: Vec<AdapterRow> },
+    /// Онлайн-данные исполнителя и релизов.
+    Online(OnlineEvent),
     /// Лайки и плейлисты аккаунта в сервисе адаптера (ответ на `AdapterCommand::Collections`).
     AdapterCollections { adapter_id: String, service: String, result: Result<Vec<CollectionRow>, String> },
     /// Ход импорта плейлиста из сервиса адаптера.

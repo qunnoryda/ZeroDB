@@ -89,6 +89,13 @@ export component AppWindow inherits Window {
     in property <color> artist-band: #E9D1C9;
     in property <[AlbumData]> artist-albums;
     in property <[TrackRowData]> artist-tracks;
+    // Онлайн-раздел страницы исполнителя (Deezer): 0 нет, 1 загрузка, 2 готово, 3 ошибка
+    in property <int> artist-online-state: 0;
+    in property <string> artist-online-text;      // «4,4 млн слушателей на Deezer» или текст ошибки
+    in property <bool> artist-online-playable: false;
+    in property <[TrackRowData]> artist-top;       // популярные треки
+    in property <[AlbumData]> artist-latest;       // последние релизы (до 6)
+    in property <[AlbumData]> artist-lp;           // альбомы
 
     // ---------- Открытый альбом (page 2)
     in property <string> album-title;
@@ -280,6 +287,10 @@ export component AppWindow inherits Window {
     callback request-artist-track-cover(int); // artist-tracks[index]
     callback play-artist(bool);             // треки исполнителя; true = перемешать
     callback play-artist-track(int);        // artist-tracks[index]: очередь = треки исполнителя с этой строки
+    callback play-online-top(int);          // artist-top[index]: очередь = популярные с этой строки
+    callback request-online-top-cover(int); // artist-top[index]
+    callback request-online-release-cover(int, int); // 0 artist-latest / 1 artist-lp, index
+    callback open-online-release(int, int); // 0 artist-latest / 1 artist-lp, index → page 2 (онлайн-релиз)
     callback request-track-cover(int);      // tracks[index] — строка стала видимой (вызывать в init)
     callback request-album-cover(int);      // albums[index]
     callback play-favorite(int);            // favorites[index]: очередь = избранное с этой строки
@@ -636,6 +647,19 @@ export component AppWindow inherits Window {
                 artist-band: root.artist-band;
                 artist-albums: root.artist-albums;
                 artist-tracks: root.artist-tracks;
+                online-state: root.artist-online-state;
+                online-text: root.artist-online-text;
+                online-playable: root.artist-online-playable;
+                online-top: root.artist-top;
+                online-latest: root.artist-latest;
+                online-lp: root.artist-lp;
+                play-online-top(i) => { root.play-online-top(i); }
+                request-online-top-cover(i) => { root.request-online-top-cover(i); }
+                request-online-release-cover(k, i) => { root.request-online-release-cover(k, i); }
+                open-online-release(k, i) => {
+                    root.album-return-page = 9;
+                    root.open-online-release(k, i);
+                }
                 back-page: root.artist-return-page;
                 online-metadata: root.online-metadata;
                 navigate(p) => { root.page = p; }
@@ -881,6 +905,7 @@ export component AppWindow inherits Window {
                 }
                 play(s) => { root.play-playlist(s); }
                 play-item(i) => { root.play-playlist-item(i); }
+                request-track-cover(i) => { root.request-playlist-track-cover(i); }
                 remove-item(i) => { root.remove-playlist-item(i); }
                 move-item(a, b) => { root.move-playlist-item(a, b); }
                 find-item(i) => {

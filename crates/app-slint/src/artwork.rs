@@ -45,6 +45,10 @@ pub enum Target {
     HomeRecent(usize),
     /// Плитка исполнителя на вкладке «Всё» экрана поиска (128 px).
     SearchTile(usize),
+    /// Страница исполнителя, данные из сети: популярный трек (64 px), плитки релизов (256 px).
+    OnlineTop(usize),
+    OnlineLatest(usize),
+    OnlineAlbum(usize),
 }
 
 pub type Key = (String, u16);

@@ -16,6 +16,7 @@ use crate::media_controls::{MediaSmtc, Playback, TrackMeta};
 use crate::{AlbumData, AppWindow, ArtistData, CoverSync, HistoryRowData, QueueRowData, SearchItemData, TrackRowData, TransferRowData};
 
 mod adapters;
+mod artist_online;
 mod equalizer;
 mod home;
 mod playlists;
@@ -159,6 +160,8 @@ pub struct Presenter {
     playlists: playlists::PlaylistState,
     /// Экран «Главная» (presenter/home.rs).
     home: home::HomeState,
+    /// Онлайн-раздел страницы исполнителя и онлайн-релиз на экране «Альбом».
+    online_artist: artist_online::OnlineArtistState,
     /// Адаптеры и аккаунты (presenter/adapters.rs).
     adapters: adapters::AdaptersState,
     eq: equalizer::EqState,
@@ -230,6 +233,7 @@ impl Presenter {
             media: None,
             playlists: playlists::PlaylistState::new(ui),
             home: home::HomeState::new(ui),
+            online_artist: artist_online::OnlineArtistState::new(ui),
             adapters: adapters::AdaptersState::new(ui),
             eq: equalizer::EqState::new(ui),
         };
@@ -340,6 +344,7 @@ impl Presenter {
             }
             CoreEvent::SourcesState { sources } => self.set_sources(&ui, sources),
             CoreEvent::AdaptersState { adapters } => self.set_adapters(&ui, adapters),
+            CoreEvent::Online(e) => self.on_online_event(&ui, e),
             CoreEvent::AdapterCollections { adapter_id, service, result } => {
                 self.svc_import_collections(&ui, &adapter_id, &service, result);
             }
@@ -562,7 +567,8 @@ impl Presenter {
         self.refresh_home_recent_playing();
         let active = self.active_recording.map(|r| r.0 as i32);
         let [home_liked, _] = self.home.song_models();
-        for m in [&self.tracks_model, &self.album_tracks_model, &self.favorites_model, &self.artist_tracks_model, home_liked] {
+        let online_top = self.online_artist.top_model();
+        for m in [&self.tracks_model, &self.album_tracks_model, &self.favorites_model, &self.artist_tracks_model, home_liked, online_top] {
             for i in 0..m.row_count() {
                 let mut d = m.row_data(i).unwrap();
                 let playing = Some(d.recording_id) == active;
@@ -776,6 +782,7 @@ impl Presenter {
         }
         self.active_candidate = self.active_candidate.map(remap);
         self.now_format_requested = self.now_format_requested.map(remap);
+        self.online_promoted(from, to, remap);
         self.rebuild_search();
     }
 
@@ -1554,6 +1561,7 @@ impl Presenter {
                 self.home_target_key(t)
             }
             Target::SearchTile(i) => self.search_tile_key(i),
+            Target::OnlineTop(_) | Target::OnlineLatest(_) | Target::OnlineAlbum(_) => self.online_target_key(t),
         };
         k.map(|k| k.0)
     }
@@ -1643,6 +1651,7 @@ impl Presenter {
                 self.set_home_image(t, img, has)
             }
             Target::SearchTile(i) => self.set_search_tile_image(i, img, has),
+            Target::OnlineTop(_) | Target::OnlineLatest(_) | Target::OnlineAlbum(_) => self.set_online_image(t, img, has),
         }
     }
 
@@ -1679,6 +1688,7 @@ impl Presenter {
             return;
         }
         self.open_album = Some(index);
+        self.leave_online_album();
         self.fill_album(&ui, index);
         ui.set_page(2);
     }
@@ -1737,6 +1747,7 @@ impl Presenter {
         let Some(ui) = self.ui() else { return };
         self.artist_name = Some(name.clone());
         self.set_artist_detail(&ui, Vec::new(), Vec::new());
+        self.request_artist_online(&ui, &name);
         self.core.send(UiCommand::Library(LibraryCommand::OpenArtist { name }));
     }
 
@@ -1752,7 +1763,8 @@ impl Presenter {
         self.artist_cover_key = albums
             .iter()
             .find_map(|a| a.cover_key.clone())
-            .or_else(|| tracks.iter().find_map(|t| t.cover_key.clone()));
+            .or_else(|| tracks.iter().find_map(|t| t.cover_key.clone()))
+            .or_else(|| self.online_artist_picture());
 
         let album_rows: Vec<AlbumData> = albums
             .iter()
@@ -1845,6 +1857,9 @@ impl Presenter {
     }
 
     pub fn play_artist(&self, shuffle: bool) {
+        if self.artist_tracks.is_empty() {
+            return self.play_online_top_all(shuffle);
+        }
         let ids = self.artist_ids();
         let start = if shuffle { pseudo_random(ids.len()) } else { 0 };
         self.play_from(ids, start, shuffle);
@@ -2144,12 +2159,19 @@ impl Presenter {
     }
 
     pub fn play_album_track(&self, index: usize) {
+        if let Some(ids) = self.online_album_ids() {
+            return self.play_from(ids, index, false);
+        }
         if let Some(a) = self.open_album.and_then(|i| self.albums.get(i)) {
             self.play_from(self.ids_from(&a.tracks), index, false);
         }
     }
 
     pub fn play_album(&self, shuffle: bool) {
+        if let Some(ids) = self.online_album_ids() {
+            let start = if shuffle { pseudo_random(ids.len()) } else { 0 };
+            return self.play_from(ids, start, shuffle);
+        }
         if let Some(a) = self.open_album.and_then(|i| self.albums.get(i)) {
             let start = if shuffle { pseudo_random(a.tracks.len()) } else { 0 };
             self.play_from(self.ids_from(&a.tracks), start, shuffle);
@@ -2252,7 +2274,8 @@ impl Presenter {
         }
         self.core.send(UiCommand::Library(LibraryCommand::SetFavorite { recording_id: RecordingId(recording_id), favorite: fav }));
         let [home_liked, home_recent] = self.home.song_models();
-        for m in [&self.tracks_model, &self.album_tracks_model, &self.favorites_model, &self.artist_tracks_model, home_liked, home_recent] {
+        let online_top = self.online_artist.top_model();
+        for m in [&self.tracks_model, &self.album_tracks_model, &self.favorites_model, &self.artist_tracks_model, home_liked, home_recent, online_top] {
             for r in 0..m.row_count() {
                 let mut d = m.row_data(r).unwrap();
                 if d.recording_id as i64 == recording_id {
@@ -2337,6 +2360,7 @@ fn service_label(p: &ProviderId) -> String {
         "youtube" => "YouTube".into(),
         "soundcloud" => "SoundCloud".into(),
         "deezer" => "Deezer".into(),
+        "ytmusic" => "YouTube Music".into(),
         other => {
             let mut c = other.chars();
             c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()

@@ -1,0 +1,98 @@
+//! Онлайн-данные исполнителя и релизов (Deezer, без ключа): фото, популярные треки, релизы.
+//!
+//! Треки приходят строками единого поиска с временными id записей (как выдача поиска): их можно
+//! играть и ставить в очередь, ядро сохранит запись в фонотеку при первом использовании.
+
+use crate::{CoverKey, SearchRecordingRow};
+
+/// Тип релиза.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseKind {
+    Album,
+    Single,
+    Ep,
+    Compilation,
+}
+
+impl ReleaseKind {
+    /// По `record_type` Deezer (`album`, `single`, `ep`, `compile`).
+    pub fn from_deezer(s: &str) -> Self {
+        match s {
+            "single" => Self::Single,
+            "ep" => Self::Ep,
+            "compile" | "compilation" => Self::Compilation,
+            _ => Self::Album,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Album => "Альбом",
+            Self::Single => "Сингл",
+            Self::Ep => "EP",
+            Self::Compilation => "Сборник",
+        }
+    }
+}
+
+/// Релиз исполнителя.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnlineRelease {
+    /// Id релиза в Deezer (для `OnlineCommand::OpenRelease`).
+    pub id: u64,
+    pub title: String,
+    pub kind: ReleaseKind,
+    /// `YYYY-MM-DD`, может быть пустой.
+    pub release_date: String,
+    pub cover_key: Option<CoverKey>,
+}
+
+impl OnlineRelease {
+    /// Год выпуска или пусто.
+    pub fn year(&self) -> &str {
+        self.release_date.get(..4).filter(|y| y.bytes().all(|b| b.is_ascii_digit())).unwrap_or("")
+    }
+}
+
+/// Исполнитель в сети.
+#[derive(Clone, Debug)]
+pub struct ArtistOnline {
+    /// Имя, которое запрашивали (по нему UI сверяет, та ли это страница).
+    pub query: String,
+    /// Имя в каталоге.
+    pub name: String,
+    pub picture_key: Option<CoverKey>,
+    pub fans: Option<u64>,
+    /// Популярные треки (до 10).
+    pub top: Vec<SearchRecordingRow>,
+    /// Все релизы, новые сначала.
+    pub releases: Vec<OnlineRelease>,
+    /// Треки можно слушать: установлен адаптер с сервисом Deezer.
+    pub playable: bool,
+}
+
+/// Релиз с треклистом.
+#[derive(Clone, Debug)]
+pub struct OnlineReleaseDetail {
+    pub release: OnlineRelease,
+    pub artist: String,
+    pub tracks: Vec<SearchRecordingRow>,
+    pub playable: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum OnlineCommand {
+    /// Найти исполнителя по имени: придёт `OnlineEvent::Artist`.
+    Artist { name: String },
+    /// Треклист релиза: придёт `OnlineEvent::Release`.
+    OpenRelease { release_id: u64 },
+}
+
+#[derive(Clone, Debug)]
+pub enum OnlineEvent {
+    Artist(ArtistOnline),
+    /// Исполнителя не нашли или сеть не ответила; `message` — для пользователя.
+    ArtistFailed { query: String, message: String },
+    Release(OnlineReleaseDetail),
+    ReleaseFailed { release_id: u64, message: String },
+}

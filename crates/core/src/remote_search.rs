@@ -169,6 +169,11 @@ pub struct RemoteSearch {
     /// URL, которые не удалось скачать, и те, что качаются сейчас.
     cover_failed: HashSet<String>,
     cover_inflight: HashSet<String>,
+    /// Запись сохранили, пока её обложка ещё качалась: URL → постоянная запись.
+    promoted_wait: HashMap<String, RecordingId>,
+    /// Миниатюры для сохранённых записей (докачанные после сохранения или найденные в новой выдаче):
+    /// ядро пишет их в БД, если у записи нет обложки ([`Self::take_promoted_covers`]).
+    promoted_ready: Vec<(RecordingId, CoverKey)>,
 }
 
 impl RemoteSearch {
@@ -190,7 +195,59 @@ impl RemoteSearch {
             cover_cache: HashMap::new(),
             cover_failed: HashSet::new(),
             cover_inflight: HashSet::new(),
+            promoted_wait: HashMap::new(),
+            promoted_ready: Vec::new(),
         }
+    }
+
+    /// Сервис адаптера с id `service` (например, `deezer`): провайдер и название. `None` — не установлен.
+    pub fn adapter_service(&self, service: &str) -> Option<(ProviderId, String)> {
+        self.sources.iter().find_map(|s| match &s.provider_id {
+            ProviderId::ExternalAdapter { adapter_id } if adapter_id.rsplit('/').next() == Some(service) => {
+                Some((s.provider_id.clone(), s.name.clone()))
+            }
+            _ => None,
+        })
+    }
+
+    /// Треки не из поиска (страница исполнителя, релиз) → временные записи, как строки выдачи:
+    /// их можно играть и ставить в очередь. Уже сохранённые копии показываются своими записями.
+    /// `covers` — скачанные обложки (URL → ключ), они подставляются в строки. Порядок строк — как у треков.
+    pub fn register_tracks(
+        &mut self,
+        db: &Db,
+        tracks: Vec<RemoteTrack>,
+        provider_id: &ProviderId,
+        provider_name: &str,
+        covers: Vec<(String, CoverKey)>,
+    ) -> Vec<SearchRecordingRow> {
+        for (url, key) in covers {
+            self.cover_cache.insert(url, key);
+        }
+        let mut rows = Vec::with_capacity(tracks.len());
+        for track in tracks {
+            // Отдельная «выдача» на трек: треки одного списка не склеиваются в одну запись.
+            let mut session = Session { request_id: SearchRequestId(0), pending: Vec::new(), groups: Vec::new() };
+            let url = track.cover_url.clone();
+            let (mut got, _) = self.absorb(db, &mut session, vec![track], provider_id, provider_name);
+            if let Some(mut row) = got.pop() {
+                if row.cover_key.is_none() {
+                    row.cover_key = url.and_then(|u| self.cover_cache.get(&u).cloned());
+                    if let Some(g) = self.groups.get_mut(&row.recording_id.0) {
+                        g.cover_key.clone_from(&row.cover_key);
+                    }
+                }
+                rows.push(row);
+            }
+        }
+        self.prune();
+        rows
+    }
+
+    /// Обложки записей, сохранённых до того, как докачалась их миниатюра. Ядро пишет их в БД
+    /// (`Db::set_recording_cover` с [`storage::SEARCH_COVER_SOURCE`]) и рассылает `CoverUpdated`.
+    pub fn take_promoted_covers(&mut self) -> Vec<(RecordingId, CoverKey)> {
+        std::mem::take(&mut self.promoted_ready)
     }
 
     /// Каталог обложек: туда складываются миниатюры обложек сетевых результатов.
@@ -218,6 +275,7 @@ impl RemoteSearch {
         query: &str,
         provider_filter: Option<ProviderId>,
         local_only: bool,
+        with_adapters: bool,
     ) -> Vec<CoreEvent> {
         self.session = None;
         // Локальные группы прошлой выдачи уже не нужны; временные живут до вытеснения.
@@ -229,11 +287,12 @@ impl RemoteSearch {
         let remote: Vec<ActiveSource> = if local_only {
             Vec::new()
         } else {
-            // Сервисы адаптеров ищутся только при выбранном чипе.
+            // Сервисы адаптеров ищутся только при выбранном чипе;
+            // `with_adapters` — поиск вариантов для строки импорта, там нужны все источники.
             self.sources
                 .iter()
                 .filter(|s| match filter {
-                    None => !matches!(s.provider_id, ProviderId::ExternalAdapter { .. }),
+                    None => with_adapters || !matches!(s.provider_id, ProviderId::ExternalAdapter { .. }),
                     Some(p) => *p == s.provider_id,
                 })
                 .cloned()
@@ -308,6 +367,11 @@ impl RemoteSearch {
     fn on_covers(&mut self, outcome: RemoteOutcome) -> Vec<CoreEvent> {
         for (url, key) in &outcome.covers {
             self.cover_inflight.remove(url);
+            if let Some(rec) = self.promoted_wait.remove(url)
+                && let Some(k) = key
+            {
+                self.promoted_ready.push((rec, k.clone()));
+            }
             match key {
                 Some(k) => {
                     self.cover_cache.insert(url.clone(), k.clone());
@@ -331,6 +395,10 @@ impl RemoteSearch {
                 .filter_map(|r| r.track.cover_url.as_ref())
                 .find_map(|u| self.cover_cache.get(u).cloned());
             if let Some(key) = found {
+                // сохранённая запись без обложки получает миниатюру и в БД
+                if *gid > 0 {
+                    self.promoted_ready.push((RecordingId(*gid), key.clone()));
+                }
                 group.cover_key = Some(key);
                 rows.push(row_for(group));
             }
@@ -465,21 +533,50 @@ impl RemoteSearch {
         };
         let candidates: Vec<NewRemoteCandidate> = group.remotes.iter().map(new_candidate).collect();
         let transient_ids: Vec<i64> = group.remotes.iter().map(|c| c.id).collect();
+        // Миниатюра из выдачи: уже скачанная или URL, по которому её ещё качают или надо скачать.
+        let urls: Vec<String> = group.remotes.iter().filter_map(|r| r.track.cover_url.clone()).collect();
+        let cover = group.cover_key.clone().or_else(|| urls.iter().find_map(|u| self.cover_cache.get(u).cloned()));
+        let provider = (group.remotes[0].provider_id.clone(), group.remotes[0].provider_name.clone());
         let promoted = db.promote_remote(None, Some(&recording), &candidates)?;
+        let persistent = promoted.recording_id;
 
         let mut map = Vec::with_capacity(transient_ids.len());
         for (tid, pid) in transient_ids.into_iter().zip(promoted.candidates.iter().copied()) {
             self.alias_cand.insert(tid, pid);
             map.push((CandidateId(tid), pid));
         }
-        self.alias_rec.insert(id.0, promoted.recording_id);
+        self.alias_rec.insert(id.0, persistent);
         self.remove_group(id.0);
-        let event = CoreEvent::RecordingPromoted {
+        let mut events = vec![CoreEvent::RecordingPromoted {
             transient_recording_id: id,
-            persistent_recording_id: promoted.recording_id,
+            persistent_recording_id: persistent,
             candidate_id_map: map,
-        };
-        Ok((promoted.recording_id, vec![event]))
+        }];
+        // Обложка строки поиска переходит к сохранённой записи: иначе плеер, очередь и плейлисты
+        // показывают заглушку (сетевое обогащение для роликов часто ничего не находит).
+        match cover {
+            Some(key) => match db.set_recording_cover(persistent, &key.0, 0, storage::SEARCH_COVER_SOURCE) {
+                Ok(true) => events.push(CoreEvent::Library(LibraryEvent::CoverUpdated {
+                    recording_id: persistent,
+                    cover_key: key.0,
+                })),
+                Ok(false) => {}
+                Err(e) => log::warn!("обложка из выдачи не сохранена: {e}"),
+            },
+            None => {
+                if let Some(url) = urls.into_iter().find(|u| !self.cover_failed.contains(u)) {
+                    self.promoted_wait.insert(url.clone(), persistent);
+                    // строка была ниже первых `COVER_ROWS` — миниатюру ещё никто не качал
+                    if !self.cover_inflight.contains(&url)
+                        && let Some(request_id) = self.session.as_ref().map(|s| s.request_id)
+                    {
+                        self.cover_inflight.insert(url.clone());
+                        self.spawn_covers(request_id, &provider.0, &provider.1, vec![url]);
+                    }
+                }
+            }
+        }
+        Ok((persistent, events))
     }
 
     /// Сохраняет временного кандидата. Если он принадлежит временной записи, продвигается вся
@@ -637,6 +734,9 @@ impl RemoteSearch {
             }
             let Some(url) = group.remotes.iter().find_map(|r| r.track.cover_url.clone()) else { continue };
             if let Some(key) = self.cover_cache.get(&url) {
+                if *gid > 0 {
+                    self.promoted_ready.push((RecordingId(*gid), key.clone()));
+                }
                 group.cover_key = Some(key.clone());
             } else if !self.cover_failed.contains(&url) && self.cover_inflight.insert(url.clone()) {
                 fetch.push(url);

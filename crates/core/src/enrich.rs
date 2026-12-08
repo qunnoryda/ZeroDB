@@ -163,6 +163,16 @@ const NOISE_PHRASES: &[&str] = &[
     "feat",
     "ft",
     "featuring",
+    // типичное для SoundCloud и YouTube
+    "prod",
+    "free download",
+    "free dl",
+    "out now",
+    "premiere",
+    "official",
+    "music video",
+    "mv",
+    "4k",
 ];
 
 /// Удаляет скобочные группы `(…)` и `[…]`, содержащие шумовую фразу из [`NOISE_PHRASES`].

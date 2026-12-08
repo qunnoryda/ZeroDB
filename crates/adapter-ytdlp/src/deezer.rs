@@ -22,7 +22,7 @@ const SHORT_HOSTS: [&str; 2] = ["link.deezer.com", "deezer.page.link"];
 
 // ---------- сеть
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_global(Some(Duration::from_secs(30)))

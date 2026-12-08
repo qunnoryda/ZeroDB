@@ -154,6 +154,15 @@ impl Http {
         self.get_bytes(Service::Image, url, &[], "image/*")
     }
 
+    /// Как [`Http::get_image`], но под ограничителем частоты сервиса `svc` (обложки из CDN Deezer
+    /// идут под лимитом Deezer, а не общим лимитом картинок 4/с).
+    pub fn get_image_as(&self, svc: Service, url: &str) -> Result<Option<Vec<u8>>> {
+        if !url.starts_with("https://") {
+            return Err(MetaError::InvalidArgument(format!("image URL must be https: {url:?}")));
+        }
+        self.get_bytes(svc, url, &[], "image/*")
+    }
+
     /// GET returning the body as text; `Ok(None)` on 404.
     pub(crate) fn get_text(
         &self,

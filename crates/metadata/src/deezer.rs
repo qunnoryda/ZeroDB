@@ -28,6 +28,51 @@ pub struct DzTrack {
     pub cover_xl: Option<String>,
 }
 
+/// Исполнитель Deezer (`/search/artist`, `/artist/{id}`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DzArtist {
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub picture_big: Option<String>,
+    #[serde(default)]
+    pub picture_xl: Option<String>,
+    #[serde(default)]
+    pub nb_fan: Option<u64>,
+    #[serde(default)]
+    pub nb_album: Option<u32>,
+}
+
+/// Релиз исполнителя: альбом, сингл, EP или сборник (`record_type`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DzAlbum {
+    pub id: u64,
+    #[serde(default)]
+    pub title: String,
+    /// `album`, `single`, `ep`, `compile`.
+    #[serde(default)]
+    pub record_type: String,
+    /// `YYYY-MM-DD`.
+    #[serde(default)]
+    pub release_date: String,
+    #[serde(default)]
+    pub cover_medium: Option<String>,
+    #[serde(default)]
+    pub cover_big: Option<String>,
+    #[serde(default)]
+    pub cover_xl: Option<String>,
+}
+
+/// Релиз с треклистом (`/album/{id}`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DzAlbumDetail {
+    pub album: DzAlbum,
+    pub artist: String,
+    /// Треки с обложкой и названием этого релиза.
+    pub tracks: Vec<DzTrack>,
+}
+
 #[derive(Clone)]
 pub struct Deezer {
     http: Http,
@@ -46,6 +91,43 @@ impl Deezer {
         let url = format!("{BASE}/track/isrc:{isrc}");
         match self.http.get_text(Service::Deezer, &url, &[])? {
             Some(body) => parse_track(&body),
+            None => Ok(None),
+        }
+    }
+
+    /// Исполнители по имени (не больше 5, в порядке релевантности Deezer).
+    pub fn search_artist(&self, name: &str) -> Result<Vec<DzArtist>> {
+        let url = format!("{BASE}/search/artist");
+        match self.http.get_text(Service::Deezer, &url, &[("q", name), ("limit", "5")])? {
+            Some(body) => parse_list(&body),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Популярные треки исполнителя.
+    pub fn artist_top(&self, artist_id: u64, limit: u32) -> Result<Vec<DzTrack>> {
+        let url = format!("{BASE}/artist/{artist_id}/top");
+        let limit = limit.to_string();
+        match self.http.get_text(Service::Deezer, &url, &[("limit", limit.as_str())])? {
+            Some(body) => parse_search(&body),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Все релизы исполнителя (до 200), как их отдаёт Deezer.
+    pub fn artist_albums(&self, artist_id: u64) -> Result<Vec<DzAlbum>> {
+        let url = format!("{BASE}/artist/{artist_id}/albums");
+        match self.http.get_text(Service::Deezer, &url, &[("limit", "200")])? {
+            Some(body) => parse_list(&body),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Релиз с треклистом. `Ok(None)` — нет такого релиза.
+    pub fn album(&self, album_id: u64) -> Result<Option<DzAlbumDetail>> {
+        let url = format!("{BASE}/album/{album_id}");
+        match self.http.get_text(Service::Deezer, &url, &[])? {
+            Some(body) => parse_album_detail(&body),
             None => Ok(None),
         }
     }
@@ -88,6 +170,43 @@ pub fn parse_search(json: &str) -> Result<Vec<DzTrack>> {
     let data = v.get("data").cloned().unwrap_or(Value::Array(Vec::new()));
     let raw: Vec<RawTrack> = serde_json::from_value(data)?;
     Ok(raw.into_iter().map(DzTrack::from).collect())
+}
+
+/// Parse a `{"data":[...]}` list of artists or albums (or an error envelope).
+pub fn parse_list<T: serde::de::DeserializeOwned>(json: &str) -> Result<Vec<T>> {
+    let v: Value = serde_json::from_str(json)?;
+    if is_no_data(&v)? {
+        return Ok(Vec::new());
+    }
+    let data = v.get("data").cloned().unwrap_or(Value::Array(Vec::new()));
+    Ok(serde_json::from_value(data)?)
+}
+
+/// Parse `/album/{id}`: у треков релиза нет поля `album` — подставляем сам релиз.
+pub fn parse_album_detail(json: &str) -> Result<Option<DzAlbumDetail>> {
+    let v: Value = serde_json::from_str(json)?;
+    if is_no_data(&v)? {
+        return Ok(None);
+    }
+    let album: DzAlbum = serde_json::from_value(v.clone())?;
+    let artist = v.pointer("/artist/name").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let data = v.pointer("/tracks/data").cloned().unwrap_or(Value::Array(Vec::new()));
+    let raw: Vec<RawTrack> = serde_json::from_value(data)?;
+    let tracks = raw
+        .into_iter()
+        .map(|r| {
+            let mut t = DzTrack::from(r);
+            t.album_title = Some(album.title.clone());
+            t.cover_medium = album.cover_medium.clone();
+            t.cover_big = album.cover_big.clone();
+            t.cover_xl = album.cover_xl.clone();
+            if t.artist.is_empty() {
+                t.artist = artist.clone();
+            }
+            t
+        })
+        .collect();
+    Ok(Some(DzAlbumDetail { album, artist, tracks }))
 }
 
 /// Returns `Ok(true)` for "no data" (code 800), `Err` for any other error envelope.
@@ -157,5 +276,45 @@ impl From<RawTrack> for DzTrack {
             cover_big: album.as_ref().and_then(|a| a.cover_big.clone()),
             cover_xl: album.and_then(|a| a.cover_xl),
         }
+    }
+}
+
+#[cfg(test)]
+mod artist_tests {
+    use super::*;
+
+    #[test]
+    fn parses_artists_and_albums() {
+        let artists: Vec<DzArtist> = parse_list(
+            r#"{"data":[{"id":27,"name":"Daft Punk","picture_xl":"xl.jpg","nb_fan":4400000,"nb_album":40,"type":"artist"}],"total":1}"#,
+        )
+        .unwrap();
+        assert_eq!(artists[0].name, "Daft Punk");
+        assert_eq!(artists[0].nb_fan, Some(4_400_000));
+        let albums: Vec<DzAlbum> = parse_list(
+            r#"{"data":[{"id":302127,"title":"Discovery","record_type":"album","release_date":"2001-03-07","cover_medium":"m.jpg"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(albums[0].record_type, "album");
+        assert_eq!(albums[0].release_date, "2001-03-07");
+        assert!(parse_list::<DzAlbum>(r#"{"error":{"code":800,"message":"no data"}}"#).unwrap().is_empty());
+    }
+
+    #[test]
+    fn album_detail_fills_tracks_from_release() {
+        let d = parse_album_detail(
+            r#"{"id":302127,"title":"Discovery","record_type":"album","release_date":"2001-03-07","cover_big":"b.jpg",
+                "artist":{"name":"Daft Punk"},
+                "tracks":{"data":[{"id":3135553,"title":"One More Time","duration":320,"artist":{"name":"Daft Punk"}},
+                                  {"id":3135554,"title":"Aerodynamic","duration":212}]}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(d.artist, "Daft Punk");
+        assert_eq!(d.tracks.len(), 2);
+        assert_eq!(d.tracks[0].album_title.as_deref(), Some("Discovery"));
+        assert_eq!(d.tracks[1].cover_big.as_deref(), Some("b.jpg"));
+        assert_eq!(d.tracks[1].artist, "Daft Punk");
+        assert_eq!(parse_album_detail(r#"{"error":{"code":800}}"#).unwrap(), None);
     }
 }

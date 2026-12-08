@@ -55,6 +55,8 @@ pub struct RecordingMeta {
     pub isrc: Option<String>,
     pub mb_recording_id: Option<String>,
     pub cover_key: Option<String>,
+    /// Обложка — миниатюра из выдачи поиска: обогащение ищет настоящую и заменяет её.
+    pub cover_provisional: bool,
 }
 
 /// Текст песни из таблицы `lyrics`. Все поля пустые — негативный результат («текста нет»).
@@ -125,6 +127,15 @@ const KV_ACTIVE_QUEUE_ENTRY: &str = "play_queue.active_entry_id";
 const ARTIST_KEY: &str = "COALESCE(NULLIF(r.album_artist, ''), r.artist_display)";
 /// Имя, которое сканер пишет для файлов без тега исполнителя (`providers::local::UNKNOWN_ARTIST`).
 const UNKNOWN_ARTIST: &str = "Неизвестный исполнитель";
+
+/// Источник обложки «миниатюра из выдачи поиска» (поле `cover` в `metadata_origin`). Такая обложка
+/// временная: обложка из сети (обогащение) её заменяет, см. [`Db::set_recording_cover`].
+pub const SEARCH_COVER_SOURCE: &str = "search";
+
+/// Обложка записи взята из выдачи поиска (её можно заменить найденной в сети).
+fn is_search_cover(origin: &str) -> bool {
+    origin_pairs(origin).iter().any(|(k, v)| k == "cover" && v == SEARCH_COVER_SOURCE)
+}
 
 fn is_unknown_artist(name: &str) -> bool {
     name == UNKNOWN_ARTIST
@@ -738,7 +749,8 @@ impl Db {
         let meta = self
             .conn
             .query_row(
-                "SELECT id, title, artist_display, album_title, duration_ms, isrc, mb_recording_id, cover_key
+                "SELECT id, title, artist_display, album_title, duration_ms, isrc, mb_recording_id, cover_key,
+                        metadata_origin
                  FROM recordings WHERE id = ?1",
                 params![id.0],
                 |r| {
@@ -752,6 +764,7 @@ impl Db {
                         isrc: r.get(5)?,
                         mb_recording_id: r.get(6)?,
                         cover_key: r.get::<_, Option<String>>(7)?.filter(|k| !k.is_empty()),
+                        cover_provisional: is_search_cover(&r.get::<_, String>(8)?),
                     })
                 },
             )
@@ -789,7 +802,8 @@ impl Db {
     }
 
     /// Записывает обложку, найденную в сети. Не перезаписывает существующую (встроенную или скачанную):
-    /// возвращает `false`, если у записи уже есть `cover_key` или её нет.
+    /// возвращает `false`, если у записи уже есть `cover_key` или её нет. Исключение — временная
+    /// обложка из выдачи поиска ([`SEARCH_COVER_SOURCE`]): её заменяет обложка из любого другого источника.
     /// `source` — имя источника для `metadata_origin` (поле `cover`).
     pub fn set_recording_cover(
         &mut self,
@@ -809,7 +823,8 @@ impl Db {
         let Some((existing_key, origin)) = current else {
             return Ok(false);
         };
-        if existing_key.is_some_and(|k| !k.is_empty()) {
+        let replace = existing_key.as_deref().is_some_and(|k| !k.is_empty());
+        if replace && (source == SEARCH_COVER_SOURCE || !is_search_cover(&origin)) {
             return Ok(false);
         }
         let now = now_ms();
@@ -821,8 +836,8 @@ impl Db {
         let merged = merge_origin(&origin, "cover", source);
         let changed = tx.execute(
             "UPDATE recordings SET cover_key = ?2, accent_rgb = ?3, metadata_origin = ?4, updated_at = ?5
-             WHERE id = ?1 AND (cover_key IS NULL OR cover_key = '')",
-            params![id.0, cover_key, i64::from(accent_rgb), merged, now],
+             WHERE id = ?1 AND (?6 OR cover_key IS NULL OR cover_key = '')",
+            params![id.0, cover_key, i64::from(accent_rgb), merged, now, replace],
         )?;
         tx.commit()?;
         Ok(changed == 1)

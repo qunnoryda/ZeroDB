@@ -42,6 +42,7 @@ pub fn check_service(params: &Value) -> Result<&'static str, RpcError> {
         Some("youtube") => Ok("youtube"),
         Some("soundcloud") => Ok("soundcloud"),
         Some("deezer") => Ok("deezer"),
+        Some("ytmusic") => Ok("ytmusic"),
         other => Err(RpcError::new(
             UNKNOWN_SERVICE,
             format!("неизвестный сервис: {}", other.unwrap_or("None")),
@@ -91,6 +92,24 @@ pub fn split_title(title: &str, uploader: &str) -> (String, String) {
 
 fn dim(t: &Value, key: &str) -> f64 {
     t.get(key).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+/// Исполнитель и название трека SoundCloud. Загрузчик часто не исполнитель, а название —
+/// «Исполнитель - Трек»: делим его. Если справа от тире оказался сам загрузчик
+/// («Трек - Загрузчик»), меняем части местами.
+pub fn soundcloud_artist_title(title: &str, uploader: &str) -> (String, String) {
+    let (artist, name) = split_title(title, uploader);
+    let same = |a: &str, b: &str| !a.is_empty() && a.trim().to_lowercase() == b.trim().to_lowercase();
+    if same(&name, uploader) && !same(&artist, uploader) {
+        (name, artist)
+    } else {
+        (artist, name)
+    }
+}
+
+/// Обложка SoundCloud 500×500 вместо 300×300 (тот же адрес с другим суффиксом размера).
+pub fn soundcloud_big_cover(url: &str) -> String {
+    url.replace("-t300x300.", "-t500x500.").replace("-large.", "-t500x500.")
 }
 
 /// Самая подходящая обложка: первая шириной ≥300, иначе самая большая.
@@ -150,10 +169,11 @@ pub fn to_track(service: &str, e: &Value) -> Option<Value> {
         (vid.to_owned(), page, artist, title, Some(thumb), true)
     } else {
         let page = str_of(e, "webpage_url").or(str_of(e, "url"))?.to_owned();
-        let title = str_of(e, "title").unwrap_or("").to_owned();
-        let artist = str_of(e, "artist").or(str_of(e, "uploader")).unwrap_or("").to_owned();
+        let uploader = str_of(e, "artist").or(str_of(e, "uploader")).unwrap_or("");
+        let (artist, title) = soundcloud_artist_title(str_of(e, "title").unwrap_or(""), uploader);
+        let cover = best_thumbnail(e).map(|u| soundcloud_big_cover(&u));
         // Условия SoundCloud запрещают скачивание: только слушать. id — страница (resolve откроет её).
-        (page.clone(), page, artist, title, best_thumbnail(e), false)
+        (page.clone(), page, artist, title, cover, false)
     };
     if title.is_empty() {
         return None;
@@ -394,6 +414,20 @@ mod tests {
         assert_eq!(t["cover_url"], Value::Null);
         assert!(to_track("soundcloud", &json!({"title": "no url"})).is_none());
         assert!(to_track("soundcloud", &json!({"url": "https://x", "title": ""})).is_none());
+    }
+
+    #[test]
+    fn soundcloud_splits_artist_from_title_and_uses_big_cover() {
+        let e = json!({"title": "Lumi Athena, akkiemi - paranoia (prod. exqydaro)", "uploader": "exqydaro",
+            "url": "https://soundcloud.com/u/p", "thumbnails": [{"url": "https://i1.sndcdn.com/artworks-x-t300x300.jpg", "width": 300, "height": 300}]});
+        let t = to_track("soundcloud", &e).unwrap();
+        assert_eq!(t["artist"], "Lumi Athena, akkiemi");
+        assert_eq!(t["title"], "paranoia (prod. exqydaro)");
+        assert_eq!(t["cover_url"], "https://i1.sndcdn.com/artworks-x-t500x500.jpg");
+        // «Трек - Загрузчик» → части местами
+        assert_eq!(soundcloud_artist_title("paranoia - akkiemi", "akkiemi"), ("akkiemi".into(), "paranoia".into()));
+        // без тире — загрузчик и есть исполнитель
+        assert_eq!(soundcloud_artist_title("paranoia", "akkiemi"), ("akkiemi".into(), "paranoia".into()));
     }
 
     #[test]

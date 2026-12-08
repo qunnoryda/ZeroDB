@@ -343,6 +343,10 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_request_artist_track_cover(|i| with_presenter(move |p| p.request_artist_track_cover(i as usize)));
     ui.on_play_artist(|shuffle| with_presenter(move |p| p.play_artist(shuffle)));
     ui.on_play_artist_track(|i| with_presenter(move |p| p.play_artist_track(i as usize)));
+    ui.on_play_online_top(|i| with_presenter(move |p| p.play_online_top(i as usize)));
+    ui.on_request_online_top_cover(|i| with_presenter(move |p| p.request_online_top_cover(i as usize)));
+    ui.on_request_online_release_cover(|k, i| with_presenter(move |p| p.request_online_release_cover(k, i as usize)));
+    ui.on_open_online_release(|k, i| with_presenter(move |p| p.open_online_release(k, i as usize)));
     // Поиск после паузы в наборе: иначе каждая буква шлёт запросы во все источники, а устаревшие
     // запросы (Internet Archive — до 11 HTTP-запросов при лимите 3/с) задерживают нужный.
     let search_timer = std::rc::Rc::new(slint::Timer::default());

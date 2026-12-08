@@ -8,6 +8,7 @@ mod logic;
 mod mp4;
 mod rpc;
 mod ytdlp;
+mod ytmusic;
 
 use std::io::{self, BufRead, Write};
 

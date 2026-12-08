@@ -860,6 +860,17 @@ export component ArtistScreen inherits Rectangle {
     // страница, куда вернуться кнопкой «назад»
     in property <int> back-page: 8;
     in property <bool> online-metadata: false;
+    // данные из сети (Deezer): 0 нет, 1 загрузка, 2 готово, 3 ошибка
+    in property <int> online-state: 0;
+    in property <string> online-text;
+    in property <bool> online-playable: false;
+    in property <[TrackRowData]> online-top;
+    in property <[AlbumData]> online-latest;
+    in property <[AlbumData]> online-lp;
+    callback play-online-top(int);
+    callback request-online-top-cover(int);
+    callback request-online-release-cover(int, int);
+    callback open-online-release(int, int);
     callback navigate(int);
     callback play-artist(bool);
     callback play-artist-track(int);
@@ -888,7 +899,19 @@ export component ArtistScreen inherits Rectangle {
     property <int> album-rows: Math.floor((root.artist-albums.length + root.cols - 1) / root.cols);
     property <length> albums-h: root.album-rows * root.pitch-y;
     property <length> albums-section-h: root.artist-albums.length > 0 ? 48px + root.albums-h + 16px : 0px;
-    property <length> content-h: 52px + 232px + root.albums-section-h + 48px
+    // онлайн-разделы
+    property <bool> online-ready: root.online-state == 2;
+    property <length> status-h: root.online-state == 1 || root.online-state == 3 ? 40px : 0px;
+    property <length> top-h: root.online-top.length > 0
+        ? 48px + (root.online-playable ? 0px : 28px) + root.online-top.length * Layout.row-h + 8px : 0px;
+    property <length> latest-h: root.online-latest.length > 0 ? 48px + root.pitch-y + 16px : 0px;
+    property <int> lp-rows: Math.floor((root.online-lp.length + root.cols - 1) / root.cols);
+    property <length> lp-h: root.online-lp.length > 0 ? 48px + root.lp-rows * root.pitch-y + 16px : 0px;
+    // заголовок «Треки»: без своих треков и с данными из сети не нужен
+    property <length> tracks-title-h: root.artist-tracks.length > 0 || !root.online-ready ? 48px : 0px;
+    property <bool> can-play: root.artist-tracks.length > 0 || (root.online-top.length > 0 && root.online-playable);
+    property <length> content-h: 52px + 232px + root.status-h + root.top-h + root.latest-h + root.lp-h
+        + root.albums-section-h + root.tracks-title-h
         + (root.artist-tracks.length > 0 ? Layout.table-head-h : 0px)
         + root.artist-tracks.length * Layout.row-h + 24px;
 
@@ -1020,7 +1043,7 @@ export component ArtistScreen inherits Rectangle {
                                 has-icon: true;
                                 icon: Icons.play;
                                 width: 120px;
-                                enabled: root.artist-tracks.length > 0;
+                                enabled: root.can-play;
                                 clicked => { root.play-artist(false); }
                             }
                             Button {
@@ -1029,11 +1052,139 @@ export component ArtistScreen inherits Rectangle {
                                 has-icon: true;
                                 icon: Icons.shuffle;
                                 width: 172px;
-                                enabled: root.artist-tracks.length > 0;
+                                enabled: root.can-play;
                                 clicked => { root.play-artist(true); }
                             }
                         }
                     }
+                }
+            }
+
+            // данные из сети: загрузка или ошибка
+            if root.status-h > 0 : Rectangle {
+                height: root.status-h;
+                Text {
+                    x: 24px;
+                    width: root.width - 48px;
+                    height: parent.height;
+                    text: root.online-state == 1 ? "Загружаем данные из сети…" : root.online-text;
+                    color: Palette.secondary;
+                    font-size: Type.cap;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // популярные треки (Deezer)
+            if root.online-top.length > 0 : Rectangle {
+                height: root.top-h;
+                Text {
+                    x: 24px;
+                    y: 0;
+                    width: root.width - 48px;
+                    height: 48px;
+                    text: "Популярное";
+                    color: Palette.text;
+                    font-size: Type.h3;
+                    font-weight: Type.semibold;
+                    vertical-alignment: center;
+                }
+                if !root.online-playable : Text {
+                    x: 24px;
+                    y: 44px;
+                    width: root.width - 48px;
+                    height: 24px;
+                    text: "Чтобы слушать, установите адаптер yt-dlp (галочка «YouTube и SoundCloud» в установщике).";
+                    color: Palette.secondary;
+                    font-size: Type.cap;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                for track[i] in root.online-top : TrackRow {
+                    x: 0;
+                    y: 48px + (root.online-playable ? 0px : 28px) + i * Layout.row-h;
+                    width: root.width;
+                    mode: root.mode;
+                    index: i;
+                    recording-id: track.recording-id;
+                    title: track.title;
+                    artist: track.artist;
+                    album: track.album;
+                    duration: track.duration;
+                    cover: track.cover;
+                    has-cover: track.has-cover;
+                    favorite: track.favorite;
+                    playing: track.playing;
+                    source: track.source;
+                    want-cover: !track.has-cover;
+                    base: Palette.canvas;
+                    play => {
+                        if (root.online-playable) {
+                            root.play-online-top(i);
+                        }
+                    }
+                    favorite-clicked(id) => { root.toggle-favorite(id); }
+                    menu-requested(id, x, y) => { root.open-menu(id, x, y); }
+                    cover-requested(idx) => { root.request-online-top-cover(idx); }
+                }
+            }
+
+            // последние релизы (один ряд плиток)
+            if root.online-latest.length > 0 : Rectangle {
+                height: root.latest-h;
+                Text {
+                    x: 24px;
+                    y: 0;
+                    width: root.width - 48px;
+                    height: 48px;
+                    text: "Последние релизы";
+                    color: Palette.text;
+                    font-size: Type.h3;
+                    font-weight: Type.semibold;
+                    vertical-alignment: center;
+                }
+                for album[i] in root.online-latest : AlbumTile {
+                    x: 24px + i * root.pitch-x;
+                    y: 48px + 16px;
+                    width: root.tile-w;
+                    visible: i < root.cols;
+                    index: i;
+                    title: album.title;
+                    artist: album.artist;
+                    cover: album.cover;
+                    has-cover: album.has-cover;
+                    want-cover: i < root.cols;
+                    clicked => { root.open-online-release(0, i); }
+                    cover-requested(idx) => { root.request-online-release-cover(0, idx); }
+                }
+            }
+
+            // альбомы из сети
+            if root.online-lp.length > 0 : Rectangle {
+                height: root.lp-h;
+                Text {
+                    x: 24px;
+                    y: 0;
+                    width: root.width - 48px;
+                    height: 48px;
+                    text: "Альбомы";
+                    color: Palette.text;
+                    font-size: Type.h3;
+                    font-weight: Type.semibold;
+                    vertical-alignment: center;
+                }
+                for album[i] in root.online-lp : AlbumTile {
+                    x: 24px + Math.mod(i, root.cols) * root.pitch-x;
+                    y: 48px + 16px + Math.floor(i / root.cols) * root.pitch-y;
+                    width: root.tile-w;
+                    index: i;
+                    title: album.title;
+                    artist: album.artist;
+                    cover: album.cover;
+                    has-cover: album.has-cover;
+                    want-cover: true;
+                    clicked => { root.open-online-release(1, i); }
+                    cover-requested(idx) => { root.request-online-release-cover(1, idx); }
                 }
             }
 
@@ -1049,7 +1200,7 @@ export component ArtistScreen inherits Rectangle {
                         x: 24px;
                         width: root.width - 48px;
                         height: 48px;
-                        text: "Альбомы";
+                        text: root.online-ready ? "Альбомы в фонотеке" : "Альбомы";
                         color: Palette.text;
                         font-size: Type.h3;
                         font-weight: Type.semibold;
@@ -1078,14 +1229,14 @@ export component ArtistScreen inherits Rectangle {
             }
 
             // треки: та же таблица, что у «Избранное»; очередь = треки исполнителя с выбранной строки
-            Rectangle {
-                height: 48px;
+            if root.tracks-title-h > 0 : Rectangle {
+                height: root.tracks-title-h;
                 background: Palette.canvas;
                 Text {
                     x: 24px;
                     width: root.width - 48px;
                     height: 48px;
-                    text: "Треки";
+                    text: root.online-ready ? "Треки в фонотеке" : "Треки";
                     color: Palette.text;
                     font-size: Type.h3;
                     font-weight: Type.semibold;
