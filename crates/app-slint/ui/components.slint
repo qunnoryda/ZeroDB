@@ -1208,32 +1208,36 @@ export component AlbumTile inherits Rectangle {
 export component CircleMask inherits Path {
     in property <length> size: 48px;
     in property <color> bg: Palette.canvas;
+    // поле маски за краем круга: края картинки (и их сглаживание) уходят под сплошную заливку,
+    // иначе на границе остаются тонкие линии. Маску ставят на x/y = -inset.
+    in property <length> inset: 0px;
 
     // координаты пути — числа (в логических пикселях)
     property <float> s: root.size / 1px;
-    width: root.size;
-    height: root.size;
+    property <float> m: root.inset / 1px;
+    width: root.size + 2 * root.inset;
+    height: root.size + 2 * root.inset;
     fill: root.bg;
     fill-rule: evenodd;
     MoveTo { x: 0; y: 0; }
-    LineTo { x: root.s; y: 0; }
-    LineTo { x: root.s; y: root.s; }
-    LineTo { x: 0; y: root.s; }
+    LineTo { x: root.s + 2 * root.m; y: 0; }
+    LineTo { x: root.s + 2 * root.m; y: root.s + 2 * root.m; }
+    LineTo { x: 0; y: root.s + 2 * root.m; }
     Close {}
-    MoveTo { x: 0; y: root.s / 2; }
+    MoveTo { x: root.m; y: root.m + root.s / 2; }
     ArcTo {
         radius-x: root.s / 2;
         radius-y: root.s / 2;
         sweep: false;
-        x: root.s;
-        y: root.s / 2;
+        x: root.m + root.s;
+        y: root.m + root.s / 2;
     }
     ArcTo {
         radius-x: root.s / 2;
         radius-y: root.s / 2;
         sweep: false;
-        x: 0;
-        y: root.s / 2;
+        x: root.m;
+        y: root.m + root.s / 2;
     }
     Close {}
 }
@@ -1324,6 +1328,9 @@ export component ArtistRow inherits Rectangle {
                     icon-size: 20px;
                 }
                 CircleMask {
+                    x: -2px;
+                    y: -2px;
+                    inset: 2px;
                     size: 48px;
                     bg: area.has-hover ? Palette.hover : Palette.canvas;
                 }

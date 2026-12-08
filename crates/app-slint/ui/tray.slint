@@ -95,7 +95,9 @@ export component TrayPlayer inherits Window {
             root.shown = true;
         }
     }
-    changed visible => {
+    // вызывает Rust после show(): свойство visible окна при show()/hide() не меняется,
+    // поэтому changed visible здесь не срабатывает
+    public function appear() {
         root.shown = false;
         shown-timer.running = true;
     }

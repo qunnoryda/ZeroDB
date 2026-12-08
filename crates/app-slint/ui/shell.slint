@@ -1063,14 +1063,8 @@ export component QueuePanel inherits Rectangle {
     callback remove(int);
 
     background: Palette.surface;
-    // сдвиг панели от открытого положения (0..queue-offset): невидимый элемент считает его по родителю
-    offset-probe := Rectangle {
-        width: 0px;
-        height: 0px;
-        x: Math.clamp(root.x - (parent.width - root.width), 0px, Motion.queue-offset);
-    }
-    // доля открытия 0..1 (1 — открыта); прозрачность следует за сдвигом, поэтому панель проявляется во время выезда
-    property <float> open-t: 1 - (offset-probe.x / 1px) / (Motion.queue-offset / 1px);
+    // доля открытия 0..1 (1 — открыта): задаёт app.slint по текущему сдвигу, панель не знает ширину окна
+    in property <float> open-t: 1;
     opacity: root.open-t;
     // левая граница 1 px
     Rectangle {

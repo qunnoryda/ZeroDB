@@ -1172,6 +1172,9 @@ export component ArtistScreen inherits Rectangle {
                                 icon-size: 56px;
                             }
                             CircleMask {
+                                x: -2px;
+                                y: -2px;
+                                inset: 2px;
                                 size: 184px;
                                 bg: root.artist-band;
                             }
@@ -1826,6 +1829,9 @@ component SearchArtistTile inherits Rectangle {
             y: (parent.height - self.height) / 2;
         }
         CircleMask {
+            x: -2px;
+            y: -2px;
+            inset: 2px;
             size: 72px;
             bg: root.background;
         }
@@ -1909,6 +1915,9 @@ component SearchArtistRow inherits Rectangle {
                         y: (parent.height - self.height) / 2;
                     }
                     CircleMask {
+                        x: -2px;
+                        y: -2px;
+                        inset: 2px;
                         size: 40px;
                         bg: root.background;
                     }
@@ -2616,7 +2625,14 @@ component SettingsRow inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        @children
+        // правые элементы (переключатель, кнопки) — по центру строки по вертикали
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                @children
+            }
+        }
     }
     Rectangle {
         x: 0;

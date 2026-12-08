@@ -327,17 +327,6 @@ component ArtistTile inherits Rectangle {
             height: 112px;
             background: Palette.pressed;
             animate y { duration: Motion.lift-time; easing: ease-out-quad; }
-            // кольцо accent вокруг аватара при наведении (2 px снаружи, едет вместе с аватаром)
-            Rectangle {
-                x: -2px;
-                y: -2px;
-                width: 116px;
-                height: 116px;
-                border-radius: 58px;
-                border-width: area.has-hover ? 2px : 0px;
-                border-color: Palette.accent;
-                animate border-width { duration: Motion.hover; easing: ease-out-quad; }
-            }
             if root.has-cover : Image {
                 source: root.cover;
                 width: parent.width;
@@ -351,8 +340,22 @@ component ArtistTile inherits Rectangle {
                 height: 40px;
             }
             CircleMask {
+                x: -2px;
+                y: -2px;
                 size: 112px;
+                inset: 2px;
                 bg: root.background;
+            }
+            // кольцо accent при наведении: поверх маски, ровно в её поле 2 px; проявляется цветом
+            Rectangle {
+                x: -2px;
+                y: -2px;
+                width: 116px;
+                height: 116px;
+                border-radius: 58px;
+                border-width: 2px;
+                border-color: area.has-hover ? Palette.accent : Palette.accent.transparentize(1);
+                animate border-color { duration: Motion.hover; easing: ease-out-quad; }
             }
         }
         Text {

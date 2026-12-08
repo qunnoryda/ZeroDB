@@ -226,6 +226,7 @@ impl Background {
             log::warn!("плеер у значка не показан: {e}");
             return;
         }
+        self.popup.invoke_appear();
         self.popup_open.set(true);
         if self.main_hidden.get() {
             self.wake();

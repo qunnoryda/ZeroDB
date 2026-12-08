@@ -1096,6 +1096,8 @@ export component AppWindow inherits Window {
         height: root.now-playing-open ? root.height : root.height - root.transport-h;
         queue: root.queue;
         visible: root.queue-open;
+        // доля открытия по текущему (анимируемому) сдвигу: панель проявляется во время выезда
+        open-t: 1 - Math.clamp((self.x - (root.width - Layout.queue-w)) / Motion.queue-offset, 0, 1);
         close => {
             root.queue-open = false;
         }
