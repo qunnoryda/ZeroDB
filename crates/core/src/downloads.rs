@@ -144,6 +144,8 @@ pub struct Absorbed {
     pub ready: Vec<CandidateId>,
     /// Кандидаты, чей файл удалил вытеснитель.
     pub removed: Vec<CandidateId>,
+    /// Кандидаты, чья загрузка сорвалась или отменена.
+    pub failed: Vec<CandidateId>,
 }
 
 /// Последнее известное состояние загрузок и коалесцирование рассылки. Не зависит от менеджера,
@@ -170,6 +172,8 @@ impl TransferView {
                     }
                     if item.phase == TransferPhase::Ready {
                         out.ready.push(item.candidate_id);
+                    } else if is_terminal(item.phase) {
+                        out.failed.push(item.candidate_id);
                     }
                     self.store(item);
                 }
@@ -459,6 +463,11 @@ impl Downloads {
 
     pub fn row(&self, candidate: CandidateId) -> Option<RowTransfer> {
         self.view.row(candidate)
+    }
+
+    /// Последняя загрузка кандидата.
+    pub fn transfer_for(&self, candidate: CandidateId) -> Option<TransferId> {
+        self.view.latest.get(&candidate).copied()
     }
 
     pub fn active_items(&self) -> Vec<TransferProgressItem> {

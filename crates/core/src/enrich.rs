@@ -67,6 +67,8 @@ const MAX_VARIANTS: usize = 6;
 const LYRICS_VARIANTS: usize = 3;
 /// Срок ожидания ответов источников текста. Ответ позже срока игнорируется.
 pub const LYRICS_DEADLINE: Duration = Duration::from_secs(8);
+/// Сколько заданий обогащения выполняется одновременно.
+pub const ENRICH_WORKERS: usize = 4;
 
 /// Снимок свежих ответов из кеша: (сервис, ключ) → JSON.
 pub type Snapshot = HashMap<(String, String), String>;
@@ -568,7 +570,7 @@ pub fn lyrics_cache_keys(q: &LyricsQuery) -> Vec<(&'static str, String)> {
 /// Контекст одного задания: снимок кеша, память о релизах и накопленные записи для кеша.
 struct Ctx<'a> {
     snapshot: &'a Snapshot,
-    caa: &'a mut CaaMemo,
+    caa: &'a CaaMemo,
     puts: Vec<CachePut>,
 }
 
@@ -585,21 +587,25 @@ const CAA_MEMO_LIMIT: usize = 4096;
 /// Ответы Cover Art Archive по релизам за время работы обработчика. Треки одного альбома
 /// обогащаются подряд, а их задания получают снимок кеша ещё до первого ответа, поэтому без
 /// этой памяти одна и та же обложка скачивалась бы для каждого трека.
+/// Общая для всех потоков обогащения; запрос в сеть за обложкой идёт под `fetching`, чтобы два
+/// потока не скачивали обложку одного релиза одновременно.
 #[derive(Default)]
 pub struct CaaMemo {
-    answers: HashMap<String, Option<CaaHit>>,
+    answers: Mutex<HashMap<String, Option<CaaHit>>>,
+    fetching: Mutex<()>,
 }
 
 impl CaaMemo {
-    fn get(&self, release_mbid: &str) -> Option<&Option<CaaHit>> {
-        self.answers.get(&release_mbid.to_ascii_lowercase())
+    fn get(&self, release_mbid: &str) -> Option<Option<CaaHit>> {
+        self.answers.lock().unwrap_or_else(PoisonError::into_inner).get(&release_mbid.to_ascii_lowercase()).cloned()
     }
 
-    fn put(&mut self, release_mbid: &str, answer: Option<CaaHit>) {
-        if self.answers.len() >= CAA_MEMO_LIMIT {
-            self.answers.clear();
+    fn put(&self, release_mbid: &str, answer: Option<CaaHit>) {
+        let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        if answers.len() >= CAA_MEMO_LIMIT {
+            answers.clear();
         }
-        self.answers.insert(release_mbid.to_ascii_lowercase(), answer);
+        answers.insert(release_mbid.to_ascii_lowercase(), answer);
     }
 }
 
@@ -612,18 +618,30 @@ fn caa_cover(
     release_mbid: &str,
     ctx: &mut Ctx<'_>,
 ) -> Option<StoredCover> {
-    let known = ctx.caa.get(release_mbid).cloned().or_else(|| {
-        ctx.snapshot
-            .get(&(SVC_CAA.to_owned(), caa_key(release_mbid)))
-            .and_then(|body| serde_json::from_str::<Option<CaaHit>>(body).ok())
-    });
-    match known {
-        Some(None) => return None,
-        Some(Some(hit)) if store.contains(&CoverKey(hit.cover_key.clone())) => {
-            ctx.caa.put(release_mbid, Some(hit.clone()));
-            return Some(StoredCover { cover_key: hit.cover_key, accent_rgb: hit.accent_rgb, source: SOURCE_CAA });
+    let known = |ctx: &Ctx<'_>| {
+        ctx.caa.get(release_mbid).or_else(|| {
+            ctx.snapshot
+                .get(&(SVC_CAA.to_owned(), caa_key(release_mbid)))
+                .and_then(|body| serde_json::from_str::<Option<CaaHit>>(body).ok())
+        })
+    };
+    let from_memory = |ctx: &Ctx<'_>, hit: Option<Option<CaaHit>>| -> Option<Option<StoredCover>> {
+        match hit {
+            Some(None) => Some(None),
+            Some(Some(hit)) if store.contains(&CoverKey(hit.cover_key.clone())) => {
+                ctx.caa.put(release_mbid, Some(hit.clone()));
+                Some(Some(StoredCover { cover_key: hit.cover_key, accent_rgb: hit.accent_rgb, source: SOURCE_CAA }))
+            }
+            _ => None,
         }
-        _ => {}
+    };
+    if let Some(answer) = from_memory(ctx, known(ctx)) {
+        return answer;
+    }
+    // Другой поток мог как раз скачивать этот релиз: ждём его и смотрим память снова.
+    let _guard = ctx.caa.fetching.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(answer) = from_memory(ctx, ctx.caa.get(release_mbid)) {
+        return answer;
     }
     let bytes = attempt("CoverArtArchive", src.caa_front(release_mbid))?;
     let stored = store_image(store, bytes.clone(), SOURCE_CAA);
@@ -766,7 +784,7 @@ pub fn find_cover(
     want: Want,
     snapshot: &Snapshot,
 ) -> CoverFound {
-    find_cover_with(src, store, q, want, snapshot, &mut CaaMemo::default())
+    find_cover_with(src, store, q, want, snapshot, &CaaMemo::default())
 }
 
 /// [`find_cover`] с памятью обработчика об ответах Cover Art Archive.
@@ -776,7 +794,7 @@ pub fn find_cover_with(
     q: &TrackQuery,
     want: Want,
     snapshot: &Snapshot,
-    caa: &mut CaaMemo,
+    caa: &CaaMemo,
 ) -> CoverFound {
     let mut ctx = Ctx { snapshot, caa, puts: Vec::new() };
     let mut out = CoverFound::default();
@@ -1063,8 +1081,8 @@ fn run_lyrics(
         for kind in LYRICS_KINDS {
             let (src, snap, tx, q) = (Arc::clone(src), Arc::clone(&snap), tx.clone(), q.clone());
             let spawned = thread::Builder::new().name(format!("lyrics-{kind:?}")).spawn(move || {
-                let mut caa = CaaMemo::default();
-                let mut ctx = Ctx { snapshot: &snap, caa: &mut caa, puts: Vec::new() };
+                let caa = CaaMemo::default();
+                let mut ctx = Ctx { snapshot: &snap, caa: &caa, puts: Vec::new() };
                 let result = fetch_lyrics(kind, src.as_ref(), &q, &mut ctx).map_err(|e| format!("{e:#}"));
                 // Получатель мог уйти по сроку: тогда ответ просто не нужен.
                 let _ = tx.send(Answer { kind, query: q, result, puts: ctx.puts });
@@ -1208,10 +1226,18 @@ impl Enricher {
             ready: Condvar::new(),
             epoch: AtomicU64::new(0),
         });
-        let worker = shared.clone();
-        thread::Builder::new()
-            .name("metadata-enrich".into())
-            .spawn(move || worker_loop(&worker, source, covers_dir, sink))?;
+        // Несколько потоков: пока один ждёт ответа сервиса, другие работают. Ограничители частоты
+        // запросов живут в общем источнике, поэтому лимиты сервисов соблюдаются для всех вместе.
+        let source: Arc<dyn MetadataSource> = Arc::from(source);
+        let sink: Arc<dyn Fn(EnrichResult) + Send + Sync> = Arc::new(SinkCell(Mutex::new(sink)).into_fn());
+        let caa = Arc::new(CaaMemo::default());
+        for i in 0..ENRICH_WORKERS {
+            let worker = shared.clone();
+            let (source, sink, covers_dir, caa) = (source.clone(), sink.clone(), covers_dir.clone(), caa.clone());
+            thread::Builder::new()
+                .name(format!("metadata-enrich-{i}"))
+                .spawn(move || worker_loop(&worker, source, covers_dir, sink, &caa))?;
+        }
         Ok(Self { shared })
     }
 
@@ -1266,11 +1292,21 @@ impl Drop for Enricher {
     }
 }
 
+/// Обёртка, делающая `Fn + Send` приёмник разделяемым между потоками.
+struct SinkCell(Mutex<Box<dyn Fn(EnrichResult) + Send>>);
+
+impl SinkCell {
+    fn into_fn(self) -> impl Fn(EnrichResult) + Send + Sync {
+        move |r| (self.0.lock().unwrap_or_else(PoisonError::into_inner))(r)
+    }
+}
+
 fn worker_loop(
     shared: &Shared,
-    source: Box<dyn MetadataSource>,
+    source: Arc<dyn MetadataSource>,
     covers_dir: PathBuf,
-    sink: Box<dyn Fn(EnrichResult) + Send>,
+    sink: Arc<dyn Fn(EnrichResult) + Send + Sync>,
+    caa: &CaaMemo,
 ) {
     let store = match CoverStore::new(&covers_dir) {
         Ok(s) => s,
@@ -1279,9 +1315,6 @@ fn worker_loop(
             return;
         }
     };
-    // Общий источник: запросы текста уходят в отдельные потоки.
-    let source: Arc<dyn MetadataSource> = Arc::from(source);
-    let mut caa = CaaMemo::default();
     loop {
         let job = {
             let mut q = shared.lock();
@@ -1304,12 +1337,12 @@ fn worker_loop(
         if job.epoch != shared.epoch.load(AtomicOrdering::SeqCst) {
             continue;
         }
-        let result = run_job(&source, &store, &mut caa, job);
+        let result = run_job(&source, &store, caa, job);
         sink(result);
     }
 }
 
-fn run_job(source: &Arc<dyn MetadataSource>, store: &CoverStore, caa: &mut CaaMemo, job: Job) -> EnrichResult {
+fn run_job(source: &Arc<dyn MetadataSource>, store: &CoverStore, caa: &CaaMemo, job: Job) -> EnrichResult {
     let epoch = job.epoch;
     match job.kind {
         JobKind::Lyrics { recording_id, queries, snapshot } => {
@@ -1580,11 +1613,11 @@ mod tests {
         let want = Want { cover: true, identity: false };
         let src = CaaFake { image: None, caa_calls: Default::default() };
 
-        let mut memo = CaaMemo::default();
-        let first = find_cover_with(&src, &store, &q, want, &Snapshot::new(), &mut memo);
+        let memo = CaaMemo::default();
+        let first = find_cover_with(&src, &store, &q, want, &Snapshot::new(), &memo);
         assert!(first.cover.is_none());
         // Тот же обработчик (другой трек альбома) — из памяти.
-        find_cover_with(&src, &store, &q, want, &Snapshot::new(), &mut memo);
+        find_cover_with(&src, &store, &q, want, &Snapshot::new(), &memo);
         // Новый запуск — из снимка.
         find_cover(&src, &store, &q, want, &snapshot_from(&first.cache));
         assert_eq!(src.caa_calls.load(AtomicOrdering::SeqCst), 1);

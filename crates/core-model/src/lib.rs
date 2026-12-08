@@ -345,10 +345,20 @@ impl ThemeMode {
 }
 
 /// Настройки интерфейса, которые ядро помнит между запусками.
-#[derive(Copy, Clone, Eq, PartialEq, Debug, Default)]
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub struct UiPrefs {
     pub theme: ThemeMode,
     pub reduce_motion: bool,
+    /// Показывать в Discord, что играет (Rich Presence).
+    pub discord_presence: bool,
+    /// Проверять обновления на GitHub при запуске.
+    pub check_updates: bool,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self { theme: ThemeMode::default(), reduce_motion: false, discord_presence: true, check_updates: true }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -371,6 +381,27 @@ pub struct PlaybackSnapshot {
     pub repeat_mode: RepeatMode,
     pub shuffle: bool,
     pub error_reason: Option<ReasonCode>,
+    /// Скорость воспроизведения (1.0 — обычная); позиция в UI интерполируется с этой скоростью.
+    pub speed: f32,
+    /// Включённый таймер сна.
+    pub sleep_timer: Option<SleepTimer>,
+}
+
+/// Таймер сна: остановить воспроизведение в момент времени или после текущего трека.
+/// Перед остановкой звук плавно затихает.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SleepTimer {
+    /// Остановка через `remaining_ms` от момента отправки снимка.
+    At { remaining_ms: u64 },
+    /// Остановка в конце текущего трека.
+    EndOfTrack,
+}
+
+/// Запрос таймера сна из UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SleepTimerRequest {
+    Minutes(u32),
+    EndOfTrack,
 }
 
 // ============================================================================
@@ -412,6 +443,16 @@ pub enum UiCommand {
     SetShuffle { enabled: bool },
     SetEqEnabled { enabled: bool },
     SetEqBandGain { band_index: u8, gain_db: f32 },
+    /// Скорость воспроизведения с сохранением тона (0.5–2.0). Сохраняется.
+    SetSpeed { speed: f32 },
+    /// Кроссфейд между треками, мс (0 — беспрерывный переход). Сохраняется.
+    SetCrossfade { ms: u32 },
+    /// Таймер сна; `None` — выключить.
+    SetSleepTimer { timer: Option<SleepTimerRequest> },
+    /// Запросить список устройств вывода: придёт `OutputDevices`.
+    ListOutputDevices,
+    /// Устройство вывода по имени; `None` — системное по умолчанию. Сохраняется.
+    SetOutputDevice { device: Option<String> },
 
     // Очередь
     EnqueueRecording {
@@ -513,7 +554,13 @@ pub enum CoreEvent {
         ui_prefs: UiPrefs,
         /// Разрешены ли запросы к сетевым сервисам метаданных.
         online_metadata: bool,
+        /// Кроссфейд, мс (0 — выключен).
+        crossfade_ms: u32,
+        /// Выбранное устройство вывода (`None` — системное по умолчанию).
+        output_device: Option<String>,
     },
+    /// Доступные устройства вывода (ответ на `ListOutputDevices`) и выбранное.
+    OutputDevices { devices: Vec<String>, selected: Option<String> },
     PlaybackUpdated(PlaybackSnapshot),
     QueueDelta {
         revision: Revision,

@@ -30,7 +30,7 @@ fn main() -> anyhow::Result<()> {
         println!("open {i}: {:?}", engine.open(Path::new(f)).map(|i| (i.seq, i.duration_ms)));
         println!("play {i}: {:?}", engine.play());
         if let Some(next) = files.get(i + 1) {
-            println!("preload {}: {:?}", i + 1, engine.preload(Path::new(next), 1.0));
+            println!("preload {}: {:?}", i + 1, engine.preload(Path::new(next), 1.0, 0));
         }
         drain(&events, 1.0, &label);
     }

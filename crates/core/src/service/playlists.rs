@@ -6,7 +6,7 @@
 //!    и отдаёт их рабочему потоку (`import_match::match_all`): 500 строк не держат актор.
 //! 3. `ImportMsg::Matched` — запись плейлиста, строк «только метаданные» и `track_mappings`, отчёт.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use storage::{NewPlaylistItem, TrackMapping, match_status};
 
 use super::{Core, Msg};
+use crate::downloads::is_in_flight;
 use crate::import_match::{LineMatch, LocalIndex, Progress, match_all};
 
 /// Интервал между событиями прогресса импорта (≤ 4 Гц).
@@ -57,18 +58,32 @@ pub(super) struct PlaylistState {
     next_search: u64,
     /// Обновление метаданных плейлиста (`RefreshMetadata`).
     pub(super) refresh: Option<PlaylistRefresh>,
+    /// Идущее «Скачать всё».
+    pub(super) download: Option<PlaylistDownload>,
 }
 
-/// Обновление метаданных плейлиста: записи обрабатываются по одной — следующая ставится,
-/// когда пришли ответы о тексте и обложке текущей.
+/// «Скачать всё»: кандидаты, чьих загрузок ещё ждём.
+pub(super) struct PlaylistDownload {
+    pub(super) playlist_id: PlaylistId,
+    pub(super) waiting: HashSet<CandidateId>,
+    pub(super) total: u32,
+    pub(super) done: u32,
+    pub(super) failed: u32,
+}
+
+/// Обновление метаданных плейлиста: в работе одновременно до `REFRESH_IN_FLIGHT` записей;
+/// следующая ставится, когда пришли ответы о тексте и обложке одной из них.
 pub(super) struct PlaylistRefresh {
     pub(super) playlist_id: PlaylistId,
     pub(super) queue: VecDeque<RecordingId>,
     pub(super) total: u32,
     pub(super) done: u32,
-    /// Текущая запись и сколько ответов обогащения от неё ещё ждём.
-    pub(super) current: Option<(RecordingId, u8)>,
+    /// Записи в работе и сколько ответов обогащения от каждой ещё ждём.
+    pub(super) current: Vec<(RecordingId, u8)>,
 }
+
+/// Сколько записей плейлиста обновляется одновременно (по числу потоков обогащения).
+const REFRESH_IN_FLIGHT: usize = crate::enrich::ENRICH_WORKERS;
 
 /// Строка файла в `playlist_items.raw_import_ref` (JSON).
 #[derive(Serialize, Deserialize, Default)]
@@ -197,7 +212,134 @@ impl Core {
                 self.choose_match(item_id, recording_id, candidate_id)
             }
             P::RefreshMetadata { playlist_id } => self.start_playlist_refresh(playlist_id),
+            P::DownloadAll { playlist_id } => self.download_all(playlist_id),
         }
+    }
+
+    // ------------------------------------------------------------------ офлайн
+
+    /// «Скачать всё»: закрепить офлайн сетевые копии строк. Уже локальные и закреплённые строки
+    /// считаются `already`, загрузки в процессе — `queued` и не запускаются второй раз.
+    fn download_all(&mut self, playlist_id: PlaylistId) {
+        // Повторное нажатие во время загрузки — отмена.
+        if let Some(d) = self.playlists.download.take() {
+            for c in &d.waiting {
+                self.bulk_pending.remove(c);
+                if let Some(id) = self.downloads.transfer_for(*c)
+                    && self.downloads.row(*c).is_some_and(|r| is_in_flight(r.phase))
+                {
+                    let _ = self.downloads.cancel(id);
+                }
+            }
+            self.emit_playlist(PlaylistEvent::DownloadProgress {
+                playlist_id: d.playlist_id,
+                done: d.done,
+                failed: d.failed,
+                total: d.total,
+                running: false,
+                downloaded: Vec::new(),
+            });
+            if d.playlist_id == playlist_id {
+                return;
+            }
+        }
+        let tracks = match self.db.playlist_tracks(playlist_id) {
+            Ok(t) => t,
+            Err(e) => return self.error(format!("Плейлист не прочитан: {e}")),
+        };
+        let (mut queued, mut already) = (0u32, 0u32);
+        let mut waiting = HashSet::new();
+        let mut downloaded = Vec::new();
+        for t in &tracks {
+            let Some(candidate) = t.candidate_id else { continue };
+            if t.badge == AvailabilityBadge::MetadataOnly {
+                continue;
+            }
+            if self.db.local_path_for_candidate(candidate).ok().flatten().is_some() {
+                already += 1;
+                continue;
+            }
+            if self.downloads.is_cached(candidate) {
+                self.pin_candidate(candidate, true);
+                already += 1;
+                downloaded.push(candidate);
+                continue;
+            }
+            if waiting.contains(&candidate) {
+                continue;
+            }
+            if self.downloads.row(candidate).is_some_and(|r| is_in_flight(r.phase)) {
+                queued += 1;
+                waiting.insert(candidate);
+                continue;
+            }
+            // Ссылку спрашивает фоновый поток: адаптер может отвечать минутами на трек.
+            if self.queue_pinned_download(candidate, t.recording_id) {
+                queued += 1;
+                waiting.insert(candidate);
+            }
+        }
+        self.emit_playlist(PlaylistEvent::DownloadAllQueued { playlist_id, queued, already });
+        // Загрузка могла закончиться прямо здесь (подменённый резолвер в тестах).
+        let finished: Vec<CandidateId> = waiting.iter().copied().filter(|c| self.downloads.is_cached(*c)).collect();
+        for c in &finished {
+            waiting.remove(c);
+        }
+        downloaded.extend(finished);
+        let done = queued - waiting.len() as u32;
+        let running = !waiting.is_empty();
+        self.emit_playlist(PlaylistEvent::DownloadProgress {
+            playlist_id,
+            done,
+            failed: 0,
+            total: queued,
+            running,
+            downloaded,
+        });
+        if running {
+            self.playlists.download =
+                Some(PlaylistDownload { playlist_id, waiting, total: queued, done, failed: 0 });
+        }
+    }
+
+    /// Загрузки закончились (`ready` — успешно, `failed` — нет): учесть их в «Скачать всё».
+    pub(super) fn playlist_download_progress(&mut self, ready: &[CandidateId], failed: &[CandidateId]) {
+        let Some(d) = self.playlists.download.as_mut() else { return };
+        let before = d.done;
+        let mut downloaded = Vec::new();
+        for c in ready {
+            if d.waiting.remove(c) {
+                d.done += 1;
+                downloaded.push(*c);
+            }
+        }
+        for c in failed {
+            if d.waiting.remove(c) {
+                d.done += 1;
+                d.failed += 1;
+            }
+        }
+        if d.done == before {
+            return;
+        }
+        let running = !d.waiting.is_empty();
+        let event = PlaylistEvent::DownloadProgress {
+            playlist_id: d.playlist_id,
+            done: d.done,
+            failed: d.failed,
+            total: d.total,
+            running,
+            downloaded,
+        };
+        if !running {
+            self.playlists.download = None;
+        }
+        self.emit_playlist(event);
+    }
+
+    /// Кандидат всё ещё ждёт загрузки в «Скачать всё» (не отменён).
+    pub(super) fn playlist_download_wants(&self, candidate: CandidateId) -> bool {
+        self.playlists.download.as_ref().is_some_and(|d| d.waiting.contains(&candidate))
     }
 
     // ------------------------------------------------------------------ обновление метаданных
@@ -233,18 +375,21 @@ impl Core {
         if total == 0 {
             return;
         }
-        self.playlists.refresh = Some(PlaylistRefresh { playlist_id, queue, total, done: 0, current: None });
+        self.playlists.refresh = Some(PlaylistRefresh { playlist_id, queue, total, done: 0, current: Vec::new() });
         self.pump_playlist_refresh();
     }
 
-    /// Ставит задания для следующей записи, если текущая обработана.
+    /// Ставит задания для следующих записей, пока в работе меньше `REFRESH_IN_FLIGHT`.
     pub(super) fn pump_playlist_refresh(&mut self) {
         loop {
             let Some(r) = self.playlists.refresh.as_mut() else { return };
-            if r.current.is_some() {
+            if r.current.len() >= REFRESH_IN_FLIGHT {
                 return;
             }
             let Some(id) = r.queue.pop_front() else {
+                if !r.current.is_empty() {
+                    return;
+                }
                 let (playlist_id, total) = (r.playlist_id, r.total);
                 self.playlists.refresh = None;
                 self.emit_playlist(PlaylistEvent::RefreshProgress { playlist_id, done: total, total, cancelled: false });
@@ -256,8 +401,8 @@ impl Core {
             let jobs = self.submit_refresh_jobs(id);
             let Some(r) = self.playlists.refresh.as_mut() else { return };
             if jobs > 0 {
-                r.current = Some((id, jobs));
-                return;
+                r.current.push((id, jobs));
+                continue;
             }
             r.done += 1;
             let (playlist_id, done, total) = (r.playlist_id, r.done, r.total);
@@ -268,15 +413,13 @@ impl Core {
     /// Пришёл ответ обогащения о записи: если это текущая запись обновления — учесть его.
     pub(super) fn playlist_refresh_answer(&mut self, recording_id: RecordingId) {
         let Some(r) = self.playlists.refresh.as_mut() else { return };
-        let Some((id, left)) = r.current.as_mut() else { return };
-        if *id != recording_id {
-            return;
-        }
+        let Some(i) = r.current.iter().position(|(id, _)| *id == recording_id) else { return };
+        let left = &mut r.current[i].1;
         *left = left.saturating_sub(1);
         if *left > 0 {
             return;
         }
-        r.current = None;
+        r.current.swap_remove(i);
         r.done += 1;
         let (playlist_id, done, total) = (r.playlist_id, r.done, r.total);
         self.emit_playlist(PlaylistEvent::RefreshProgress { playlist_id, done, total, cancelled: false });
@@ -350,7 +493,18 @@ impl Core {
             Err(e) => return self.error(format!("Плейлист не прочитан: {e}")),
         };
         match self.db.playlist_tracks(id) {
-            Ok(items) => self.emit_playlist(PlaylistEvent::Detail { playlist: row, items }),
+            Ok(mut items) => {
+                // Хранилище не знает об аудиокеше: скачанные сетевые копии отмечаем здесь.
+                for t in &mut items {
+                    if t.badge == AvailabilityBadge::Downloadable
+                        && let Some(c) = t.candidate_id
+                        && self.downloads.is_cached(c)
+                    {
+                        t.badge = AvailabilityBadge::CachedReady;
+                    }
+                }
+                self.emit_playlist(PlaylistEvent::Detail { playlist: row, items })
+            }
             Err(e) => self.error(format!("Плейлист не прочитан: {e}")),
         }
     }

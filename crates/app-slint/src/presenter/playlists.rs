@@ -71,6 +71,8 @@ pub(super) struct PlaylistState {
     scroll: HashMap<PlaylistId, f32>,
     /// Плейлист, для которого идёт «Обновить информацию».
     refreshing: Option<PlaylistId>,
+    /// Идущее «Скачать всё»: плейлист, готово, всего.
+    downloading: Option<(PlaylistId, u32, u32)>,
 }
 
 impl PlaylistState {
@@ -102,6 +104,7 @@ impl PlaylistState {
             notice_timer: Timer::default(),
             scroll: HashMap::new(),
             refreshing: None,
+            downloading: None,
         };
         ui.set_playlists(ModelRc::from(state.tiles.clone()));
         ui.set_recent_playlists(ModelRc::from(state.recent.clone()));
@@ -181,6 +184,33 @@ impl Presenter {
                     text.push_str(&format!(", без локального файла пропущено: {skipped}"));
                 }
                 self.show_playlist_notice(ui, text);
+            }
+            PlaylistEvent::DownloadAllQueued { queued, already, .. } => {
+                // Ход загрузки виден на кнопке; сообщение — только если качать нечего.
+                let text = match (queued, already) {
+                    (0, 0) => Some("Нечего скачивать".to_string()),
+                    (0, _) => Some("Все треки уже сохранены".to_string()),
+                    _ => None,
+                };
+                if let Some(text) = text {
+                    self.show_playlist_notice(ui, text);
+                }
+            }
+            PlaylistEvent::DownloadProgress { playlist_id, done, failed, total, running, downloaded } => {
+                self.playlists.downloading = running.then_some((playlist_id, done, total));
+                if self.playlists.opened == Some(playlist_id) {
+                    ui.set_playlist_downloading(running);
+                    ui.set_playlist_download_done(done as i32);
+                    ui.set_playlist_download_total(total as i32);
+                    self.mark_downloaded(&downloaded);
+                    if !running && total > 0 && done == total {
+                        let mut text = format!("Скачано: {}", tracks_word((done - failed) as usize));
+                        if failed > 0 {
+                            text.push_str(&format!(" · не удалось: {failed}"));
+                        }
+                        self.show_playlist_notice(ui, text);
+                    }
+                }
             }
             PlaylistEvent::RefreshProgress { playlist_id, done, total, cancelled } => {
                 let running = !cancelled && done < total;
@@ -365,6 +395,13 @@ impl Presenter {
             ui.set_playlist_refresh_done(0);
             ui.set_playlist_refresh_total(0);
         }
+        let (downloading, done, total) = match self.playlists.downloading {
+            Some((pid, done, total)) if pid == id => (true, done, total),
+            _ => (false, 0, 0),
+        };
+        ui.set_playlist_downloading(downloading);
+        ui.set_playlist_download_done(done as i32);
+        ui.set_playlist_download_total(total as i32);
         self.playlists.opened_order.retain(|x| *x != id);
         self.playlists.opened_order.insert(0, id);
         self.refresh_recent();
@@ -419,6 +456,27 @@ impl Presenter {
             }
         }
         self.refresh_playlist_covers();
+    }
+
+    /// Значок «скачан» у строк, чьи копии стали готовы.
+    fn mark_downloaded(&mut self, candidates: &[CandidateId]) {
+        if candidates.is_empty() {
+            return;
+        }
+        for (i, item) in self.playlists.items.iter_mut().enumerate() {
+            let Some(c) = item.candidate_id else { continue };
+            if !candidates.contains(&c) || item.source.is_none() {
+                continue;
+            }
+            item.badge = AvailabilityBadge::CachedReady;
+            if let Some(mut d) = self.playlists.tracks.row_data(i)
+                && !d.downloaded
+            {
+                d.downloaded = true;
+                d.availability = 1;
+                self.playlists.tracks.set_row_data(i, d);
+            }
+        }
     }
 
     /// Мозаика: до четырёх различных обложек среди строк, по порядку плейлиста.
@@ -547,6 +605,11 @@ impl Presenter {
         if let Some(ui) = self.ui() {
             ui.set_playlist_scroll(y);
         }
+    }
+
+    /// «Скачать всё»: закрепить офлайн сетевые копии плейлиста; итог придёт `DownloadAllQueued`.
+    pub fn download_all_playlist(&mut self, id: i32) {
+        self.send_playlist(PlaylistCommand::DownloadAll { playlist_id: PlaylistId(i64::from(id)) });
     }
 
     /// Сохранить плейлист в M3U8 (путь выбран в диалоге).
@@ -962,8 +1025,12 @@ fn duration_text(ms: u64) -> String {
 }
 
 fn playlist_track_data(t: &PlaylistTrackRow, active: Option<RecordingId>) -> PlaylistTrackData {
+    // Скачанная сетевая копия показывает источник и значок «скачан», а не «Локально».
+    let downloaded =
+        t.source.is_some() && matches!(t.badge, AvailabilityBadge::CachedReady | AvailabilityBadge::PinnedOffline);
     let availability = match t.badge {
         AvailabilityBadge::MetadataOnly => 2,
+        _ if downloaded => 1,
         AvailabilityBadge::LocalReady | AvailabilityBadge::CachedReady | AvailabilityBadge::PinnedOffline => 0,
         _ => 1,
     };
@@ -981,6 +1048,7 @@ fn playlist_track_data(t: &PlaylistTrackRow, active: Option<RecordingId>) -> Pla
         duration: format_duration(t.duration_ms.map(u64::from)).into(),
         availability,
         source: source.into(),
+        downloaded,
         favorite: t.is_favorite,
         playing: Some(t.recording_id) == active,
         cover: Image::default(),

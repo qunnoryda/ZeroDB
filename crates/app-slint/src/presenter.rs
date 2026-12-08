@@ -20,8 +20,10 @@ mod albums_online;
 mod artist_online;
 mod equalizer;
 mod home;
+mod playback;
 mod playlists;
 mod search;
+mod services;
 
 /// Пауза после которой ожидание трека показывает статус (первую секунду индикатора нет).
 const WAIT_STATUS_AFTER: Duration = Duration::from_secs(1);
@@ -160,6 +162,10 @@ pub struct Presenter {
 
     /// Системные медиа-элементы управления (SMTC); `None`, если недоступны.
     media: Option<MediaSmtc>,
+    /// Скорость, таймер сна, устройства вывода (1.3).
+    extras: playback::PlaybackExtras,
+    /// Обновления и Discord (presenter/services.rs).
+    services: services::ServicesState,
 
     /// Плейлисты, импорт и отчёт сопоставления (presenter/playlists.rs).
     playlists: playlists::PlaylistState,
@@ -238,6 +244,8 @@ impl Presenter {
             lyrics_loading_for: None,
             lyrics_timeout: Timer::default(),
             media: None,
+            extras: Default::default(),
+            services: Default::default(),
             playlists: playlists::PlaylistState::new(ui),
             home: home::HomeState::new(ui),
             online_artist: artist_online::OnlineArtistState::new(ui),
@@ -282,6 +290,8 @@ impl Presenter {
                 ui_prefs,
                 online_metadata,
                 active_transfers,
+                crossfade_ms,
+                output_device,
                 ..
             } => {
                 self.set_queue(queue);
@@ -293,8 +303,10 @@ impl Presenter {
                     self.settings_applied = true;
                     self.apply_saved_settings(&ui, replay_gain_mode, replay_gain_preamp_db, ui_prefs, online_metadata);
                     self.show_equalizer(&ui, equalizer);
+                    self.show_audio_settings(&ui, crossfade_ms, output_device);
                 }
             }
+            CoreEvent::OutputDevices { devices, selected } => self.set_output_devices(&ui, devices, selected),
             CoreEvent::PlaybackUpdated(p) => self.set_playback(&ui, p),
             CoreEvent::QueueDelta { ops, .. } => {
                 for op in ops {
@@ -421,16 +433,18 @@ impl Presenter {
 
     /// Передаёт системе текущий трек и состояние; SMTC сам отсекает неизменившиеся значения.
     fn sync_media(&mut self) {
+        self.sync_discord();
         if self.media.is_none() {
             return;
         }
         let track = self.media_track();
         let state = self.playback.as_ref().and_then(|p| Playback::from_status(p.status));
-        let progress_ms = self.playback.as_ref().map_or(0, |p| p.position_ms);
+        let progress_ms = self.live_position_ms();
+        let speed = self.playback.as_ref().map_or(1.0, |p| p.speed);
         let Some(media) = self.media.as_mut() else { return };
         media.set_track(track);
         if let Some(state) = state {
-            media.set_playback(state, progress_ms);
+            media.set_playback(state, progress_ms, speed);
         }
     }
 
@@ -482,6 +496,7 @@ impl Presenter {
             RepeatMode::One => 2,
         });
         self.update_pending(ui, &p);
+        self.show_playback_extras(ui, &p);
         let shown = self.shown_recording(&p);
         let rec_changed = self.active_recording != shown;
         let cand_changed = self.active_candidate != p.active_candidate_id;
@@ -1914,7 +1929,7 @@ impl Presenter {
     /// Переносит сохранённые настройки в UI. Установка свойств из Rust не вызывает колбэков,
     /// поэтому обратной записи в ядро здесь нет.
     fn apply_saved_settings(
-        &self,
+        &mut self,
         ui: &AppWindow,
         rg_mode: ReplayGainMode,
         preamp_db: f32,
@@ -1927,6 +1942,7 @@ impl Presenter {
         ui.set_replay_gain_mode(replay_gain_to_index(rg_mode));
         ui.set_replay_gain_preamp(preamp_db);
         ui.set_replay_gain_preamp_text(format_preamp_db(preamp_db).into());
+        self.apply_service_prefs(ui, prefs);
         // Фон альбома зависит от темы; пересчитываем, когда тема стала известна.
         self.apply_album_band();
     }
@@ -1945,7 +1961,12 @@ impl Presenter {
     fn send_ui_prefs(&self) {
         let Some(ui) = self.ui() else { return };
         self.core.send(UiCommand::SetUiPrefs {
-            prefs: UiPrefs { theme: theme_from_index(ui.get_theme_mode()), reduce_motion: ui.get_reduce_motion() },
+            prefs: UiPrefs {
+                theme: theme_from_index(ui.get_theme_mode()),
+                reduce_motion: ui.get_reduce_motion(),
+                discord_presence: ui.get_discord_presence(),
+                check_updates: ui.get_check_updates(),
+            },
         });
     }
 

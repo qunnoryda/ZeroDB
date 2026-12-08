@@ -119,6 +119,7 @@ export struct PlaylistTrackData {
     duration: string,
     availability: int,       // 0 «Локально», 1 «Можно скачать» (source — имя источника), 2 «Только метаданные»
     source: string,
+    downloaded: bool,        // сетевая копия уже скачана (значок рядом с источником)
     favorite: bool,
     playing: bool,
     cover: image,

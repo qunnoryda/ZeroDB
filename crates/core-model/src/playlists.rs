@@ -266,6 +266,8 @@ pub enum PlaylistCommand {
     /// Обновить по сети тексты, обложки и исполнителей всех записей плейлиста, по одной записи
     /// за раз. Повторная команда во время обновления его отменяет. Придут `RefreshProgress`.
     RefreshMetadata { playlist_id: PlaylistId },
+    /// Скачать и закрепить офлайн все сетевые копии плейлиста (строки с локальным файлом и «только метаданные» пропускаются). Придут `DownloadAllQueued` и `DownloadProgress`; повторная команда во время загрузки её отменяет.
+    DownloadAll { playlist_id: PlaylistId },
 }
 
 #[derive(Clone, Debug)]
@@ -296,6 +298,20 @@ pub enum PlaylistEvent {
     /// Ход `RefreshMetadata`: обработано `done` из `total`. `done == total` — обновление закончено
     /// (или отменено: тогда `cancelled`).
     RefreshProgress { playlist_id: PlaylistId, done: u32, total: u32, cancelled: bool },
+    /// Ответ на `DownloadAll`: `queued` — загрузки начаты (или уже идут), `already` — строки уже
+    /// локальные или закреплённые офлайн и пропущены.
+    DownloadAllQueued { playlist_id: PlaylistId, queued: u32, already: u32 },
+    /// Ход «Скачать всё»: `done` из `total` загрузок закончились (`failed` из них неудачно).
+    /// `running: false` — всё закончилось или отменено повторным `DownloadAll`. `downloaded` —
+    /// кандидаты, чьи файлы стали готовы с прошлого события (значок «скачан» у строк).
+    DownloadProgress {
+        playlist_id: PlaylistId,
+        done: u32,
+        failed: u32,
+        total: u32,
+        running: bool,
+        downloaded: Vec<CandidateId>,
+    },
 }
 
 #[cfg(test)]

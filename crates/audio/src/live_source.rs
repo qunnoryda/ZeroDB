@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -26,6 +27,9 @@ pub struct LiveSource {
     /// Эпоха читателей при открытии: после `abort_readers` чтение возвращает ошибку.
     epoch: u64,
     pos: u64,
+    /// Разрешена перемотка (после открытия трека). Во время пробы формата источник
+    /// неперематываемый, иначе читатель формата мог бы прыгнуть в конец и ждать всю загрузку.
+    seek_enabled: Arc<AtomicBool>,
 }
 
 impl LiveSource {
@@ -38,7 +42,26 @@ impl LiveSource {
             feed,
             epoch,
             pos: 0,
+            seek_enabled: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    /// Флаг, которым после открытия трека разрешают перемотку.
+    pub fn seek_switch(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.seek_enabled)
+    }
+
+    /// Полный размер файла, если его можно использовать для перемотки: после окончания
+    /// загрузки, а с разрешённой перемоткой — и раньше, если сервер сообщил размер.
+    fn known_len(&self) -> Option<u64> {
+        let snap = self.feed.snapshot();
+        if snap.failed {
+            return None;
+        }
+        if snap.done {
+            return Some(snap.written);
+        }
+        if self.seek_enabled.load(Ordering::Relaxed) { snap.total } else { None }
     }
 }
 
@@ -80,13 +103,10 @@ impl Seek for LiveSource {
                 .checked_add_signed(d)
                 .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
             SeekFrom::End(d) => {
-                // Длина известна только после окончания загрузки.
-                let snap = self.feed.snapshot();
-                if !snap.done {
+                let Some(len) = self.known_len() else {
                     return Err(io::Error::from(io::ErrorKind::Unsupported));
-                }
-                snap.written
-                    .checked_add_signed(d)
+                };
+                len.checked_add_signed(d)
                     .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
             }
         };
@@ -96,14 +116,13 @@ impl Seek for LiveSource {
 }
 
 impl MediaSource for LiveSource {
+    /// Перематываемый, когда размер известен; чтение за пределами скачанного ждёт данные.
     fn is_seekable(&self) -> bool {
-        let snap = self.feed.snapshot();
-        snap.done && !snap.failed
+        self.known_len().is_some()
     }
 
     fn byte_len(&self) -> Option<u64> {
-        let snap = self.feed.snapshot();
-        if snap.done { Some(snap.written) } else { None }
+        self.known_len()
     }
 }
 

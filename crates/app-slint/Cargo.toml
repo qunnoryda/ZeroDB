@@ -17,12 +17,16 @@ anyhow.workspace = true
 log.workspace = true
 slint = { workspace = true, features = ["unstable-winit-030"] }
 providers.workspace = true
+metadata.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 env_logger = "0.11"
 rfd = { version = "0.15", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 souvlaki = "0.9"
 webbrowser = "1"
+ureq.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
 
 [build-dependencies]
 slint-build.workspace = true
@@ -34,6 +38,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

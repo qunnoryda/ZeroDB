@@ -150,7 +150,11 @@ fn resolve(params: &Value) -> Result<Value, RpcError> {
             if !tid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
                 return Err(RpcError::new(NOT_FOUND, "неверный id видео"));
             }
-            download(&format!("https://www.youtube.com/watch?v={tid}"), "youtube", &format!("{service}-%(id)s"))
+            let stem = format!("{service}-{tid}");
+            if let Some(ready) = files::reuse(&stem) {
+                return Ok(ready);
+            }
+            download(&format!("https://www.youtube.com/watch?v={tid}"), "youtube", &stem)
         }
         "deezer" => resolve_deezer(tid),
         _ => download(tid, service, &format!("{service}-%(id)s")),
@@ -159,6 +163,11 @@ fn resolve(params: &Value) -> Result<Value, RpcError> {
 
 /// Deezer: сведения о треке из каталога → подбор видео на YouTube по длительности → скачивание.
 fn resolve_deezer(tid: &str) -> Result<Value, RpcError> {
+    // Тот же трек недавно скачан: ни каталог Deezer, ни поиск YouTube не нужны.
+    let digits: String = tid.chars().filter(char::is_ascii_digit).collect();
+    if let Some(ready) = files::reuse(&format!("deezer-{digits}")) {
+        return Ok(ready);
+    }
     let info = deezer::track_info(tid)?;
     let exe = ytdlp::exe()?;
     let cfg = config::load(&config::path());
@@ -175,7 +184,6 @@ fn resolve_deezer(tid: &str) -> Result<Value, RpcError> {
         RpcError::new(NOT_FOUND, format!("Не нашёл на YouTube «{}» подходящей длительности", deezer::youtube_query(&info)))
     })?;
     log(format!("deezer {tid} -> youtube {vid}"));
-    let digits: String = tid.chars().filter(char::is_ascii_digit).collect();
     download(&format!("https://www.youtube.com/watch?v={vid}"), "youtube", &format!("deezer-{digits}"))
 }
 
@@ -193,6 +201,7 @@ fn download(url: &str, cookie_service: &str, stem: &str) -> Result<Value, RpcErr
         outtmpl: Some(outtmpl.to_string_lossy().into_owned()),
         cookies: config::cookie_args(&cfg, cookie_service),
         deno: ytdlp::deno(),
+        extra: logic::download_extra(),
         ..Default::default()
     };
     let info = parse_output(last_line(&ytdlp::run_opts(&exe, &opts, url)?))?;

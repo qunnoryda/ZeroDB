@@ -3,7 +3,7 @@
 //! Без параметров — мастер: приветствие → папка и ярлыки → YouTube/SoundCloud (адаптер, yt-dlp и
 //! deno скачиваются с GitHub) → ход → «Готово». `uninstall.exe /uninstall` — мастер удаления
 //! (фонотеку удаляет только по отдельной галочке). Для скриптов: `/silent`, `/dir <папка>`,
-//! `/no-integration`, `/adapters` (см. `plan.rs`).
+//! `/no-integration`, `/adapters`; `/update /dir <папка>` — обновление из плеера (см. `plan.rs`).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod plan;
@@ -26,7 +26,7 @@ fn main() {
     let code = match plan::parse_args(std::env::args().skip(1)) {
         Ok(args) => run(&args),
         Err(e) => {
-            win::error(&format!("{e}\n\nПараметры: /uninstall, /silent, /dir <папка>, /no-integration, /adapters"));
+            win::error(&format!("{e}\n\nПараметры: /uninstall, /silent, /dir <папка>, /no-integration, /adapters, /update"));
             2
         }
     };
@@ -42,6 +42,13 @@ fn run(args: &plan::Args) -> i32 {
         let lad = win::local_app_data()?;
         let dir = args.dir.clone().unwrap_or_else(|| plan::default_install_dir(&lad));
         match (&args.mode, args.silent) {
+            (Mode::Install, _) if args.update => {
+                // Плеер, запустивший обновление, к этому моменту обычно уже закрылся; `install`
+                // всё равно закроет оставшиеся процессы из папки установки.
+                steps::update(&dir, &payloads, VERSION).map_err(|e| e.message)?;
+                let _ = std::process::Command::new(dir.join(plan::EXE_NAME)).current_dir(&dir).spawn();
+                Ok(())
+            }
             (Mode::Install, false) => gui::run_install(payloads, VERSION, args.dir.clone(), args.integrate),
             (Mode::Install, true) => {
                 let opts = plan::InstallOptions {
@@ -68,8 +75,8 @@ fn run(args: &plan::Args) -> i32 {
     match result {
         Ok(()) => 0,
         Err(e) => {
-            if !args.silent {
-                win::error(&e);
+            if !args.silent || args.update {
+                win::error(&if args.update { format!("Не удалось обновить ZeroDB: {e}") } else { e });
             }
             1
         }

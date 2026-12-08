@@ -467,11 +467,11 @@ fn remote_play_starts_before_download_finishes() {
     assert!(written >= phono_core::LIVE_START_BYTES, "начали слишком рано: {written}");
     assert!(!done, "файл должен был ещё качаться");
 
-    // Перемотка до конца загрузки отклоняется сообщением.
-    h.core.send(UiCommand::Seek { position_ms: 10_000 });
+    // Перемотка дальше скачанной части отклоняется сообщением.
+    h.core.send(UiCommand::Seek { position_ms: 29_000 });
     wait_until(|| {
         let evs = h.log.lock().unwrap();
-        evs.iter().any(|e| matches!(e, CoreEvent::Error { message } if message.contains("Перемотка"))).then_some(())
+        evs.iter().any(|e| matches!(e, CoreEvent::Error { message } if message.contains("ещё загружается"))).then_some(())
     });
 
     // Загрузка доходит до конца, а плеер не переоткрывает готовый файл.
@@ -697,4 +697,53 @@ fn failed_download_puts_playback_in_error() {
             .any(|e| matches!(e, CoreEvent::Error { .. }))
     );
     assert!(h.resolve_calls.load(Ordering::SeqCst) >= 1);
+}
+
+/// «Скачать всё»: прогресс доходит до конца, скачанные кандидаты перечислены, файлы закреплены,
+/// а в открытом плейлисте строки отмечены как скачанные.
+#[test]
+fn download_all_reports_progress_and_marks_rows() {
+    let h = start(Options::serving(wav_bytes(300)));
+    let (ra, a) = insert_remote(&h.db_path, "One", "ext-a");
+    let (rb, b) = insert_remote(&h.db_path, "Two", "ext-b");
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Create {
+        name: "Сеть".into(),
+        recordings: vec![(ra, Some(a)), (rb, Some(b))],
+    }));
+    let pid = wait_until(|| {
+        h.log.lock().unwrap().iter().find_map(|e| match e {
+            CoreEvent::Playlist(PlaylistEvent::Created { playlist_id }) => Some(*playlist_id),
+            _ => None,
+        })
+    });
+    h.core.send(UiCommand::Playlist(PlaylistCommand::DownloadAll { playlist_id: pid }));
+    let downloaded = wait_until(|| {
+        let log = h.log.lock().unwrap();
+        let mut got = Vec::new();
+        let mut finished = false;
+        for e in log.iter() {
+            if let CoreEvent::Playlist(PlaylistEvent::DownloadProgress { downloaded, running, done, total, failed, .. }) = e {
+                got.extend(downloaded.iter().copied());
+                if !running && done == total && *total == 2 {
+                    assert_eq!(*failed, 0);
+                    finished = true;
+                }
+            }
+        }
+        finished.then_some(got)
+    });
+    assert!(downloaded.contains(&a) && downloaded.contains(&b), "{downloaded:?}");
+    let db = Db::open(&h.db_path).unwrap();
+    assert_eq!(db.cached_asset_get(a).unwrap().unwrap().tier, CacheTier::Pinned);
+
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Open { playlist_id: pid }));
+    let badges = wait_until(|| {
+        h.log.lock().unwrap().iter().rev().find_map(|e| match e {
+            CoreEvent::Playlist(PlaylistEvent::Detail { items, .. }) => {
+                Some(items.iter().map(|t| t.badge).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+    });
+    assert_eq!(badges, [AvailabilityBadge::CachedReady, AvailabilityBadge::CachedReady]);
 }

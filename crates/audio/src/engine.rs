@@ -39,6 +39,7 @@ use symphonia_opus::OpusDecoder;
 use crate::device_watch::DeviceWatcher;
 use crate::live_source::LiveSource;
 use crate::mmcss::MmcssGuard;
+use crate::stretch::{self, Stretcher, sanitize_speed};
 use core_model::live::LiveFile;
 
 const RESAMPLE_CHUNK_FRAMES: usize = 1024;
@@ -215,6 +216,8 @@ pub struct EngineConfig {
     pub limit_visual_bytes: Option<usize>,
     /// Position event interval while playing; clamped to `>= 100 ms`.
     pub position_interval_ms: u64,
+    /// Устройство вывода по имени; `None` или не найдено — системное по умолчанию.
+    pub output_device: Option<String>,
 }
 
 impl Default for EngineConfig {
@@ -224,6 +227,7 @@ impl Default for EngineConfig {
             preferred_channels: Some(2),
             limit_visual_bytes: Some(0),
             position_interval_ms: 125,
+            output_device: None,
         }
     }
 }
@@ -250,6 +254,9 @@ pub struct EngineTelemetry {
     pub last_recovery_ms: Option<f64>,
     pub stream_errors: Vec<String>,
 }
+
+/// Предел длительности кроссфейда.
+pub const MAX_CROSSFADE_MS: u32 = 12_000;
 
 /// Upper bound for the per-track gain factor (about +24 dB of headroom).
 const MAX_TRACK_GAIN: f32 = 16.0;
@@ -287,6 +294,8 @@ struct VolumeControl {
     volume_bits: AtomicU32,
     track_gain_bits: AtomicU32,
     muted: AtomicBool,
+    /// Скорость воспроизведения (`f32` в битах), 1.0 — обычная.
+    speed_bits: AtomicU32,
     /// Equalizer settings, applied before the gain.
     eq: EqControl,
 }
@@ -297,6 +306,7 @@ impl VolumeControl {
             volume_bits: AtomicU32::new(1.0f32.to_bits()),
             track_gain_bits: AtomicU32::new(1.0f32.to_bits()),
             muted: AtomicBool::new(false),
+            speed_bits: AtomicU32::new(1.0f32.to_bits()),
             eq: EqControl::new(),
         }
     }
@@ -318,6 +328,18 @@ impl VolumeControl {
 
     fn set_muted(&self, muted: bool) {
         self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    fn track_gain(&self) -> f32 {
+        f32::from_bits(self.track_gain_bits.load(Ordering::Relaxed))
+    }
+
+    fn speed(&self) -> f32 {
+        f32::from_bits(self.speed_bits.load(Ordering::Relaxed))
+    }
+
+    fn set_speed(&self, speed: f32) {
+        self.speed_bits.store(sanitize_speed(speed).to_bits(), Ordering::Relaxed);
     }
 
     fn gain(&self) -> f32 {
@@ -414,15 +436,22 @@ fn hint_extension(path: &Path) -> Option<&str> {
 }
 
 /// Открывает `path` и пробует формат. С `live` читает растущий файл через [`LiveSource`].
+/// Читатель формата и (для растущего файла) флаг разрешения перемотки.
+type OpenedFormat = (Box<dyn FormatReader>, Option<Arc<AtomicBool>>);
+
+/// Для растущего файла возвращает и флаг, которым после открытия разрешают перемотку.
 fn open_format(
     path: &Path,
     limit_visual_bytes: Option<usize>,
     live: Option<Arc<LiveFile>>,
-) -> Result<Box<dyn FormatReader>> {
+) -> Result<OpenedFormat> {
+    let mut seek_switch = None;
     let source: Box<dyn MediaSource> = match live {
-        Some(feed) => Box::new(
-            LiveSource::open(path, feed).with_context(|| format!("failed to open {}", path.display()))?,
-        ),
+        Some(feed) => {
+            let src = LiveSource::open(path, feed).with_context(|| format!("failed to open {}", path.display()))?;
+            seek_switch = Some(src.seek_switch());
+            Box::new(src)
+        }
         None => Box::new(File::open(path).with_context(|| format!("failed to open {}", path.display()))?),
     };
     let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
@@ -440,7 +469,7 @@ fn open_format(
     let format = symphonia::default::get_probe()
         .probe(&hint, mss, FormatOptions::default(), meta_opts)
         .with_context(|| format!("symphonia probe failed for {}", path.display()))?;
-    Ok(format)
+    Ok((format, seek_switch))
 }
 
 fn adapt_channels_interleaved(src: &[f32], src_ch: usize, dst_ch: usize, out: &mut Vec<f32>) {
@@ -475,14 +504,13 @@ struct SampleFeeder {
     in_scratch: Vec<f32>,
     in_cursor: usize,
     out_scratch: Vec<f32>,
-    adapted_scratch: Vec<f32>,
-    ramp: GainRamp,
-    eq: EqState,
+    /// Готовые отсчёты в формате вывода (interleaved, `dst_channels`), ещё не отданные дальше.
+    out: Vec<f32>,
     /// Resampler output delay in output frames (0 without a resampler).
     delay_frames: u64,
     /// Source frames fed since the last reset or feeder rebuild.
     src_frames: u64,
-    /// Resampler output frames written to the ring since the last reset or feeder rebuild.
+    /// Resampler output frames emitted since the last reset or feeder rebuild.
     out_frames: u64,
     /// Output frames of the earlier feeders of this stream (set by `switch_source`).
     base_frames: u64,
@@ -508,9 +536,7 @@ impl SampleFeeder {
                 in_scratch: Vec::new(),
                 in_cursor: 0,
                 out_scratch: Vec::new(),
-                adapted_scratch: Vec::new(),
-                ramp: GainRamp::new(1.0, gain_ramp_frames(dst_rate)),
-                eq: EqState::new(dst_rate, dst_channels),
+                out: Vec::new(),
                 delay_frames: 0,
                 src_frames: 0,
                 out_frames: 0,
@@ -561,9 +587,7 @@ impl SampleFeeder {
             in_scratch: Vec::with_capacity(in_frames * src_channels * 4),
             in_cursor: 0,
             out_scratch: vec![0.0f32; out_frames * src_channels],
-            adapted_scratch: Vec::with_capacity(out_frames * dst_channels),
-            ramp: GainRamp::new(1.0, gain_ramp_frames(dst_rate)),
-            eq: EqState::new(dst_rate, dst_channels),
+            out: Vec::with_capacity(out_frames * dst_channels * 4),
             delay_frames,
             src_frames: 0,
             out_frames: 0,
@@ -574,6 +598,7 @@ impl SampleFeeder {
     fn reset_buffers(&mut self) {
         self.in_scratch.clear();
         self.in_cursor = 0;
+        self.out.clear();
         if let Some(r) = self.resampler.as_mut() {
             r.reset();
         }
@@ -603,80 +628,49 @@ impl SampleFeeder {
     /// Same format: nothing is flushed. The resampler keeps its history, so the next track's
     /// samples continue the old signal and the handover adds no gap. The boundary is then the
     /// lag estimate from `boundary_frames`.
-    /// Different format: the old resampler is drained exactly up to the boundary, then a new
-    /// feeder is built for the new source. The gain ramp state carries over.
-    fn switch_source(
-        &mut self,
-        src_rate: u32,
-        src_channels: usize,
-        producer: &mut Producer<f32>,
-        shared: &DecoderWaitState,
-        my_gen: u64,
-    ) -> Result<u64> {
+    /// Different format: the old resampler is drained exactly up to the boundary (into `out`),
+    /// then a new feeder is built for the new source; `out` carries over.
+    fn switch_source(&mut self, src_rate: u32, src_channels: usize) -> Result<u64> {
         if !needs_feeder_rebuild((self.src_rate, self.src_channels), (src_rate, src_channels)) {
             return Ok(self.boundary_frames());
         }
-        self.finish(producer, shared, my_gen)?;
+        self.finish()?;
         let boundary = self.boundary_frames();
         let mut next =
             SampleFeeder::new(src_rate, self.dst_rate, src_channels, self.dst_channels, self.mode)?;
-        next.ramp = self.ramp;
-        next.eq = self.eq.clone();
         next.base_frames = boundary;
+        next.out = std::mem::take(&mut self.out);
         *self = next;
         Ok(boundary)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn emit_source_samples(
-        src_pcm: &[f32],
-        src_channels: usize,
-        dst_channels: usize,
-        adapted_scratch: &mut Vec<f32>,
-        ramp: &mut GainRamp,
-        eq: &mut EqState,
-        producer: &mut Producer<f32>,
-        shared: &DecoderWaitState,
-        my_gen: u64,
-    ) {
-        if src_channels == dst_channels {
-            push_all_ring(src_pcm, producer, shared, my_gen, ramp, eq, dst_channels);
+    fn emit(&mut self, from_scratch: Option<usize>, direct: &[f32]) {
+        let src: &[f32] = match from_scratch {
+            Some(n) => &self.out_scratch[..n],
+            None => direct,
+        };
+        if self.src_channels == self.dst_channels {
+            self.out.extend_from_slice(src);
         } else {
-            adapt_channels_interleaved(src_pcm, src_channels, dst_channels, adapted_scratch);
-            push_all_ring(adapted_scratch, producer, shared, my_gen, ramp, eq, dst_channels);
+            let mut adapted = Vec::new();
+            adapt_channels_interleaved(src, self.src_channels, self.dst_channels, &mut adapted);
+            self.out.extend_from_slice(&adapted);
         }
     }
 
-    fn push_and_drain(
-        &mut self,
-        interleaved_src: &[f32],
-        producer: &mut Producer<f32>,
-        shared: &DecoderWaitState,
-        my_gen: u64,
-    ) -> Result<()> {
+    /// Resamples `interleaved_src` and appends the result to `out`.
+    fn push(&mut self, interleaved_src: &[f32]) -> Result<()> {
         self.src_frames += (interleaved_src.len() / self.src_channels.max(1)) as u64;
-        let Some(resampler) = self.resampler.as_mut() else {
-            Self::emit_source_samples(
-                interleaved_src,
-                self.src_channels,
-                self.dst_channels,
-                &mut self.adapted_scratch,
-                &mut self.ramp,
-                &mut self.eq,
-                producer,
-                shared,
-                my_gen,
-            );
+        if self.resampler.is_none() {
+            self.emit(None, interleaved_src);
             return Ok(());
-        };
+        }
 
         self.in_scratch.extend_from_slice(interleaved_src);
         let needed_samples = self.resampler_in_frames * self.src_channels;
 
         while self.in_scratch.len() - self.in_cursor >= needed_samples {
-            if shared.should_interrupt(my_gen) {
-                break;
-            }
+            let resampler = self.resampler.as_mut().expect("resampler");
             let chunk = &self.in_scratch[self.in_cursor..self.in_cursor + needed_samples];
             let in_adapter =
                 InterleavedSlice::new(chunk, self.src_channels, self.resampler_in_frames)
@@ -690,19 +684,7 @@ impl SampleFeeder {
                 .process_into_buffer(&in_adapter, &mut out_adapter, None)
                 .map_err(|e| anyhow!("rubato process error: {e:?}"))?;
             self.out_frames += out_written as u64;
-
-            let out_samples = out_written * self.src_channels;
-            Self::emit_source_samples(
-                &self.out_scratch[..out_samples],
-                self.src_channels,
-                self.dst_channels,
-                &mut self.adapted_scratch,
-                &mut self.ramp,
-                &mut self.eq,
-                producer,
-                shared,
-                my_gen,
-            );
+            self.emit(Some(out_written * self.src_channels), &[]);
             self.in_cursor += needed_samples;
         }
 
@@ -715,22 +697,18 @@ impl SampleFeeder {
         Ok(())
     }
 
-    /// Drains the resampler so that every sample fed so far reaches the ring, and stops exactly at
+    /// Drains the resampler so that every sample fed so far reaches `out`, and stops exactly at
     /// `local_boundary`. The last partial chunk is padded with silence, which only flushes the
     /// filter delay line; the padding is trimmed away, so no silence follows the track.
-    fn finish(
-        &mut self,
-        producer: &mut Producer<f32>,
-        shared: &DecoderWaitState,
-        my_gen: u64,
-    ) -> Result<()> {
+    fn finish(&mut self) -> Result<()> {
         let target = self.local_boundary();
-        if let Some(resampler) = self.resampler.as_mut() {
+        if self.resampler.is_some() {
             let needed_samples = self.resampler_in_frames * self.src_channels;
-            while self.out_frames < target && !shared.should_interrupt(my_gen) {
+            while self.out_frames < target {
                 if self.in_scratch.len() < self.in_cursor + needed_samples {
                     self.in_scratch.resize(self.in_cursor + needed_samples, 0.0);
                 }
+                let resampler = self.resampler.as_mut().expect("resampler");
                 let chunk = &self.in_scratch[self.in_cursor..self.in_cursor + needed_samples];
                 let in_adapter =
                     InterleavedSlice::new(chunk, self.src_channels, self.resampler_in_frames)
@@ -747,17 +725,10 @@ impl SampleFeeder {
                 let take = ((target - self.out_frames) as usize).min(out_written);
                 self.out_frames += take as u64;
                 if take > 0 {
-                    Self::emit_source_samples(
-                        &self.out_scratch[..take * self.src_channels],
-                        self.src_channels,
-                        self.dst_channels,
-                        &mut self.adapted_scratch,
-                        &mut self.ramp,
-                        &mut self.eq,
-                        producer,
-                        shared,
-                        my_gen,
-                    );
+                    self.emit(Some(take * self.src_channels), &[]);
+                }
+                if out_written == 0 {
+                    break;
                 }
             }
         }
@@ -767,10 +738,125 @@ impl SampleFeeder {
     }
 }
 
+/// Цепочка обработки одного трека: скорость (WSOLA, в формате источника) → ресемплер.
+/// Результат копится в `feeder.out` в формате вывода.
+struct Chain {
+    feeder: SampleFeeder,
+    stretch: Option<Stretcher>,
+    stretched: Vec<f32>,
+}
+
+impl Chain {
+    fn new(src_rate: u32, dst_rate: u32, src_channels: usize, dst_channels: usize, mode: ResamplerMode) -> Result<Self> {
+        Ok(Self {
+            feeder: SampleFeeder::new(src_rate, dst_rate, src_channels, dst_channels, mode)?,
+            stretch: None,
+            stretched: Vec::new(),
+        })
+    }
+
+    fn push(&mut self, pcm: &[f32], speed: f32) -> Result<()> {
+        if stretch::is_unity(speed) {
+            if self.stretch.is_some() {
+                self.flush_stretch()?;
+            }
+            return self.feeder.push(pcm);
+        }
+        let (rate, ch) = (self.feeder.src_rate, self.feeder.src_channels);
+        let st = self.stretch.get_or_insert_with(|| Stretcher::new(rate, ch, speed));
+        st.set_speed(speed);
+        self.stretched.clear();
+        st.process(pcm, &mut self.stretched);
+        let out = std::mem::take(&mut self.stretched);
+        let r = self.feeder.push(&out);
+        self.stretched = out;
+        r
+    }
+
+    fn flush_stretch(&mut self) -> Result<()> {
+        if let Some(mut st) = self.stretch.take() {
+            self.stretched.clear();
+            st.flush(&mut self.stretched);
+            let out = std::mem::take(&mut self.stretched);
+            let r = self.feeder.push(&out);
+            self.stretched = out;
+            r?;
+        }
+        Ok(())
+    }
+
+    /// Сброс после перемотки.
+    fn reset(&mut self) {
+        self.feeder.reset_buffers();
+        self.stretch = None;
+    }
+
+    /// Всё поданное доходит до `out` (конец трека).
+    fn finish(&mut self) -> Result<()> {
+        self.flush_stretch()?;
+        self.feeder.finish()
+    }
+
+    /// См. [`SampleFeeder::switch_source`]. При смене формата хвост скорости сливается первым.
+    fn switch_source(&mut self, src_rate: u32, src_channels: usize) -> Result<u64> {
+        if needs_feeder_rebuild((self.feeder.src_rate, self.feeder.src_channels), (src_rate, src_channels)) {
+            self.flush_stretch()?;
+        }
+        self.feeder.switch_source(src_rate, src_channels)
+    }
+
+    fn take_out(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.feeder.out)
+    }
+
+    /// Возвращает буфер (уже отданный) для повторного использования.
+    fn give_back(&mut self, mut buf: Vec<f32>) {
+        if self.feeder.out.is_empty() {
+            buf.clear();
+            self.feeder.out = buf;
+        }
+    }
+}
+
+/// Последняя ступень перед кольцом: эквалайзер и громкость (с плавным изменением).
+/// Считает отданные в кольцо кадры с начала эпохи потока.
+struct OutputStage {
+    ramp: GainRamp,
+    eq: EqState,
+    rate: u32,
+    channels: usize,
+    samples_out: u64,
+}
+
+impl OutputStage {
+    fn new(rate: u32, channels: usize, gain: f32) -> Self {
+        Self {
+            ramp: GainRamp::new(gain, gain_ramp_frames(rate)),
+            eq: EqState::new(rate, channels),
+            rate,
+            channels: channels.max(1),
+            samples_out: 0,
+        }
+    }
+
+    fn frames(&self) -> u64 {
+        self.samples_out / self.channels as u64
+    }
+
+    fn reset(&mut self, gain: f32) {
+        self.samples_out = 0;
+        self.ramp.snap(gain);
+    }
+
+    fn push(&mut self, samples: &[f32], producer: &mut Producer<f32>, shared: &DecoderWaitState, my_gen: u64) {
+        self.samples_out += push_all_ring(samples, producer, shared, my_gen, &mut self.ramp, &mut self.eq, self.channels);
+    }
+}
+
 /// Pushes interleaved samples into the ring, applying the current gain (volume, mute and track
 /// gain) on the way. The gain is ramped per frame towards the latest target (see [`GainRamp`]),
 /// so changes do not click. The equalizer runs first. `channels` is the interleaving width of
-/// `samples`.
+/// `samples`. Returns the number of samples written.
 fn push_all_ring(
     mut samples: &[f32],
     producer: &mut Producer<f32>,
@@ -779,11 +865,12 @@ fn push_all_ring(
     ramp: &mut GainRamp,
     eq: &mut EqState,
     channels: usize,
-) {
+) -> u64 {
     ramp.set_target(shared.volume.gain());
     eq.sync(&shared.volume.eq);
     let eq_on = !eq.is_bypass();
     let channels = channels.max(1);
+    let mut written = 0u64;
     // Position inside the current frame; the ramp advances once per frame, at its first sample.
     let mut phase = 0usize;
     let mut frame_gain = 0.0f32;
@@ -804,8 +891,10 @@ fn push_all_ring(
                 x * frame_gain
             }));
             samples = &samples[to_write..];
+            written += to_write as u64;
         }
     }
+    written
 }
 
 /// A track opened and probed ahead of time (`AudioEngine::preload`). Owned by the decoder thread
@@ -821,6 +910,8 @@ struct PreparedTrack {
     first_pcm: Vec<f32>,
     /// Track gain applied from the first sample of this track.
     track_gain: f32,
+    /// Длительность кроссфейда при переходе на этот трек (0 — беспрерывный переход).
+    crossfade_ms: u32,
 }
 
 /// A gapless switch the decoder has made: the new track starts at stream output frame `boundary`.
@@ -953,6 +1044,7 @@ enum ControlMsg {
     Preload {
         path: PathBuf,
         track_gain: f32,
+        crossfade_ms: u32,
         reply: Sender<Result<u64>>,
     },
     ClearPreload {
@@ -977,6 +1069,16 @@ enum ControlMsg {
         message: String,
     },
     DeviceTopologyChanged,
+    SetSpeed {
+        speed: f32,
+    },
+    SetOutputDevice {
+        name: Option<String>,
+        reply: Sender<Result<()>>,
+    },
+    ListOutputDevices {
+        reply: Sender<Vec<String>>,
+    },
     GetTelemetry {
         reply: Sender<EngineTelemetry>,
     },
@@ -1216,9 +1318,30 @@ impl AudioEngine {
     ///
     /// The switch emits [`AudioEvent::TrackChanged`] when playback reaches the boundary. While a
     /// switch is in flight this fails with [`SWITCH_BUSY`] and leaves the slot unchanged.
-    pub fn preload(&self, path: impl AsRef<Path>, track_gain: f32) -> Result<u64> {
+    ///
+    /// `crossfade_ms > 0`: переход идёт кроссфейдом этой длины — следующий трек начинает звучать
+    /// за `crossfade_ms` до конца текущего (если длина текущего известна), иначе беспрерывно.
+    pub fn preload(&self, path: impl AsRef<Path>, track_gain: f32, crossfade_ms: u32) -> Result<u64> {
         let path = path.as_ref().to_path_buf();
-        self.request(|reply| ControlMsg::Preload { path, track_gain, reply })?
+        self.request(|reply| ControlMsg::Preload { path, track_gain, crossfade_ms, reply })?
+    }
+
+    /// Скорость воспроизведения `SPEED_MIN..=SPEED_MAX` с сохранением тона (1.0 — обычная).
+    /// Позиция и длительность остаются во времени трека.
+    pub fn set_speed(&self, speed: f32) {
+        let _ = self.ctrl_tx.send(ControlMsg::SetSpeed { speed });
+    }
+
+    /// Устройство вывода по имени (`None` — системное по умолчанию). Если устройства с таким
+    /// именем нет, играет устройство по умолчанию. Во время игры поток переоткрывается с той же
+    /// позиции.
+    pub fn set_output_device(&self, name: Option<String>) -> Result<()> {
+        self.request(|reply| ControlMsg::SetOutputDevice { name, reply })?
+    }
+
+    /// Имена доступных устройств вывода.
+    pub fn output_devices(&self) -> Result<Vec<String>> {
+        self.request(|reply| ControlMsg::ListOutputDevices { reply })
     }
 
     /// Drops a preload set by [`AudioEngine::preload`], if any. Fails with [`SWITCH_BUSY`] while a
@@ -1271,15 +1394,402 @@ fn seek_format_and_decoder(
     }
 }
 
+/// Открытый для чтения трек в потоке декодера.
+struct Source {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    track_id: u32,
+    src_rate: u32,
+    src_channels: usize,
+    /// Декодировано кадров источника от начала трека (с учётом перемотки).
+    pos_frames: u64,
+    /// Длина трека в кадрах источника, если известна.
+    duration_frames: Option<u64>,
+}
+
+impl Source {
+    fn from_prepared(p: &mut Option<PreparedTrack>) -> Option<(Self, TrackInfo, Vec<f32>, f32, u32)> {
+        let p = p.take()?;
+        let duration_frames = p.info.duration_ms.map(|ms| ms * u64::from(p.src_rate) / 1000);
+        let pos = (p.first_pcm.len() / p.src_channels.max(1)) as u64;
+        Some((
+            Self {
+                format: p.format,
+                decoder: p.decoder,
+                track_id: p.track_id,
+                src_rate: p.src_rate,
+                src_channels: p.src_channels,
+                pos_frames: pos,
+                duration_frames,
+            },
+            p.info,
+            p.first_pcm,
+            p.track_gain,
+            p.crossfade_ms,
+        ))
+    }
+
+    fn seek(&mut self, position_ms: u64) {
+        seek_format_and_decoder(&mut self.format, &mut self.decoder, self.track_id, position_ms);
+        self.pos_frames = position_ms * u64::from(self.src_rate) / 1000;
+    }
+
+    /// Следующий пакет этого трека: `Ok(Some(pcm))`, `Ok(None)` в конце, ошибка демультиплексора
+    /// или декодера (кроме повреждённого пакета, который пропускается).
+    fn next_pcm(&mut self, pcm: &mut Vec<f32>) -> std::result::Result<Option<()>, String> {
+        loop {
+            match self.format.next_packet() {
+                Ok(Some(pkt)) => {
+                    if pkt.track_id != self.track_id {
+                        continue;
+                    }
+                    match self.decoder.decode(&pkt) {
+                        Ok(buf) => {
+                            if buf.is_empty() {
+                                continue;
+                            }
+                            buf.copy_to_vec_interleaved(pcm);
+                            self.pos_frames += (pcm.len() / self.src_channels.max(1)) as u64;
+                            return Ok(Some(()));
+                        }
+                        Err(SymphoniaError::DecodeError(_)) => continue,
+                        Err(e) => return Err(format!("decode error: {e}")),
+                    }
+                }
+                Ok(None) => return Ok(None),
+                Err(e) => return Err(format!("demux error: {e}")),
+            }
+        }
+    }
+}
+
+/// Идущий кроссфейд: текущий трек затухает, следующий нарастает (равная мощность).
+struct Crossfade {
+    next: Source,
+    chain: Chain,
+    /// Отсчёты следующего трека в формате вывода, ещё не смешанные.
+    pending: Vec<f32>,
+    /// Длина перехода и сколько уже смешано, кадры вывода.
+    total: u64,
+    done: u64,
+    /// Множитель громкости следующего трека относительно текущего (их ReplayGain разный).
+    rel_gain: f32,
+    next_gain: f32,
+    cur_ended: bool,
+    next_ended: bool,
+    generation: u64,
+}
+
+/// Состояние потока декодера.
+struct DecoderLoop {
+    cur: Source,
+    resampler_mode: ResamplerMode,
+    wait_state: Arc<DecoderWaitState>,
+    tel: StreamSharedTelemetry,
+    ctrl_tx: Sender<ControlMsg>,
+    pkt_pcm: Vec<f32>,
+    has_initial: bool,
+    producer: Option<Producer<f32>>,
+    chain: Option<Chain>,
+    stage: Option<OutputStage>,
+    xfade: Option<Crossfade>,
+}
+
+impl DecoderLoop {
+    fn fatal(&self, message: String) {
+        let _ = self.ctrl_tx.send(ControlMsg::StreamLost { epoch: 0, kind: StreamLossKind::FatalBackend, message });
+        self.wait_state.set_paused();
+    }
+
+    /// Отдаёт готовый выход цепочки текущего трека в кольцо.
+    fn flush_chain(&mut self, my_gen: u64) {
+        let (Some(chain), Some(stage), Some(producer)) = (self.chain.as_mut(), self.stage.as_mut(), self.producer.as_mut())
+        else {
+            return;
+        };
+        let out = chain.take_out();
+        stage.push(&out, producer, &self.wait_state, my_gen);
+        chain.give_back(out);
+    }
+
+    /// Следующий трек становится текущим. `push_rest`: досмешанный хвост уходит в кольцо
+    /// (при прерывании — перемотка, пауза — отбрасывается).
+    fn complete_crossfade(&mut self, my_gen: u64, push_rest: bool) {
+        let Some(x) = self.xfade.take() else { return };
+        self.cur = x.next;
+        self.chain = Some(x.chain);
+        self.wait_state.volume.set_track_gain(x.next_gain);
+        if let Some(stage) = self.stage.as_mut() {
+            // Хвост смешивался с поправкой на ReplayGain следующего трека: громкость не прыгает.
+            stage.ramp.snap(self.wait_state.volume.gain());
+            if push_rest && let Some(producer) = self.producer.as_mut() {
+                stage.push(&x.pending, producer, &self.wait_state, my_gen);
+            }
+        }
+    }
+
+    /// Пора ли начинать кроссфейд (после очередного пакета текущего трека).
+    fn maybe_start_crossfade(&mut self, my_gen: u64) -> Result<()> {
+        if self.xfade.is_some() {
+            return Ok(());
+        }
+        let Some(duration) = self.cur.duration_frames else { return Ok(()) };
+        let (Some(stage), Some(_)) = (self.stage.as_ref(), self.chain.as_ref()) else { return Ok(()) };
+        let speed = f64::from(self.wait_state.volume.speed());
+        let remaining = duration.saturating_sub(self.cur.pos_frames);
+        let mut prepared = {
+            let mut g = self.wait_state.mu.lock().unwrap();
+            let Some(p) = g.preload.as_ref() else { return Ok(()) };
+            let need = f64::from(p.crossfade_ms) * f64::from(self.cur.src_rate) / 1000.0 * speed;
+            if p.crossfade_ms == 0 || remaining as f64 > need || g.generation != my_gen || !g.running {
+                return Ok(());
+            }
+            g.switching = true;
+            g.preload.take()
+        };
+        let Some((next, info, first_pcm, next_gain, crossfade_ms)) = Source::from_prepared(&mut prepared) else {
+            return Ok(());
+        };
+        let boundary = stage.frames();
+        let (rate, channels) = (stage.rate, stage.channels);
+        let mut chain = match Chain::new(next.src_rate, rate, next.src_channels, channels, self.resampler_mode) {
+            Ok(c) => c,
+            Err(e) => {
+                if let Ok(mut g) = self.wait_state.mu.lock() {
+                    g.switching = false;
+                }
+                return Err(e);
+            }
+        };
+        chain.feeder.base_frames = boundary;
+        chain.push(&first_pcm, speed as f32)?;
+        let pending = chain.take_out();
+        let remaining_out = remaining as f64 * f64::from(rate) / f64::from(self.cur.src_rate) / speed;
+        let total = (f64::from(crossfade_ms) * f64::from(rate) / 1000.0).min(remaining_out).max(1.0) as u64;
+        let cur_gain = self.wait_state.volume.track_gain().max(1e-6);
+        self.xfade = Some(Crossfade {
+            next,
+            chain,
+            pending,
+            total,
+            done: 0,
+            rel_gain: next_gain / cur_gain,
+            next_gain,
+            cur_ended: false,
+            next_ended: false,
+            generation: my_gen,
+        });
+        self.tel.decode_eof.store(false, Ordering::Release);
+        if let Ok(mut g) = self.wait_state.mu.lock() {
+            g.switches.push_back(SwitchMark { boundary, info });
+            g.switching = false;
+        }
+        Ok(())
+    }
+
+    /// Один шаг кроссфейда: блок текущего трека смешивается с таким же блоком следующего.
+    fn crossfade_step(&mut self, my_gen: u64) -> Result<()> {
+        let speed = self.wait_state.volume.speed();
+        let (Some(chain), Some(stage), Some(producer), Some(x)) =
+            (self.chain.as_mut(), self.stage.as_mut(), self.producer.as_mut(), self.xfade.as_mut())
+        else {
+            return Ok(());
+        };
+        let ch = stage.channels;
+        let cur_out = if x.cur_ended {
+            vec![0.0f32; RESAMPLE_CHUNK_FRAMES * ch]
+        } else {
+            match self.cur.next_pcm(&mut self.pkt_pcm) {
+                Ok(Some(())) => {
+                    chain.push(&self.pkt_pcm, speed)?;
+                }
+                // Конец (или поломка) затухающего трека: дальше он — тишина.
+                Ok(None) | Err(_) => {
+                    x.cur_ended = true;
+                    chain.finish()?;
+                }
+            }
+            chain.take_out()
+        };
+        let mut next_pcm = Vec::new();
+        while x.pending.len() < cur_out.len() && !x.next_ended {
+            match x.next.next_pcm(&mut next_pcm) {
+                Ok(Some(())) => {
+                    x.chain.push(&next_pcm, speed)?;
+                    let out = x.chain.take_out();
+                    x.pending.extend_from_slice(&out);
+                }
+                Ok(None) | Err(_) => {
+                    x.next_ended = true;
+                    x.chain.finish()?;
+                    let out = x.chain.take_out();
+                    x.pending.extend_from_slice(&out);
+                }
+            }
+        }
+        let frames = cur_out.len() / ch;
+        let mut mixed = Vec::with_capacity(cur_out.len());
+        for f in 0..frames {
+            let t = ((x.done + f as u64) as f32 / x.total as f32).min(1.0);
+            let angle = t * std::f32::consts::FRAC_PI_2;
+            let (fade_out, fade_in) = (angle.cos(), angle.sin() * x.rel_gain);
+            for c in 0..ch {
+                let i = f * ch + c;
+                let next = x.pending.get(i).copied().unwrap_or(0.0);
+                mixed.push(cur_out[i] * fade_out + next * fade_in);
+            }
+        }
+        x.done += frames as u64;
+        let used = cur_out.len().min(x.pending.len());
+        x.pending.drain(..used);
+        stage.push(&mixed, producer, &self.wait_state, my_gen);
+        if x.done >= x.total {
+            self.complete_crossfade(my_gen, true);
+        }
+        Ok(())
+    }
+
+    fn run(mut self) -> Result<()> {
+        loop {
+            let (my_gen, seek_req, reconf_req, running) = {
+                let mut g = self.wait_state.mu.lock().unwrap();
+                loop {
+                    if g.shutdown {
+                        return Ok(());
+                    }
+                    if g.running || g.pending_seek_ms.is_some() {
+                        let reconf = if g.running { g.pending_reconfigure.take() } else { None };
+                        let seek = g.pending_seek_ms.take();
+                        break (g.generation, seek, reconf, g.running);
+                    }
+                    g = self.wait_state.cv.wait(g).unwrap();
+                }
+            };
+
+            // Перемотка, пауза или новый поток посреди кроссфейда: переход завершается сразу
+            // (управляющий поток уже считает следующий трек текущим).
+            if self.xfade.as_ref().is_some_and(|x| x.generation != my_gen) {
+                self.complete_crossfade(my_gen, false);
+            }
+
+            if let Some(reconf) = reconf_req {
+                if let Some(seek_ms) = reconf.seek_ms {
+                    self.cur.seek(seek_ms);
+                    self.has_initial = false;
+                    self.tel.decode_eof.store(false, Ordering::Release);
+                }
+                self.producer = Some(reconf.producer);
+                self.chain = Some(Chain::new(
+                    self.cur.src_rate,
+                    reconf.dst_rate,
+                    self.cur.src_channels,
+                    reconf.dst_channels,
+                    self.resampler_mode,
+                )?);
+                // A new track starts at its target gain: no ramp from silence.
+                self.stage = Some(OutputStage::new(reconf.dst_rate, reconf.dst_channels, self.wait_state.volume.gain()));
+            }
+
+            // Перемотка — вне блокировки: у растущего файла чтение может ждать сеть.
+            if let Some(seek_ms) = seek_req {
+                self.cur.seek(seek_ms);
+                self.has_initial = false;
+                self.tel.decode_eof.store(false, Ordering::Release);
+                let gain = self.wait_state.volume.gain();
+                if let Some(c) = self.chain.as_mut() {
+                    c.reset();
+                }
+                if let Some(st) = self.stage.as_mut() {
+                    st.reset(gain);
+                }
+            }
+            if !running {
+                continue;
+            }
+
+            if self.producer.is_none() || self.chain.is_none() || self.stage.is_none() {
+                self.wait_state.set_paused();
+                continue;
+            }
+
+            if self.has_initial {
+                self.has_initial = false;
+                let speed = self.wait_state.volume.speed();
+                self.chain.as_mut().expect("chain").push(&self.pkt_pcm, speed)?;
+                self.flush_chain(my_gen);
+                continue;
+            }
+
+            if self.wait_state.should_interrupt(my_gen) {
+                continue;
+            }
+
+            if self.xfade.is_some() {
+                self.crossfade_step(my_gen)?;
+                continue;
+            }
+
+            match self.cur.next_pcm(&mut self.pkt_pcm) {
+                Ok(Some(())) => {
+                    let speed = self.wait_state.volume.speed();
+                    self.chain.as_mut().expect("chain").push(&self.pkt_pcm, speed)?;
+                    self.flush_chain(my_gen);
+                    self.maybe_start_crossfade(my_gen)?;
+                }
+                Ok(None) => {
+                    // End of the current track. A preloaded successor takes over in place:
+                    // the stream keeps running and its samples follow this track's tail.
+                    let mut next = {
+                        let mut g = self.wait_state.mu.lock().unwrap();
+                        let taken = g.preload.take();
+                        g.switching |= taken.is_some();
+                        taken
+                    };
+                    if next.is_none() {
+                        // No successor yet: drain the resampler so the tail reaches the ring,
+                        // then sleep until Seek/Stop/Open/Shutdown or a late preload.
+                        self.chain.as_mut().expect("chain").finish()?;
+                        self.flush_chain(my_gen);
+                        self.tel.decode_eof.store(true, Ordering::Release);
+                        let mut g = self.wait_state.mu.lock().unwrap();
+                        loop {
+                            if g.shutdown || g.generation != my_gen || !g.running {
+                                break;
+                            }
+                            if let Some(p) = g.preload.take() {
+                                g.switching = true;
+                                next = Some(p);
+                                break;
+                            }
+                            g = self.wait_state.cv.wait(g).unwrap();
+                        }
+                    }
+                    if let Some((src, info, first_pcm, gain, _)) = Source::from_prepared(&mut next) {
+                        let boundary =
+                            self.chain.as_mut().expect("chain").switch_source(src.src_rate, src.src_channels)?;
+                        self.flush_chain(my_gen);
+                        self.cur = src;
+                        // Samples pushed from now on belong to the next track.
+                        self.wait_state.volume.set_track_gain(gain);
+                        self.tel.decode_eof.store(false, Ordering::Release);
+                        if let Ok(mut g) = self.wait_state.mu.lock() {
+                            g.switches.push_back(SwitchMark { boundary, info });
+                            g.switching = false;
+                        }
+                        self.pkt_pcm = first_pcm;
+                        self.has_initial = true;
+                    }
+                }
+                Err(message) => self.fatal(message),
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_decoder_thread(
-    mut format: Box<dyn FormatReader>,
-    mut decoder: Box<dyn AudioDecoder>,
-    mut track_id: u32,
-    mut src_rate: u32,
-    mut src_channels: usize,
+    prepared: PreparedTrack,
     resampler_mode: ResamplerMode,
-    initial_pcm: Vec<f32>,
     wait_state: Arc<DecoderWaitState>,
     tel: StreamSharedTelemetry,
     mmcss_active_flag: Arc<AtomicBool>,
@@ -1292,176 +1802,24 @@ fn spawn_decoder_thread(
             if _mmcss_guard.is_some() {
                 mmcss_active_flag.store(true, Ordering::Relaxed);
             }
-
-            let mut pkt_pcm = initial_pcm;
-            let mut has_initial = !pkt_pcm.is_empty();
-            let mut producer_opt: Option<Producer<f32>> = None;
-            let mut feeder_opt: Option<SampleFeeder> = None;
-
-            loop {
-                let (my_gen, seek_req, reconf_req) = {
-                    let mut g = wait_state.mu.lock().unwrap();
-                    loop {
-                        if g.shutdown {
-                            drop(decoder);
-                            drop(format);
-                            return Ok(());
-                        }
-                        if let Some(seek_ms) = g.pending_seek_ms.take() {
-                            seek_format_and_decoder(&mut format, &mut decoder, track_id, seek_ms);
-                            has_initial = false;
-                            tel.decode_eof.store(false, Ordering::Release);
-                            if let Some(f) = feeder_opt.as_mut() {
-                                f.reset_buffers();
-                                f.ramp.snap(wait_state.volume.gain());
-                            }
-                        }
-                        if g.running {
-                            let reconf = g.pending_reconfigure.take();
-                            let seek_ms = g.pending_seek_ms.take();
-                            break (g.generation, seek_ms, reconf);
-                        }
-                        g = wait_state.cv.wait(g).unwrap();
-                    }
-                };
-
-                if let Some(reconf) = reconf_req {
-                    if let Some(seek_ms) = reconf.seek_ms {
-                        seek_format_and_decoder(&mut format, &mut decoder, track_id, seek_ms);
-                        has_initial = false;
-                        tel.decode_eof.store(false, Ordering::Release);
-                    }
-                    producer_opt = Some(reconf.producer);
-                    let mut feeder = SampleFeeder::new(
-                        src_rate,
-                        reconf.dst_rate,
-                        src_channels,
-                        reconf.dst_channels,
-                        resampler_mode,
-                    )?;
-                    // A new track starts at its target gain: no ramp from silence.
-                    feeder.ramp.snap(wait_state.volume.gain());
-                    feeder_opt = Some(feeder);
-                }
-
-                if let Some(seek_ms) = seek_req {
-                    seek_format_and_decoder(&mut format, &mut decoder, track_id, seek_ms);
-                    has_initial = false;
-                    tel.decode_eof.store(false, Ordering::Release);
-                    if let Some(f) = feeder_opt.as_mut() {
-                        f.reset_buffers();
-                        f.ramp.snap(wait_state.volume.gain());
-                    }
-                }
-
-                let (Some(producer), Some(feeder)) = (producer_opt.as_mut(), feeder_opt.as_mut())
-                else {
-                    wait_state.set_paused();
-                    continue;
-                };
-
-                if has_initial {
-                    has_initial = false;
-                    feeder.push_and_drain(&pkt_pcm, producer, &wait_state, my_gen)?;
-                    continue;
-                }
-
-                if wait_state.should_interrupt(my_gen) {
-                    continue;
-                }
-
-                match format.next_packet() {
-                    Ok(Some(pkt)) => {
-                        if pkt.track_id != track_id {
-                            continue;
-                        }
-                        match decoder.decode(&pkt) {
-                            Ok(buf) => {
-                                if !buf.is_empty() {
-                                    buf.copy_to_vec_interleaved(&mut pkt_pcm);
-                                    feeder.push_and_drain(
-                                        &pkt_pcm,
-                                        producer,
-                                        &wait_state,
-                                        my_gen,
-                                    )?;
-                                }
-                            }
-                            Err(SymphoniaError::DecodeError(_)) => continue,
-                            Err(e) => {
-                                let _ = ctrl_tx.send(ControlMsg::StreamLost {
-                                    epoch: 0,
-                                    kind: StreamLossKind::FatalBackend,
-                                    message: format!("decode error: {e}"),
-                                });
-                                wait_state.set_paused();
-                            }
-                        }
-                    }
-                    Ok(None) => {
-                        // End of the current track. A preloaded successor takes over in place:
-                        // the stream keeps running and its samples follow this track's tail.
-                        let mut next = {
-                            let mut g = wait_state.mu.lock().unwrap();
-                            let taken = g.preload.take();
-                            g.switching |= taken.is_some();
-                            taken
-                        };
-                        if next.is_none() {
-                            // No successor yet: drain the resampler so the tail reaches the ring,
-                            // then sleep until Seek/Stop/Open/Shutdown or a late preload.
-                            feeder.finish(producer, &wait_state, my_gen)?;
-                            tel.decode_eof.store(true, Ordering::Release);
-                            let mut g = wait_state.mu.lock().unwrap();
-                            loop {
-                                if g.shutdown || g.generation != my_gen || !g.running {
-                                    break;
-                                }
-                                if let Some(p) = g.preload.take() {
-                                    g.switching = true;
-                                    next = Some(p);
-                                    break;
-                                }
-                                g = wait_state.cv.wait(g).unwrap();
-                            }
-                        }
-                        if let Some(next) = next {
-                            let boundary = feeder.switch_source(
-                                next.src_rate,
-                                next.src_channels,
-                                producer,
-                                &wait_state,
-                                my_gen,
-                            )?;
-                            format = next.format;
-                            decoder = next.decoder;
-                            track_id = next.track_id;
-                            src_rate = next.src_rate;
-                            src_channels = next.src_channels;
-                            // Samples pushed from now on belong to the next track.
-                            wait_state.volume.set_track_gain(next.track_gain);
-                            tel.decode_eof.store(false, Ordering::Release);
-                            if let Ok(mut g) = wait_state.mu.lock() {
-                                g.switches.push_back(SwitchMark {
-                                    boundary,
-                                    info: next.info,
-                                });
-                                g.switching = false;
-                            }
-                            pkt_pcm = next.first_pcm;
-                            has_initial = true;
-                        }
-                    }
-                    Err(e) => {
-                        let _ = ctrl_tx.send(ControlMsg::StreamLost {
-                            epoch: 0,
-                            kind: StreamLossKind::FatalBackend,
-                            message: format!("demux error: {e}"),
-                        });
-                        wait_state.set_paused();
-                    }
-                }
+            let Some((cur, _info, first_pcm, _gain, _)) = Source::from_prepared(&mut Some(prepared)) else {
+                return Ok(());
+            };
+            let has_initial = !first_pcm.is_empty();
+            DecoderLoop {
+                cur,
+                resampler_mode,
+                wait_state,
+                tel,
+                ctrl_tx,
+                pkt_pcm: first_pcm,
+                has_initial,
+                producer: None,
+                chain: None,
+                stage: None,
+                xfade: None,
             }
+            .run()
         })
         .context("failed to spawn decoder thread")
 }
@@ -1573,14 +1931,9 @@ fn open_default_output_stream(
     episode_guard: &Arc<StreamEpisodeGuard>,
     event_tx: &Sender<AudioEvent>,
 ) -> Result<(StreamOpened, Producer<f32>)> {
-    let host = cpal::default_host();
-    let device = host
-        .default_output_device()
+    let device = pick_output_device(config.output_device.as_deref())
         .context("DeviceNotAvailable: no default cpal output device available")?;
-    let device_name = device
-        .description()
-        .map(|d| d.name().to_string())
-        .unwrap_or_else(|_| "<unknown>".to_string());
+    let device_name = device_name(&device);
 
     let default_cfg = device
         .default_output_config()
@@ -1642,18 +1995,46 @@ struct StreamOpened {
     setup_ms: f64,
 }
 
-fn query_usable_default_device() -> Option<String> {
+fn device_name(device: &cpal::Device) -> String {
+    device
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_else(|_| "<unknown>".to_string())
+}
+
+/// Устройство с именем `preferred`, если оно есть, иначе системное по умолчанию.
+fn pick_output_device(preferred: Option<&str>) -> Option<cpal::Device> {
     let host = cpal::default_host();
-    let dev = host.default_output_device()?;
+    if let Some(name) = preferred {
+        if let Ok(devices) = host.output_devices() {
+            for d in devices {
+                if device_name(&d) == name {
+                    return Some(d);
+                }
+            }
+        }
+        log::warn!("устройство вывода «{name}» не найдено, играет устройство по умолчанию");
+    }
+    host.default_output_device()
+}
+
+fn list_output_devices() -> Vec<String> {
+    let mut names: Vec<String> = cpal::default_host()
+        .output_devices()
+        .map(|it| it.map(|d| device_name(&d)).collect())
+        .unwrap_or_default();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn query_usable_default_device(preferred: Option<&str>) -> Option<String> {
+    let dev = pick_output_device(preferred)?;
     let cfg = dev.default_output_config().ok()?;
     if cfg.sample_format() != SampleFormat::F32 {
         return None;
     }
-    let name = dev
-        .description()
-        .map(|d| d.name().to_string())
-        .unwrap_or_else(|_| "<unknown>".to_string());
-    Some(name)
+    Some(device_name(&dev))
 }
 
 /// Opens `path`, probes its audio track and decodes the first non-empty packet, so the track's
@@ -1663,7 +2044,7 @@ fn prepare_track(
     limit_visual_bytes: Option<usize>,
     live: Option<Arc<LiveFile>>,
 ) -> Result<PreparedTrack> {
-    let mut format = open_format(path, limit_visual_bytes, live)?;
+    let (mut format, seek_switch) = open_format(path, limit_visual_bytes, live)?;
 
     let track = format
         .tracks()
@@ -1726,6 +2107,9 @@ fn prepare_track(
         }
     }
 
+    if let Some(flag) = seek_switch {
+        flag.store(true, Ordering::Relaxed);
+    }
     Ok(PreparedTrack {
         info: TrackInfo {
             seq: 0,
@@ -1742,6 +2126,7 @@ fn prepare_track(
         src_channels,
         first_pcm: first_pkt_pcm,
         track_gain: 1.0,
+        crossfade_ms: 0,
     })
 }
 
@@ -1758,13 +2143,8 @@ fn open_track_internal(
     let info = prepared.info.clone();
     let wait_state = Arc::new(DecoderWaitState::new(Arc::clone(volume)));
     let decoder_thread = spawn_decoder_thread(
-        prepared.format,
-        prepared.decoder,
-        prepared.track_id,
-        prepared.src_rate,
-        prepared.src_channels,
+        prepared,
         config.resampler_mode,
-        prepared.first_pcm,
         Arc::clone(&wait_state),
         tel.clone(),
         Arc::clone(mmcss_active_flag),
@@ -1819,7 +2199,7 @@ fn commit_track_switch(
 }
 
 fn run_control_loop(
-    config: EngineConfig,
+    mut config: EngineConfig,
     ctrl_rx: Receiver<ControlMsg>,
     ctrl_tx: Sender<ControlMsg>,
     event_tx: Sender<AudioEvent>,
@@ -1860,13 +2240,15 @@ fn run_control_loop(
     let mut next_seq: u64 = 0;
     let mut current_seq: u64 = 0;
 
+    // Позиция во времени трека: кадры вывода с последней опоры, умноженные на скорость.
+    let speed_cell = Arc::clone(&volume);
     let current_position_ms = |anchor: u64, rate: u32, tel_ref: &StreamSharedTelemetry| -> u64 {
         let frames = tel_ref
             .epoch_frames_rendered
             .load(Ordering::Relaxed)
             .saturating_sub(tel_ref.frames_base.load(Ordering::Acquire));
         let delta_ms = if rate > 0 {
-            (frames * 1000) / u64::from(rate)
+            (frames as f64 * 1000.0 * f64::from(speed_cell.speed()) / f64::from(rate)) as u64
         } else {
             0
         };
@@ -1960,7 +2342,11 @@ fn run_control_loop(
         // first (even if playback has not reached it yet): the decoder is already in the new track.
         let force_commit = matches!(
             msg,
-            Some(ControlMsg::Pause { .. }) | Some(ControlMsg::Seek { .. }) | Some(ControlMsg::Stop { .. }) | Some(ControlMsg::StreamLost { .. })
+            Some(ControlMsg::Pause { .. })
+                | Some(ControlMsg::Seek { .. })
+                | Some(ControlMsg::Stop { .. })
+                | Some(ControlMsg::StreamLost { .. })
+                | Some(ControlMsg::SetOutputDevice { .. })
         );
         if let Some(mark) = track_opt.as_ref().and_then(|t| {
             t.decoder_wait.take_reached_switch(tel.epoch_frames_rendered.load(Ordering::Acquire), force_commit)
@@ -2031,7 +2417,7 @@ fn run_control_loop(
                         }
                     }
                 }
-                ControlMsg::Preload { path, track_gain, reply } => {
+                ControlMsg::Preload { path, track_gain, crossfade_ms, reply } => {
                     next_seq += 1;
                     let seq = next_seq;
                     let result = match track_opt.as_ref() {
@@ -2039,6 +2425,7 @@ fn run_control_loop(
                         Some(track) if track.decoder_wait.switch_busy() => Err(anyhow!(SWITCH_BUSY)),
                         Some(track) => prepare_track(&path, config.limit_visual_bytes, None).map(|mut next| {
                             next.track_gain = sanitize_track_gain(track_gain);
+                            next.crossfade_ms = crossfade_ms.min(MAX_CROSSFADE_MS);
                             next.info.seq = seq;
                             track.decoder_wait.set_preload(Some(next));
                             seq
@@ -2216,9 +2603,60 @@ fn run_control_loop(
                     }
                     let _ = reply.send(Ok(()));
                 }
+                ControlMsg::SetSpeed { speed } => {
+                    // Новая опора: прошедшее время считается по прежней скорости.
+                    if state == AudioState::Playing {
+                        anchor_ms = current_position_ms(anchor_ms, output.sample_rate, &tel);
+                        tel.frames_base.store(tel.epoch_frames_rendered.load(Ordering::Acquire), Ordering::Release);
+                    }
+                    volume.set_speed(speed);
+                }
+                ControlMsg::ListOutputDevices { reply } => {
+                    let _ = reply.send(list_output_devices());
+                }
+                ControlMsg::SetOutputDevice { name, reply } => {
+                    config.output_device = name;
+                    let result = match track_opt.as_ref() {
+                        Some(track) if state == AudioState::Playing => {
+                            anchor_ms = current_position_ms(anchor_ms, output.sample_rate, &tel);
+                            tel.reset_epoch();
+                            track.decoder_wait.set_paused();
+                            drop(stream_opt.take());
+                            current_episode = None;
+                            match start_stream_from_position(
+                                track,
+                                Some(anchor_ms),
+                                &mut stream_epoch,
+                                &tel,
+                                &config,
+                                &mut current_episode,
+                            ) {
+                                Ok(started) => {
+                                    stream_opt = Some(started.stream);
+                                    output = started.info;
+                                    Ok(())
+                                }
+                                Err(e) => {
+                                    state = AudioState::Paused(PauseReason::NoDevice);
+                                    no_device_pauses += 1;
+                                    device_available_announced = false;
+                                    let _ = event_tx.send(AudioEvent::StateChanged {
+                                        seq: current_seq,
+                                        state,
+                                        position_ms: anchor_ms,
+                                        duration_ms: track.info.duration_ms,
+                                    });
+                                    Err(e)
+                                }
+                            }
+                        }
+                        _ => Ok(()),
+                    };
+                    let _ = reply.send(result);
+                }
                 ControlMsg::DeviceTopologyChanged => {
                     if state == AudioState::Paused(PauseReason::NoDevice) {
-                        match query_usable_default_device() {
+                        match query_usable_default_device(config.output_device.as_deref()) {
                             Some(dev_name) => {
                                 if !device_available_announced {
                                     device_available_announced = true;
@@ -2289,7 +2727,7 @@ fn run_control_loop(
                     // Quick retry for an immediate replacement device (e.g. default-device switch).
                     let mut recovered: Option<StartedStream> = None;
                     for attempt in 0..3 {
-                        if query_usable_default_device().is_some()
+                        if query_usable_default_device(config.output_device.as_deref()).is_some()
                             && let Ok(started) = start_stream_from_position(
                                 track,
                                 Some(anchor_ms),

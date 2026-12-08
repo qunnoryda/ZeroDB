@@ -41,6 +41,9 @@ pub struct Args {
     pub integrate: bool,
     /// Тихая установка: ещё и адаптер YouTube/SoundCloud (`/adapters`, скачивает yt-dlp и deno).
     pub adapters: bool,
+    /// Обновление из самого плеера (`/update`): без мастера, ярлыки и адаптер — как были,
+    /// после установки плеер запускается снова. Ошибку показывает окном.
+    pub update: bool,
 }
 
 /// Что выбрал пользователь в мастере (или параметры тихого режима).
@@ -59,7 +62,7 @@ pub fn adapter_dir(install_dir: &Path) -> PathBuf {
 }
 
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
-    let mut out = Args { mode: Mode::Install, silent: false, dir: None, integrate: true, adapters: false };
+    let mut out = Args { mode: Mode::Install, silent: false, dir: None, integrate: true, adapters: false, update: false };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.to_ascii_lowercase().as_str() {
@@ -68,6 +71,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String
             "/silent" | "/s" => out.silent = true,
             "/no-integration" => out.integrate = false,
             "/adapters" => out.adapters = true,
+            "/update" => out.update = true,
             "/dir" => out.dir = Some(PathBuf::from(it.next().ok_or("после /dir нужен путь")?)),
             _ => return Err(format!("неизвестный параметр: {a}")),
         }
@@ -153,7 +157,9 @@ mod tests {
 
     #[test]
     fn args() {
-        assert_eq!(parse_args(s(&[])).unwrap(), Args { mode: Mode::Install, silent: false, dir: None, integrate: true, adapters: false });
+        assert_eq!(parse_args(s(&[])).unwrap(), Args { mode: Mode::Install, silent: false, dir: None, integrate: true, adapters: false, update: false });
+        let u = parse_args(s(&["/update", "/dir", r"C:\Apps\Z"])).unwrap();
+        assert!(u.update && u.dir.is_some());
         assert!(parse_args(s(&["/adapters"])).unwrap().adapters);
         let a = parse_args(s(&["/UNINSTALL", "/silent", "/dir", r"C:\x y", "/no-integration"])).unwrap();
         assert_eq!(a.mode, Mode::Uninstall);
@@ -167,7 +173,7 @@ mod tests {
     fn temp_stage_keeps_flags() {
         let a = parse_args(s(&["/uninstall", "/silent", "/no-integration"])).unwrap();
         let next = parse_args(temp_stage_args(&a, Path::new(r"C:\Apps\Z"))).unwrap();
-        assert_eq!(next, Args { mode: Mode::UninstallFromTemp, silent: true, dir: Some(PathBuf::from(r"C:\Apps\Z")), integrate: false, adapters: false });
+        assert_eq!(next, Args { mode: Mode::UninstallFromTemp, silent: true, dir: Some(PathBuf::from(r"C:\Apps\Z")), integrate: false, adapters: false, update: false });
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 use core_model::{PlaybackStatus, UiCommand};
@@ -44,10 +44,17 @@ pub struct TrackMeta {
     pub duration: Option<Duration>,
 }
 
+/// Как часто во время игры обновлять позицию в системном окне, даже без перемотки.
+const POSITION_REFRESH: Duration = Duration::from_secs(5);
+/// Расхождение с ожидаемой позицией, после которого она обновляется сразу (перемотка).
+const POSITION_JUMP_MS: i64 = 1_500;
+
 pub struct MediaSmtc {
     controls: MediaControls,
     track: Option<TrackMeta>,
     playback: Option<Playback>,
+    /// Последняя отданная системе позиция, когда и с какой скоростью.
+    sent: Option<(u64, Instant, f32)>,
 }
 
 /// HWND окна Slint. Доступен только после того, как окно создано (после `show()`).
@@ -76,7 +83,7 @@ impl MediaSmtc {
         controls
             .attach(move |event| on_event(event, &core))
             .context("подключение обработчика медиаклавиш")?;
-        Ok(Self { controls, track: None, playback: None })
+        Ok(Self { controls, track: None, playback: None, sent: None })
     }
 
     /// Обновляет метаданные, только если трек (или обложка/длительность) реально изменился.
@@ -103,11 +110,21 @@ impl MediaSmtc {
         self.track = track;
     }
 
-    /// Обновляет состояние воспроизведения, только если оно изменилось.
-    /// `progress` передаётся вместе с изменением состояния (дешёвый снимок позиции).
-    pub fn set_playback(&mut self, state: Playback, progress_ms: u64) {
+    /// Обновляет состояние и позицию: при смене состояния, после перемотки (позиция ушла от
+    /// ожидаемой) и раз в `POSITION_REFRESH` во время игры.
+    pub fn set_playback(&mut self, state: Playback, progress_ms: u64, speed: f32) {
         if self.playback == Some(state) {
-            return;
+            let Some((pos, at, sent_speed)) = self.sent else { return };
+            let expected = if state == Playback::Playing {
+                pos + (at.elapsed().as_millis() as f64 * f64::from(sent_speed)) as u64
+            } else {
+                pos
+            };
+            let jumped = (progress_ms as i64 - expected as i64).abs() > POSITION_JUMP_MS;
+            let stale = state == Playback::Playing && at.elapsed() >= POSITION_REFRESH;
+            if !jumped && !stale && (sent_speed - speed).abs() < 1e-3 {
+                return;
+            }
         }
         let progress = Some(MediaPosition(Duration::from_millis(progress_ms)));
         let media = match state {
@@ -119,6 +136,7 @@ impl MediaSmtc {
             log::warn!("SMTC: не удалось обновить состояние воспроизведения: {e}");
         }
         self.playback = Some(state);
+        self.sent = Some((progress_ms, Instant::now(), speed));
     }
 }
 
@@ -130,6 +148,14 @@ fn on_event(event: MediaControlEvent, core: &CoreHandle) {
         MediaControlEvent::Stop => core.send(UiCommand::Stop),
         MediaControlEvent::Next => core.send(UiCommand::NextTrack),
         MediaControlEvent::Previous => core.send(UiCommand::PreviousTrack),
+        // Ползунок в системном окне Windows.
+        MediaControlEvent::SetPosition(MediaPosition(pos)) => {
+            core.send(UiCommand::Seek { position_ms: pos.as_millis() as u64 })
+        }
+        MediaControlEvent::Seek(direction) | MediaControlEvent::SeekBy(direction, _) => {
+            let delta: i64 = if matches!(direction, souvlaki::SeekDirection::Forward) { 10_000 } else { -10_000 };
+            let _ = slint::invoke_from_event_loop(move || crate::with_presenter(move |p| p.seek_relative(delta)));
+        }
         // Переключение зависит от текущего состояния, которое известно только презентеру.
         MediaControlEvent::Toggle => {
             let _ = slint::invoke_from_event_loop(|| crate::with_presenter(|p| p.toggle_play()));

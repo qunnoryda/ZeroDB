@@ -75,8 +75,11 @@ impl PlayerPort for FakePlayer {
     }
     fn set_volume(&mut self, _: f32) {}
     fn set_muted(&mut self, _: bool) {}
-    fn preload(&mut self, path: &Path, _gain: f32) -> anyhow::Result<u64> {
+    fn preload(&mut self, path: &Path, _gain: f32, crossfade_ms: u32) -> anyhow::Result<u64> {
         self.log.lock().unwrap().push(format!("preload {}", path.file_name().unwrap().to_string_lossy()));
+        if crossfade_ms > 0 {
+            self.log.lock().unwrap().push(format!("xfade {crossfade_ms}"));
+        }
         self.last_seq += 1;
         Ok(self.last_seq)
     }
@@ -442,14 +445,14 @@ fn replay_gain_and_ui_prefs_survive_restart() {
     assert_eq!(prefs, UiPrefs::default());
 
     core.send(UiCommand::SetReplayGain { mode: ReplayGainMode::Album, preamp_db: -3.5 });
-    core.send(UiCommand::SetUiPrefs { prefs: UiPrefs { theme: ThemeMode::Dark, reduce_motion: true } });
+    core.send(UiCommand::SetUiPrefs { prefs: UiPrefs { theme: ThemeMode::Dark, reduce_motion: true, discord_presence: false, check_updates: false } });
     core.send(UiCommand::Shutdown);
     join.join().unwrap();
 
     let (mode, preamp, prefs, core, join) = start_and_read_settings(&db_path, &covers);
     assert_eq!(mode, ReplayGainMode::Album);
     assert_eq!(preamp, -3.5);
-    assert_eq!(prefs, UiPrefs { theme: ThemeMode::Dark, reduce_motion: true });
+    assert_eq!(prefs, UiPrefs { theme: ThemeMode::Dark, reduce_motion: true, discord_presence: false, check_updates: false });
     core.send(UiCommand::Shutdown);
     join.join().unwrap();
 }
@@ -654,4 +657,113 @@ fn artists_list_resent_after_scan_and_artist_detail_opens() {
 
     core.send(UiCommand::Shutdown);
     join.join().unwrap();
+}
+
+/// Скорость, кроссфейд и устройство вывода сохраняются; скорость зажимается в пределы.
+#[test]
+fn speed_crossfade_and_device_survive_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("library.db");
+    let covers = tmp.path().join("covers");
+    let start = || {
+        let (tx, rx) = mpsc::channel();
+        let config = CoreConfig { db_path: db_path.clone(), covers_dir: covers.clone() };
+        let (core, join) = spawn_with_source(config, Box::new(FakePlayer::default()), Box::new(move |e| {
+            let _ = tx.send(e);
+        }), Box::new(NullSource))
+        .unwrap();
+        let CoreEvent::FullSnapshot { playback, crossfade_ms, output_device, .. } =
+            wait_for(&rx, |e| matches!(e, CoreEvent::FullSnapshot { .. }))
+        else {
+            unreachable!()
+        };
+        (playback.speed, crossfade_ms, output_device, core, join, rx)
+    };
+
+    let (speed, xfade, device, core, join, rx) = start();
+    assert_eq!((speed, xfade, device), (1.0, 0, None));
+    core.send(UiCommand::SetSpeed { speed: 9.0 });
+    let CoreEvent::PlaybackUpdated(p) = wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(_))) else {
+        unreachable!()
+    };
+    assert_eq!(p.speed, 2.0, "скорость зажата");
+    core.send(UiCommand::SetSpeed { speed: 1.25 });
+    core.send(UiCommand::SetCrossfade { ms: 60_000 });
+    core.send(UiCommand::SetOutputDevice { device: Some("Наушники".into()) });
+    wait_for(&rx, |e| matches!(e, CoreEvent::OutputDevices { selected: Some(_), .. }));
+    core.send(UiCommand::Shutdown);
+    join.join().unwrap();
+
+    let (speed, xfade, device, core, join, _rx) = start();
+    assert_eq!(speed, 1.25);
+    assert_eq!(xfade, phono_core::service::CROSSFADE_MAX_MS, "кроссфейд зажат");
+    assert_eq!(device.as_deref(), Some("Наушники"));
+    core.send(UiCommand::Shutdown);
+    join.join().unwrap();
+}
+
+/// Кроссфейд передаётся в предзагрузку; таймер сна «после трека» снимает предзагрузку
+/// и останавливает воспроизведение в конце трека вместо перехода к следующему.
+#[test]
+fn crossfade_preload_and_sleep_after_track() {
+    let tmp = tempfile::tempdir().unwrap();
+    let music = tmp.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    write_wav(&music.join("a.wav"));
+    write_wav(&music.join("b.wav"));
+
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let player = FakePlayer { log: log.clone(), ..Default::default() };
+    let (tx, rx) = mpsc::channel();
+    let config = CoreConfig { db_path: tmp.path().join("library.db"), covers_dir: tmp.path().join("covers") };
+    let (core, join) = spawn_with_source(config, Box::new(player), Box::new(move |e| {
+        let _ = tx.send(e);
+    }), Box::new(NullSource))
+    .unwrap();
+
+    wait_for(&rx, |e| matches!(e, CoreEvent::FullSnapshot { .. }));
+    core.send(UiCommand::SetCrossfade { ms: 4000 });
+    core.send(UiCommand::Library(LibraryCommand::AddRoot { path: music.to_string_lossy().into_owned() }));
+    wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::ScanProgress { done: true, .. })));
+    let CoreEvent::Library(LibraryEvent::Tracks { rows, .. }) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::Tracks { .. })))
+    else {
+        unreachable!()
+    };
+    let a = rows.iter().find(|r| r.title == "a").unwrap().recording_id;
+    let b = rows.iter().find(|r| r.title == "b").unwrap().recording_id;
+
+    core.send(UiCommand::EnqueueRecording { recording_id: b, candidate_id: None, mode: EnqueueMode::AppendEnd });
+    core.send(UiCommand::PlayRecording { recording_id: a, candidate_id: None, enqueue_mode: EnqueueMode::PlayNow });
+    let sink = core.player_sink();
+    sink(PlayerEvent::Playing { seq: 1, position_ms: 0, duration_ms: Some(500) });
+    wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.status == PlaybackStatus::Playing));
+    assert!(log.lock().unwrap().iter().any(|c| c == "xfade 4000"), "{:?}", log.lock().unwrap());
+
+    core.send(UiCommand::SetSleepTimer { timer: Some(SleepTimerRequest::EndOfTrack) });
+    wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.sleep_timer == Some(SleepTimer::EndOfTrack)));
+    sink(PlayerEvent::EndOfTrack { seq: 1 });
+    let CoreEvent::PlaybackUpdated(p) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.status == PlaybackStatus::Stopped))
+    else {
+        unreachable!()
+    };
+    assert_eq!(p.active_recording_id, Some(a), "очередь не продвинулась");
+    assert_eq!(p.sleep_timer, None, "таймер сработал и выключился");
+
+    // Таймер на минуты виден в снимке как остаток времени.
+    core.send(UiCommand::SetSleepTimer { timer: Some(SleepTimerRequest::Minutes(30)) });
+    let CoreEvent::PlaybackUpdated(p) = wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.sleep_timer.is_some()))
+    else {
+        unreachable!()
+    };
+    let Some(SleepTimer::At { remaining_ms }) = p.sleep_timer else { panic!("{:?}", p.sleep_timer) };
+    assert!((29 * 60_000..=30 * 60_000).contains(&remaining_ms), "{remaining_ms}");
+
+    core.send(UiCommand::Shutdown);
+    join.join().unwrap();
+    let log = log.lock().unwrap().clone();
+    assert!(!log.iter().any(|c| c == "open b.wav"), "{log:?}");
+    let sleep_set = log.iter().rposition(|c| c == "clear").expect("предзагрузка снята");
+    assert!(sleep_set > log.iter().position(|c| c == "preload b.wav").unwrap(), "{log:?}");
 }

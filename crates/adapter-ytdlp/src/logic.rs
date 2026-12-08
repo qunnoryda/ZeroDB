@@ -33,6 +33,12 @@ pub fn format_for(service: &str) -> &'static str {
     }
 }
 
+/// Параметры скачивания: фрагменты HLS (SoundCloud) качаются по 4 параллельно — заметно
+/// быстрее и всё ещё в пределах того, что yt-dlp считает вежливым; только одно видео.
+pub fn download_extra() -> Vec<String> {
+    ["--concurrent-fragments", "4", "--no-playlist"].map(String::from).to_vec()
+}
+
 pub fn search_prefix(service: &str) -> &'static str {
     if service == "youtube" { "ytsearch" } else { "scsearch" }
 }

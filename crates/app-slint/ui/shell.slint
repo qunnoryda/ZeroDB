@@ -4,7 +4,7 @@ import { TrackRowData, AlbumData, QueueRowData, PlaylistTileData } from "types.s
 import { Palette, Layout, Type, Motion, Fmt, Fonts } from "theme.slint";
 import { ListView } from "std-widgets.slint";
 import { Icons } from "icons.slint";
-import { IconButton, Button, Cover, Slider, NavItem, QueueItem, Icon, Scroll } from "components.slint";
+import { IconButton, Button, Cover, Slider, NavItem, QueueItem, Icon, Scroll, ChoiceMenu } from "components.slint";
 
 // ---------- Сайдбар
 export component Sidebar inherits Rectangle {
@@ -419,7 +419,17 @@ export component TransportBar inherits Rectangle {
     in property <bool> wait-offer: false;
     // трек ещё готовится: перемотка недоступна, пауза работает
     in property <bool> waiting: false;
+    // скорость: подпись («1×», «1,25×») и номер варианта в speed-items; таймер сна: включён ли
+    // и сколько осталось («23:14», «до конца трека»)
+    in property <string> speed-label: "1×";
+    in property <int> speed-index: 2;
+    in property <[string]> speed-items;
+    in property <bool> sleep-active: false;
+    in property <string> sleep-text: "";
+    in property <[string]> sleep-items;
 
+    callback pick-speed(int);
+    callback pick-sleep(int);
     callback cancel-wait();
     callback take-other-copy();
     callback toggle-play();
@@ -451,6 +461,24 @@ export component TransportBar inherits Rectangle {
             self.running = false;
             root.track-fade = false;
         }
+    }
+
+    // меню скорости и таймера сна открываются над своей кнопкой (центр кнопки по x)
+    property <length> menu-anchor-x: 0px;
+    speed-menu := ChoiceMenu {
+        x: Math.min(root.menu-anchor-x - self.width / 2, root.width - self.width - 8px);
+        y: -self.height - 8px;
+        menu-width: 168px;
+        items: root.speed-items;
+        current: root.speed-index;
+        picked(i) => { root.pick-speed(i); }
+    }
+    sleep-menu := ChoiceMenu {
+        x: Math.min(root.menu-anchor-x - self.width / 2, root.width - self.width - 8px);
+        y: -self.height - 8px;
+        menu-width: 200px;
+        items: root.sleep-items;
+        picked(i) => { root.pick-sleep(i); }
     }
 
     property <float> progress: root.duration-ms > 0 ? (root.position-ms / 1.0) / root.duration-ms : 0;
@@ -717,15 +745,60 @@ export component TransportBar inherits Rectangle {
             }
         }
 
-        // справа: очередь, громкость
+        // справа: скорость, таймер сна, очередь, громкость
         Rectangle {
-            min-width: 372px;
-            max-width: 372px;
+            min-width: 372px + 52px + 8px + 36px + 8px + (root.sleep-active ? 80px : 0px);
+            max-width: self.min-width;
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
                 height: 36px;
                 y: (parent.height - self.height) / 2;
+                speed-btn := Rectangle {
+                    width: 52px;
+                    height: 32px;
+                    y: 2px;
+                    border-radius: 16px;
+                    background: speed-ta.has-hover ? Palette.hover : (root.speed-index != 2 ? Palette.selected : transparent);
+                    accessible-role: button;
+                    accessible-label: "Скорость воспроизведения: " + root.speed-label;
+                    Text {
+                        text: root.speed-label;
+                        color: root.speed-index != 2 ? Palette.accent : Palette.secondary;
+                        font-size: Type.cap;
+                        font-weight: Type.semibold;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    speed-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.menu-anchor-x = speed-btn.absolute-position.x - root.absolute-position.x + speed-btn.width / 2;
+                            speed-menu.show();
+                        }
+                    }
+                }
+                sleep-btn := Rectangle {
+                    width: 36px;
+                    IconButton {
+                        icon: Icons.moon;
+                        active: root.sleep-active;
+                        label: root.sleep-active ? "Таймер сна: " + root.sleep-text : "Таймер сна";
+                        base: Palette.surface;
+                        clicked => {
+                            root.menu-anchor-x = sleep-btn.absolute-position.x - root.absolute-position.x + sleep-btn.width / 2;
+                            sleep-menu.show();
+                        }
+                    }
+                }
+                if root.sleep-active : Text {
+                    width: 72px;
+                    text: root.sleep-text;
+                    color: Palette.accent;
+                    font-size: Type.cap;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
                 IconButton {
                     icon: Icons.picture-in-picture;
                     label: "Мини-плеер";

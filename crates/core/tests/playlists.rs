@@ -258,3 +258,32 @@ fn manual_playlist_crud_and_play() {
     h.core.send(UiCommand::Shutdown);
     h.join.join().unwrap();
 }
+
+#[test]
+fn download_all_counts_local_rows_as_already() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("library.db");
+    fill_library(&db_path, &dir.path().join("missing-root"));
+    let h = start(&db_path, &dir.path().join("covers"), Options::default());
+    let a = titled(&db_path, "Song 1 Word1");
+    let b = titled(&db_path, "Song 2 Word2");
+
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Create { name: "Офлайн".into(), recordings: vec![(a, None), (b, None)] }));
+    let CoreEvent::Playlist(PlaylistEvent::Created { playlist_id }) =
+        wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::Created { .. })))
+    else {
+        unreachable!()
+    };
+    wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::List { .. })));
+
+    h.core.send(UiCommand::Playlist(PlaylistCommand::DownloadAll { playlist_id }));
+    let CoreEvent::Playlist(PlaylistEvent::DownloadAllQueued { queued, already, .. }) =
+        wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::DownloadAllQueued { .. })))
+    else {
+        unreachable!()
+    };
+    assert_eq!((queued, already), (0, 2));
+
+    h.core.send(UiCommand::Shutdown);
+    h.join.join().unwrap();
+}

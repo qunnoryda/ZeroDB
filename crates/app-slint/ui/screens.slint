@@ -3,7 +3,7 @@
 import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, AdapterData, AccountData, ServiceChipData, EqBandData } from "types.slint";
 import { Palette, Layout, Type, Fmt, TrackCols, Fonts, Motion, CoverSync } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, IconButton, SearchField, TrackRow, CompactTrackRow, AlbumTile, ArtistRow, CircleMask, Badge, Chip, Toggle, EmptyState, Cover, Icon, Slider, VSlider, VolumePopButton, DirectScrollView, WheelForward, Scroll } from "components.slint";
+import { Button, IconButton, SearchField, TrackRow, CompactTrackRow, AlbumTile, ArtistRow, CircleMask, Badge, Chip, Toggle, EmptyState, Cover, Icon, Slider, VSlider, VolumePopButton, DirectScrollView, WheelForward, Scroll, ChoiceMenu } from "components.slint";
 import { PlayButton } from "shell.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
@@ -2832,6 +2832,28 @@ export component SettingsScreen inherits Rectangle {
     callback reduce-motion-changed(bool);
     callback replay-gain-changed(int, float);
     callback online-metadata-changed(bool);
+    // ----- Discord и обновления (1.5)
+    in property <string> app-version;
+    in property <bool> discord-available: false;
+    in-out property <bool> discord-presence: true;
+    in-out property <bool> check-updates: true;
+    in property <string> update-version;
+    in property <bool> update-busy: false;
+    in property <float> update-progress: -1;
+    in property <string> update-status;
+    callback discord-presence-changed(bool);
+    callback check-updates-changed(bool);
+    callback update-check();
+    callback update-install();
+    callback update-notes();
+    // кроссфейд, секунды (0 — выключен)
+    in-out property <int> crossfade-s: 0;
+    callback crossfade-changed(int);
+    // устройства вывода: первый пункт — «Системное по умолчанию»
+    in property <[string]> output-devices;
+    in property <int> output-device-index: 0;
+    callback output-devices-requested();
+    callback output-device-picked(int);
     // ----- Эквалайзер: преамп и 10 полос −12…+12 дБ; пресет −1 — «Свой»
     in property <bool> eq-enabled: false;
     in property <int> eq-preset: 0;
@@ -3114,6 +3136,84 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 SettingsRow {
+                    title: "Устройство вывода";
+                    description: "Куда идёт звук; если устройство отключат, играет системное";
+                    VerticalLayout {
+                        alignment: center;
+                        device-btn := Rectangle {
+                            width: 280px;
+                            height: 36px;
+                            border-radius: Layout.radius-m;
+                            border-width: 1px;
+                            border-color: Palette.rule;
+                            background: device-ta.has-hover ? Palette.hover : Palette.surface;
+                            accessible-role: combobox;
+                            accessible-label: "Устройство вывода";
+                            accessible-value: root.output-devices[root.output-device-index];
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 8px;
+                                spacing: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.output-devices[root.output-device-index];
+                                    color: Palette.text;
+                                    font-size: Type.body;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Icon {
+                                    size: 16px;
+                                    source: Icons.chevron-down;
+                                }
+                            }
+                            device-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.output-devices-requested();
+                                    device-menu.show();
+                                }
+                            }
+                            device-menu := ChoiceMenu {
+                                x: 0;
+                                y: parent.height + 4px;
+                                menu-width: 320px;
+                                items: root.output-devices;
+                                current: root.output-device-index;
+                                picked(i) => { root.output-device-picked(i); }
+                            }
+                        }
+                    }
+                }
+                SettingsRow {
+                    title: "Кроссфейд";
+                    description: "Плавный переход между треками (кроме треков одного альбома)";
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: end;
+                            Slider {
+                                width: 200px;
+                                value: root.crossfade-s / 12;
+                                committed(v) => {
+                                    root.crossfade-s = Math.round(v * 12);
+                                    root.crossfade-changed(root.crossfade-s);
+                                }
+                            }
+                            Text {
+                                width: 72px;
+                                text: root.crossfade-s == 0 ? "Выкл" : root.crossfade-s + " с";
+                                color: root.crossfade-s == 0 ? Palette.secondary : Palette.text;
+                                font-size: Type.body;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                SettingsRow {
                     title: "Эквалайзер";
                     description: root.eq-preset < 0 ? "10 полос, свои настройки" : "10 полос, пресет «" + root.eq-presets[root.eq-preset] + "»";
                     Toggle {
@@ -3229,6 +3329,54 @@ export component SettingsScreen inherits Rectangle {
                     Toggle {
                         checked <=> root.online-metadata;
                         toggled(on) => { root.online-metadata-changed(on); }
+                    }
+                }
+                if root.discord-available : SettingsRow {
+                    title: "Показывать в Discord, что играет";
+                    description: "Статус «Слушает»: название трека и исполнитель. Работает, если Discord запущен на этом компьютере";
+                    Toggle {
+                        checked <=> root.discord-presence;
+                        toggled(on) => { root.discord-presence-changed(on); }
+                    }
+                }
+                SettingsRow {
+                    title: "Проверять обновления при запуске";
+                    description: "Раз за запуск ZeroDB спрашивает GitHub, вышла ли новая версия";
+                    Toggle {
+                        checked <=> root.check-updates;
+                        toggled(on) => { root.check-updates-changed(on); }
+                    }
+                }
+                SettingsRow {
+                    title: "ZeroDB " + root.app-version;
+                    description: root.update-progress >= 0
+                        ? "Загрузка версии " + root.update-version + " · " + Math.round(root.update-progress * 100) + "%"
+                        : (root.update-status != "" ? root.update-status : "Установленная версия");
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            if root.update-version != "" : Button {
+                                text: "Что нового";
+                                kind: 2;
+                                width: 112px;
+                                clicked => { root.update-notes(); }
+                            }
+                            Button {
+                                text: root.update-version != "" ? "Обновить до " + root.update-version : "Проверить обновления";
+                                kind: root.update-version != "" ? 0 : 1;
+                                enabled: !root.update-busy;
+                                width: 192px;
+                                clicked => {
+                                    if root.update-version != "" {
+                                        root.update-install();
+                                    } else {
+                                        root.update-check();
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

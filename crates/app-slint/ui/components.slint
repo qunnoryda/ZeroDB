@@ -1758,3 +1758,51 @@ export component VolumePopButton inherits Rectangle {
         clicked => { root.toggle-mute(); }
     }
 }
+
+// Список вариантов во всплывающем окне 36 px на пункт (устройство вывода, скорость, таймер сна).
+// Текущий вариант выделен цветом акцента.
+export component ChoiceMenu inherits PopupWindow {
+    in property <[string]> items;
+    in property <int> current: -1;
+    in property <length> menu-width: 220px;
+    callback picked(int);
+    width: root.menu-width;
+    height: root.items.length * 36px + 8px;
+    Rectangle {
+        background: Palette.surface;
+        border-width: 1px;
+        border-color: Palette.rule;
+        border-radius: 8px;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000030;
+        VerticalLayout {
+            padding: 4px;
+            for item[i] in root.items : Rectangle {
+                height: 36px;
+                border-radius: 4px;
+                background: ta.has-hover ? Palette.hover : transparent;
+                accessible-role: button;
+                accessible-label: item;
+                Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    height: parent.height;
+                    text: item;
+                    color: i == root.current ? Palette.accent : Palette.text;
+                    font-size: Type.body;
+                    font-weight: i == root.current ? Type.semibold : 400;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.picked(i);
+                        root.close();
+                    }
+                }
+            }
+        }
+    }
+}

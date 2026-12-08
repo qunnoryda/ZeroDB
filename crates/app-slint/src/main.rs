@@ -3,6 +3,7 @@
 
 mod artwork;
 mod backdrop;
+mod discord;
 #[cfg(windows)]
 mod background;
 mod lyrics;
@@ -10,6 +11,7 @@ mod media_controls;
 mod presenter;
 #[cfg(windows)]
 mod tray;
+mod updater;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -81,8 +83,17 @@ impl PlayerPort for EnginePort {
     fn set_equalizer(&mut self, eq: &Equalizer) {
         self.0.set_equalizer(audio::EqSettings { enabled: eq.enabled, preamp_db: eq.preamp_db, bands_db: eq.bands_db })
     }
-    fn preload(&mut self, path: &Path, gain: f32) -> anyhow::Result<u64> {
-        self.0.preload(path, gain)
+    fn preload(&mut self, path: &Path, gain: f32, crossfade_ms: u32) -> anyhow::Result<u64> {
+        self.0.preload(path, gain, crossfade_ms)
+    }
+    fn set_speed(&mut self, speed: f32) {
+        self.0.set_speed(speed)
+    }
+    fn output_devices(&mut self) -> anyhow::Result<Vec<String>> {
+        self.0.output_devices()
+    }
+    fn set_output_device(&mut self, name: Option<String>) -> anyhow::Result<()> {
+        self.0.set_output_device(name)
     }
     fn supports_live(&self) -> bool {
         true
@@ -106,8 +117,23 @@ fn data_dir() -> PathBuf {
         .join("Phonotheque")
 }
 
+/// Журнал: в отладочной сборке — в консоль; в установленной (без консоли) — в файл
+/// `zerodb.log` в папке данных, заново при каждом запуске. Кроме предупреждений пишет
+/// подключение к Discord и проверку обновлений — чтобы было видно, почему что-то не сработало.
+fn init_log(dir: &Path) {
+    let mut b = env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("warn,phonotheque::discord=info,phonotheque::presenter::services=info"),
+    );
+    if !cfg!(debug_assertions) {
+        let _ = std::fs::create_dir_all(dir);
+        if let Ok(file) = std::fs::File::create(dir.join("zerodb.log")) {
+            b.target(env_logger::Target::Pipe(Box::new(file)));
+        }
+    }
+    b.init();
+}
+
 fn main() -> anyhow::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let dir = data_dir();
     let instance_key = instance_key(&dir);
     // Уже работает (например, свёрнута в трей) — показываем её окно вместо второй копии.
@@ -115,6 +141,8 @@ fn main() -> anyhow::Result<()> {
     if tray::signal_running_instance(&instance_key) {
         return Ok(());
     }
+    // после проверки: вторая копия не должна обнулять журнал работающей
+    init_log(&dir);
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
@@ -224,6 +252,10 @@ fn main() -> anyhow::Result<()> {
     let background: Option<()> = None;
     let _ = &instance_key;
 
+    // Раз в секунду: обратный отсчёт таймера сна и позиция в системном окне Windows.
+    let ticker = slint::Timer::default();
+    ticker.start(slint::TimerMode::Repeated, Duration::from_secs(1), || with_presenter(|p| p.second_tick()));
+
     ui.show()?;
     attach_media(ui.as_weak(), 40);
     if background.is_some() {
@@ -242,6 +274,8 @@ fn main() -> anyhow::Result<()> {
     if let Ok(mut engine) = Arc::try_unwrap(engine) {
         engine.shutdown();
     }
+    // «Обновить»: установщик скачан — запускаем его, когда плеер уже всё сохранил.
+    updater::launch_pending();
     Ok(())
 }
 
@@ -431,11 +465,22 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_lyrics_position(|ms| with_presenter(move |p| p.lyrics_position(ms.max(0) as u64)));
     ui.on_theme_changed(|_| with_presenter(|p| p.theme_changed()));
     ui.on_reduce_motion_changed(|_| with_presenter(|p| p.reduce_motion_changed()));
+    ui.on_discord_presence_changed(|on| with_presenter(move |p| p.discord_presence_changed(on)));
+    ui.on_check_updates_changed(|on| with_presenter(move |p| p.check_updates_changed(on)));
+    ui.on_update_check(|| with_presenter(|p| p.check_updates_now(true)));
+    ui.on_update_install(|| with_presenter(|p| p.install_update()));
+    ui.on_update_notes(|| with_presenter(|p| p.open_update_notes()));
+    ui.on_update_dismiss(|| with_presenter(|p| p.dismiss_update_banner()));
     ui.on_replay_gain_changed(|mode, preamp_db| with_presenter(move |p| p.replay_gain_changed(mode, preamp_db)));
     ui.on_eq_enabled_changed(|on| with_presenter(move |p| p.eq_enabled_changed(on)));
     ui.on_eq_preset_selected(|i| with_presenter(move |p| p.eq_preset_selected(i)));
     ui.on_eq_band_changed(|band, db| with_presenter(move |p| p.eq_band_changed(band, db)));
     ui.on_eq_reset(|| with_presenter(|p| p.eq_reset()));
+    ui.on_pick_speed(|i| with_presenter(move |p| p.pick_speed(i)));
+    ui.on_pick_sleep(|i| with_presenter(move |p| p.pick_sleep(i)));
+    ui.on_crossfade_changed(|s| with_presenter(move |p| p.crossfade_changed(s)));
+    ui.on_output_devices_requested(|| send(UiCommand::ListOutputDevices));
+    ui.on_output_device_picked(|i| with_presenter(move |p| p.output_device_picked(i)));
     ui.on_svc_import_opened(|| with_presenter(|p| p.svc_import_opened()));
     ui.on_svc_import_select(|i| with_presenter(move |p| p.svc_import_select(i)));
     ui.on_svc_import_collection(|id| with_presenter(move |p| p.svc_import_start(id.to_string())));
@@ -511,6 +556,7 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_request_playlist_cover(|i| with_presenter(move |p| p.request_playlist_cover(i)));
     ui.on_request_playlist_track_cover(|i| with_presenter(move |p| p.request_playlist_track_cover(i)));
     ui.on_refresh_playlist(|| with_presenter(|p| p.refresh_playlist()));
+    ui.on_playlist_download_all(|id| with_presenter(move |p| p.download_all_playlist(id)));
     ui.on_playlist_scrolled(|y| with_presenter(move |p| p.playlist_scrolled(y)));
     ui.on_add_to_playlist(|rec, pid| with_presenter(move |p| p.add_to_playlist(rec, pid)));
     ui.on_add_search_to_playlist(|i, pid| with_presenter(move |p| p.add_search_to_playlist(i, pid)));

@@ -56,8 +56,19 @@ pub trait PlayerPort: Send {
     /// Подготовить `path` к беспрерывному переходу в конце текущего трека (`gain` — множитель
     /// ReplayGain). Адаптер сообщает переход событием `TrackChanged` с возвращённым здесь `seq`.
     /// По умолчанию ничего не делает и возвращает 0 (переход не будет сообщён).
-    fn preload(&mut self, _path: &Path, _gain: f32) -> anyhow::Result<u64> {
+    /// `crossfade_ms > 0` — переход кроссфейдом этой длины, 0 — беспрерывный.
+    fn preload(&mut self, _path: &Path, _gain: f32, _crossfade_ms: u32) -> anyhow::Result<u64> {
         Ok(0)
+    }
+    /// Скорость воспроизведения с сохранением тона. Адаптер без поддержки может не переопределять.
+    fn set_speed(&mut self, _speed: f32) {}
+    /// Имена устройств вывода.
+    fn output_devices(&mut self) -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    /// Устройство вывода по имени (`None` — системное по умолчанию).
+    fn set_output_device(&mut self, _name: Option<String>) -> anyhow::Result<()> {
+        Ok(())
     }
     /// Отменить подготовленный переход (см. `preload`). По умолчанию ничего не делает.
     fn clear_preload(&mut self) -> anyhow::Result<()> {
@@ -73,6 +84,30 @@ pub trait PlayerPort: Send {
         Err(anyhow::anyhow!("воспроизведение по мере загрузки не поддерживается"))
     }
 }
+
+/// Пределы скорости воспроизведения.
+pub const SPEED_MIN: f32 = 0.5;
+pub const SPEED_MAX: f32 = 2.0;
+/// Предел кроссфейда, мс.
+pub const CROSSFADE_MAX_MS: u32 = 12_000;
+/// Сколько длится затухание перед срабатыванием таймера сна, мс.
+pub const SLEEP_FADE_MS: u64 = 10_000;
+/// Запас до края скачанной части, в пределах которого перемотка растущего файла запрещена, мс.
+const LIVE_SEEK_MARGIN_MS: u64 = 3_000;
+
+/// Таймер сна внутри ядра: момент остановки по часам ядра (`now_ms`) или «после трека».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SleepPlan {
+    At(u64),
+    EndOfTrack,
+}
+
+fn sanitize_speed(speed: f32) -> f32 {
+    if speed.is_finite() { speed.clamp(SPEED_MIN, SPEED_MAX) } else { 1.0 }
+}
+
+/// Сколько ссылок для «Скачать всё» запрашивается у источников одновременно.
+const BULK_RESOLVE_THREADS: usize = 2;
 
 /// Сколько байт должно быть скачано, чтобы начать воспроизведение до конца загрузки.
 pub const LIVE_START_BYTES: u64 = 256 * 1024;
@@ -154,6 +189,8 @@ enum ResolvePurpose {
     Play { entry_id: QueueEntryId, generation: u64, prev_status: PlaybackStatus },
     /// Фоновая загрузка следующего трека.
     Prefetch { recording_id: RecordingId },
+    /// Явная загрузка с закреплением офлайн («Скачать всё» в плейлисте).
+    Download { recording_id: RecordingId },
 }
 
 /// Воспроизведение, ждущее ответа источника (ссылки ещё нет, загрузка не поставлена).
@@ -322,6 +359,15 @@ struct Core {
     duration_ms: Option<u64>,
     volume: f32,
     muted: bool,
+    /// Скорость воспроизведения (сохраняется в `playback.speed`).
+    speed: f32,
+    /// Кроссфейд, мс (`playback.crossfade_ms`).
+    crossfade_ms: u32,
+    /// Выбранное устройство вывода (`playback.output_device`).
+    output_device: Option<String>,
+    sleep_timer: Option<SleepPlan>,
+    /// Таймер сна уже приглушил звук (громкость плеера ниже `volume`).
+    sleep_fading: bool,
     replay_gain_mode: ReplayGainMode,
     replay_gain_preamp_db: f32,
     equalizer: Equalizer,
@@ -364,6 +410,11 @@ struct Core {
     /// Воспроизведение, ждущее ссылки от источника (до `pending`).
     resolving: Option<Resolving>,
     resolve_gen: u64,
+    /// Поток, который по очереди спрашивает ссылки для явных загрузок (адаптер может отвечать
+    /// минутами — ядро не ждёт). Создаётся при первой такой загрузке.
+    bulk_resolver: Option<Sender<(CandidateId, ResolvePurpose, crate::remote_search::ResolveJob)>>,
+    /// Кандидаты, отправленные в `bulk_resolver` и ещё не получившие ответ.
+    bulk_pending: HashSet<CandidateId>,
     /// Пользователь нажал паузу, пока трек готовился: открыть его на паузе.
     pending_paused: bool,
     /// Трек играет из ещё скачиваемого файла (перемотка — после загрузки).
@@ -449,8 +500,14 @@ impl Core {
         let ui_prefs = UiPrefs {
             theme: setting("ui.theme").and_then(|v| ThemeMode::from_setting(&v)).unwrap_or_default(),
             reduce_motion: setting("ui.reduce_motion").and_then(|v| parse_flag(&v)).unwrap_or(false),
+            discord_presence: setting("ui.discord").and_then(|v| parse_flag(&v)).unwrap_or(true),
+            check_updates: setting("ui.check_updates").and_then(|v| parse_flag(&v)).unwrap_or(true),
         };
         let online_metadata = setting("metadata.online").and_then(|v| parse_flag(&v)).unwrap_or(true);
+        let speed = setting("playback.speed").and_then(|v| v.parse::<f32>().ok()).map(sanitize_speed).unwrap_or(1.0);
+        let crossfade_ms =
+            setting("playback.crossfade_ms").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0).min(CROSSFADE_MAX_MS);
+        let output_device = setting("playback.output_device").filter(|v| !v.is_empty());
         Self {
             db,
             cover_store: CoverStore::new(&covers_dir).ok(),
@@ -466,6 +523,11 @@ impl Core {
             position_at_ms: 0,
             duration_ms: None,
             volume,
+            speed,
+            crossfade_ms,
+            output_device,
+            sleep_timer: None,
+            sleep_fading: false,
             muted: false,
             replay_gain_mode,
             replay_gain_preamp_db,
@@ -493,6 +555,8 @@ impl Core {
             pending: None,
             resolving: None,
             resolve_gen: 0,
+            bulk_resolver: None,
+            bulk_pending: HashSet::new(),
             pending_paused: false,
             live: None,
             live_refused: None,
@@ -514,6 +578,12 @@ impl Core {
     fn run(&mut self, rx: Receiver<Msg>) {
         self.player.set_volume(self.volume);
         self.player.set_equalizer(&self.equalizer);
+        self.player.set_speed(self.speed);
+        if self.output_device.is_some()
+            && let Err(e) = self.player.set_output_device(self.output_device.clone())
+        {
+            log::warn!("устройство вывода не выбрано: {e}");
+        }
         self.send_full_snapshot();
         self.send_roots();
         let states = self.sources.state_event();
@@ -636,6 +706,11 @@ impl Core {
             repeat_mode: self.queue.repeat(),
             shuffle: self.queue.shuffle(),
             error_reason: self.error_reason,
+            speed: self.speed,
+            sleep_timer: self.sleep_timer.map(|t| match t {
+                SleepPlan::At(deadline) => SleepTimer::At { remaining_ms: deadline.saturating_sub(self.now_ms()) },
+                SleepPlan::EndOfTrack => SleepTimer::EndOfTrack,
+            }),
         }
     }
 
@@ -720,6 +795,8 @@ impl Core {
             equalizer: self.equalizer,
             ui_prefs: self.ui_prefs,
             online_metadata: self.online_metadata,
+            crossfade_ms: self.crossfade_ms,
+            output_device: self.output_device.clone(),
         };
         self.emit(e);
         self.emit_saved_releases();
@@ -795,6 +872,11 @@ impl Core {
                 self.pending_paused = false;
                 self.playback_changed();
             }
+            C::Resume if matches!(self.sleep_timer, Some(SleepPlan::At(deadline)) if deadline <= self.now_ms()) => {
+                // Таймер сна истёк на паузе: продолжение его выключает.
+                self.cancel_sleep_timer();
+                self.handle_ui(C::Resume);
+            }
             C::Resume => match self.queue.active_id() {
                 Some(_) if self.status == PlaybackStatus::Paused => {
                     if let Err(e) = self.player.play() {
@@ -825,9 +907,9 @@ impl Core {
                 self.position_at_ms = self.now_ms();
                 self.playback_changed();
             }
-            C::Seek { .. } if self.live.as_ref().is_some_and(|l| !l.feed.snapshot().done) => {
-                // Поток декодера ждал бы сеть под блокировкой движка: перемотка — после загрузки.
-                self.error("Перемотка станет доступна, когда трек загрузится");
+            C::Seek { position_ms } if !self.live_seek_allowed(position_ms) => {
+                // Дальше скачанного декодер ждал бы сеть; в пределах скачанного перемотка разрешена.
+                self.error("Эта часть трека ещё загружается");
             }
             C::Seek { position_ms } => {
                 if let Err(e) = self.player.seek(position_ms) {
@@ -840,6 +922,47 @@ impl Core {
                     self.position_at_ms = self.now_ms();
                     self.playback_changed();
                 }
+            }
+            C::SetSpeed { speed } => {
+                let speed = sanitize_speed(speed);
+                // Прошедшее время считается по прежней скорости.
+                self.position_ms = self.current_position();
+                self.position_at_ms = self.now_ms();
+                self.speed = speed;
+                self.player.set_speed(speed);
+                self.save_setting("playback.speed", &speed.to_string());
+                self.playback_changed();
+            }
+            C::SetCrossfade { ms } => {
+                self.crossfade_ms = ms.min(CROSSFADE_MAX_MS);
+                self.save_setting("playback.crossfade_ms", &self.crossfade_ms.to_string());
+                // Подготовленный переход пересоздаётся с новой длительностью.
+                self.preloaded = None;
+                self.refresh_preload();
+            }
+            C::SetSleepTimer { timer } => {
+                self.cancel_sleep_timer();
+                self.sleep_timer = match timer {
+                    Some(SleepTimerRequest::Minutes(m)) => {
+                        Some(SleepPlan::At(self.now_ms() + u64::from(m.clamp(1, 24 * 60)) * 60_000))
+                    }
+                    Some(SleepTimerRequest::EndOfTrack) => Some(SleepPlan::EndOfTrack),
+                    None => None,
+                };
+                // «После трека»: следующий трек не готовится, воспроизведение остановится в конце.
+                self.preloaded = None;
+                self.refresh_preload();
+                self.playback_changed();
+            }
+            C::ListOutputDevices => self.send_output_devices(),
+            C::SetOutputDevice { device } => {
+                let device = device.filter(|d| !d.is_empty());
+                self.output_device = device.clone();
+                self.save_setting("playback.output_device", device.as_deref().unwrap_or(""));
+                if let Err(e) = self.player.set_output_device(device) {
+                    self.error(format!("Не удалось переключить устройство вывода: {e}"));
+                }
+                self.send_output_devices();
             }
             C::NextTrack => self.advance(false),
             C::PreviousTrack => {
@@ -888,6 +1011,8 @@ impl Core {
                 self.ui_prefs = prefs;
                 self.save_setting("ui.theme", prefs.theme.as_setting());
                 self.save_setting("ui.reduce_motion", if prefs.reduce_motion { "1" } else { "0" });
+                self.save_setting("ui.discord", if prefs.discord_presence { "1" } else { "0" });
+                self.save_setting("ui.check_updates", if prefs.check_updates { "1" } else { "0" });
             }
             C::SetRepeatMode { mode } => {
                 self.queue.set_repeat(mode);
@@ -1032,6 +1157,7 @@ impl Core {
     fn refresh_preload(&mut self) {
         let next = match self.status {
             PlaybackStatus::Stopped | PlaybackStatus::Error => None,
+            _ if self.sleep_timer == Some(SleepPlan::EndOfTrack) => None,
             _ if self.queue.active_id().is_some() => self.queue.next_after_active(true),
             _ => None,
         };
@@ -1055,7 +1181,8 @@ impl Core {
             return;
         }
         // On failure the player keeps its previous preload, so `preloaded` stays as it was.
-        match self.player.preload(Path::new(&path), gain) {
+        let crossfade = self.crossfade_for(&entry);
+        match self.player.preload(Path::new(&path), gain, crossfade) {
             Ok(seq) => {
                 self.preloaded = Some((id, gain));
                 self.pending_preloads.push_back((seq, id));
@@ -1065,6 +1192,25 @@ impl Core {
             }
             Err(e) => log::warn!("предзагрузка следующего трека не удалась: {e}"),
         }
+    }
+
+    /// Длительность кроссфейда при переходе на `next`. Внутри альбома (подряд, без перемешивания)
+    /// треки часто слиты друг с другом — там переход беспрерывный.
+    fn crossfade_for(&self, next: &QueueEntry) -> u32 {
+        if self.crossfade_ms == 0 {
+            return 0;
+        }
+        let album = |id: RecordingId| {
+            self.db.track_for_recording(id).ok().flatten().map(|t| t.album).filter(|a| !a.trim().is_empty())
+        };
+        let current = self.queue.active().map(|e| e.recording_id);
+        if !self.queue.shuffle()
+            && let (Some(a), Some(b)) = (current.and_then(album), album(next.recording_id))
+            && a == b
+        {
+            return 0;
+        }
+        self.crossfade_ms
     }
 
     /// Снимает предзагрузку. При ошибке плеер (например, переход уже выполняется) сохраняет её,
@@ -1078,9 +1224,76 @@ impl Core {
 
     fn current_position(&self) -> u64 {
         if self.status == PlaybackStatus::Playing {
-            self.position_ms + self.now_ms().saturating_sub(self.position_at_ms)
+            let elapsed = self.now_ms().saturating_sub(self.position_at_ms) as f64 * f64::from(self.speed);
+            self.position_ms + elapsed as u64
         } else {
             self.position_ms
+        }
+    }
+
+    fn send_output_devices(&mut self) {
+        let devices = match self.player.output_devices() {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("список устройств вывода не получен: {e}");
+                Vec::new()
+            }
+        };
+        self.emit(CoreEvent::OutputDevices { devices, selected: self.output_device.clone() });
+    }
+
+    /// Перемотка трека, который ещё скачивается, — только в пределах скачанной части
+    /// (по доле байт; размер файла должен быть известен).
+    fn live_seek_allowed(&self, position_ms: u64) -> bool {
+        let Some(live) = self.live.as_ref() else { return true };
+        let snap = live.feed.snapshot();
+        if snap.done {
+            return true;
+        }
+        let (Some(total), Some(duration)) = (snap.total.filter(|t| *t > 0), self.duration_ms) else {
+            return false;
+        };
+        let ready_ms = (u128::from(duration) * u128::from(snap.written.min(total)) / u128::from(total)) as u64;
+        position_ms + LIVE_SEEK_MARGIN_MS <= ready_ms
+    }
+
+    /// Выключает таймер сна и возвращает громкость, если он успел её приглушить.
+    fn cancel_sleep_timer(&mut self) {
+        self.sleep_timer = None;
+        if std::mem::take(&mut self.sleep_fading) {
+            self.player.set_volume(self.volume);
+        }
+    }
+
+    /// Ход таймера сна (на каждом событии позиции): затухание в последние `SLEEP_FADE_MS`,
+    /// затем пауза.
+    fn sleep_tick(&mut self) {
+        let Some(timer) = self.sleep_timer else { return };
+        if self.status != PlaybackStatus::Playing {
+            return;
+        }
+        let remaining_ms = match timer {
+            SleepPlan::At(deadline) => deadline.saturating_sub(self.now_ms()),
+            SleepPlan::EndOfTrack => match self.duration_ms {
+                Some(d) => (d.saturating_sub(self.current_position()) as f64 / f64::from(self.speed)) as u64,
+                None => return,
+            },
+        };
+        if matches!(timer, SleepPlan::At(_)) && remaining_ms == 0 {
+            self.sleep_timer = None;
+            if let Err(e) = self.player.pause() {
+                log::warn!("таймер сна: пауза не удалась: {e}");
+            }
+            // Пауза уже остановила поток: следующее «Играть» начнётся с обычной громкостью.
+            self.sleep_fading = false;
+            self.player.set_volume(self.volume);
+            self.playback_changed();
+            return;
+        }
+        if remaining_ms < SLEEP_FADE_MS {
+            let factor = remaining_ms as f32 / SLEEP_FADE_MS as f32;
+            self.player.set_volume(self.volume * factor);
+            self.sleep_fading = true;
         }
     }
 
@@ -1318,6 +1531,9 @@ impl Core {
     /// Событие менеджера: коалесцирование рассылки, вытеснение при готовом файле, ожидание воспроизведения.
     fn handle_transfer(&mut self, ev: TransferEvent) {
         let absorbed = self.downloads.absorb(ev);
+        if !absorbed.ready.is_empty() || !absorbed.failed.is_empty() {
+            self.playlist_download_progress(&absorbed.ready, &absorbed.failed);
+        }
         self.flush_transfers(absorbed.urgent);
         if !absorbed.removed.is_empty() {
             self.emit_rows_for(&absorbed.removed);
@@ -1672,8 +1888,84 @@ impl Core {
         Ok(())
     }
 
+    /// Ставит явную загрузку с закреплением офлайн, не останавливая ядро: ссылку у источника
+    /// спрашивает фоновый поток, по одной за раз. Возвращает `false`, если загрузку не поставить.
+    fn queue_pinned_download(&mut self, candidate: CandidateId, recording_id: RecordingId) -> bool {
+        if self.bulk_pending.contains(&candidate) {
+            return true;
+        }
+        // Подменённый резолвер (тесты) отвечает сразу — обычный путь.
+        if self.downloads.resolver().is_some() {
+            self.start_download(candidate, true);
+            return true;
+        }
+        let job = match self.remote.resolve_job(&self.db, candidate, true) {
+            Ok(job) => job,
+            Err(e) => {
+                log::warn!("загрузка {candidate:?} не поставлена: {e}");
+                return false;
+            }
+        };
+        if self.bulk_resolver.is_none() {
+            let (tx, rx) = mpsc::channel::<(CandidateId, ResolvePurpose, crate::remote_search::ResolveJob)>();
+            let rx = Arc::new(std::sync::Mutex::new(rx));
+            // Два запроса одновременно — столько же, сколько параллельных загрузок: быстрее, чем
+            // по одному, и не настолько часто, чтобы сервис посчитал это злоупотреблением.
+            for i in 0..BULK_RESOLVE_THREADS {
+                let (rx, core_tx) = (rx.clone(), self.self_tx.clone());
+                let spawned = thread::Builder::new().name(format!("bulk-resolve-{i}")).spawn(move || {
+                    loop {
+                        let next = rx.lock().ok().and_then(|r| r.recv().ok());
+                        let Some((candidate, purpose, job)) = next else { break };
+                        let result = job.run().map(|(spec, _)| FetchSpec::from(spec)).map_err(|e| e.to_string());
+                        if core_tx.send(Msg::Resolved { purpose, candidate, result }).is_err() {
+                            break;
+                        }
+                    }
+                });
+                if let Err(e) = spawned {
+                    log::warn!("поток загрузок не запущен: {e}");
+                    if i == 0 {
+                        return false;
+                    }
+                }
+            }
+            self.bulk_resolver = Some(tx);
+        }
+        let sent = self
+            .bulk_resolver
+            .as_ref()
+            .is_some_and(|tx| tx.send((candidate, ResolvePurpose::Download { recording_id }, job)).is_ok());
+        if sent {
+            self.bulk_pending.insert(candidate);
+        }
+        sent
+    }
+
     fn on_resolved(&mut self, purpose: ResolvePurpose, candidate: CandidateId, result: Result<FetchSpec, String>) {
         match purpose {
+            ResolvePurpose::Download { recording_id } => {
+                self.bulk_pending.remove(&candidate);
+                // «Скачать всё» отменили, пока источник отвечал.
+                if !self.playlist_download_wants(candidate) {
+                    return;
+                }
+                let started = result
+                    .map_err(|e| anyhow::anyhow!(e))
+                    .and_then(|spec| self.downloads.enqueue(candidate, recording_id, spec, true));
+                match started {
+                    Ok(id) => self.downloads.mark_explicit(id),
+                    Err(e) => {
+                        log::warn!("загрузка {candidate:?} не поставлена: {e}");
+                        self.playlist_download_progress(&[], &[candidate]);
+                    }
+                }
+                // Файл мог уже лежать в кеше: событие загрузки тогда не придёт.
+                if self.downloads.is_cached(candidate) {
+                    self.playlist_download_progress(&[candidate], &[]);
+                }
+                self.emit_cache_stats();
+            }
             ResolvePurpose::Prefetch { recording_id } => match result {
                 Ok(spec) => {
                     if let Err(e) = self.downloads.enqueue(candidate, recording_id, spec, false) {
@@ -1766,6 +2058,19 @@ impl Core {
                     self.duration_ms = duration_ms;
                     self.playback_changed();
                 }
+                self.sleep_tick();
+            }
+            PlayerEvent::EndOfTrack { .. } if self.sleep_timer == Some(SleepPlan::EndOfTrack) => {
+                // Таймер сна «после трека»: дальше не играем.
+                self.record_history_ended(true);
+                self.cancel_sleep_timer();
+                let _ = self.player.stop();
+                self.preloaded = None;
+                self.pending_preloads.clear();
+                self.status = PlaybackStatus::Stopped;
+                self.position_ms = 0;
+                self.position_at_ms = self.now_ms();
+                self.playback_changed();
             }
             PlayerEvent::EndOfTrack { .. } => {
                 self.record_history_ended(true);

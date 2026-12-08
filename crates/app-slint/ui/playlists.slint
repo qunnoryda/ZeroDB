@@ -592,6 +592,7 @@ component PlTrackRow inherits Rectangle {
     in property <string> album;
     in property <string> duration;
     in property <int> availability: 0;      // 0 локально, 1 можно скачать / источник, 2 только метаданные
+    in property <bool> downloaded: false;   // сетевая копия скачана: значок рядом с источником
     in property <string> source;
     in property <bool> playing: false;
     in property <bool> selected: false;
@@ -834,6 +835,18 @@ component PlTrackRow inherits Rectangle {
                 text: root.source != "" ? root.source : "Можно скачать";
                 kind: 1;
             }
+            if root.availability == 1 && root.downloaded : Rectangle {
+                width: 16px;
+                accessible-role: image;
+                accessible-label: "Скачан";
+                Image {
+                    source: Icons.download;
+                    colorize: Palette.accent;
+                    width: 16px;
+                    height: 16px;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
             if root.availability == 2 : PlBadge {
                 text: "Только метаданные";
                 kind: 2;
@@ -984,6 +997,11 @@ export component PlaylistScreen inherits Rectangle {
     in property <int> refresh-done: 0;
     in property <int> refresh-total: 0;
     callback refresh-metadata();           // во время обновления — остановить
+    // «Скачать всё»: закрепить офлайн все сетевые копии плейлиста
+    callback download-all();               // во время загрузки — остановить
+    in property <bool> downloading: false;
+    in property <int> download-done: 0;
+    in property <int> download-total: 0;
     // прокрутка списка: восстанавливается при открытии экрана (после «Сейчас играет»)
     in property <length> initial-scroll: 0px;
     callback scroll-changed(length);
@@ -991,6 +1009,8 @@ export component PlaylistScreen inherits Rectangle {
     background: Palette.canvas;
     clip: true;
 
+    // кнопки шапки не помещаются с подписями
+    property <bool> narrow-actions: root.width < 910px;
     property <int> sel: -1;
     property <bool> renaming: false;
     property <bool> confirm-open: false;
@@ -1356,7 +1376,34 @@ export component PlaylistScreen inherits Rectangle {
                         enabled: root.tracks.length > 0;
                         clicked => { root.play(true); }
                     }
-                    Button {
+                    // узкий экран: «Скачать всё» и «Обновить» — только значки
+                    if !root.narrow-actions || root.downloading : Button {
+                        text: root.downloading ? "Стоп · \{root.download-done} из \{root.download-total}" : "Скачать всё";
+                        kind: 1;
+                        has-icon: true;
+                        icon: root.downloading ? Icons.x : Icons.download;
+                        width: root.downloading ? 196px : 168px;
+                        enabled: root.tracks.length > 0;
+                        accessible-label: "Скачать все треки плейлиста для офлайн-прослушивания";
+                        clicked => { root.download-all(); }
+                    }
+                    if root.narrow-actions && !root.downloading : IconButton {
+                        size: 36px;
+                        icon: Icons.download;
+                        enabled: root.tracks.length > 0;
+                        label: "Скачать все треки плейлиста для офлайн-прослушивания";
+                        base: Palette.selected;
+                        clicked => { root.download-all(); }
+                    }
+                    if root.narrow-actions && !root.refreshing : IconButton {
+                        size: 36px;
+                        icon: Icons.refresh;
+                        enabled: root.tracks.length > 0;
+                        label: "Обновить информацию о треках: обложки, тексты, исполнители";
+                        base: Palette.selected;
+                        clicked => { root.refresh-metadata(); }
+                    }
+                    if !root.narrow-actions || root.refreshing : Button {
                         text: root.refreshing ? "Стоп · \{root.refresh-done} из \{root.refresh-total}" : "Обновить";
                         kind: 1;
                         has-icon: true;
@@ -1408,6 +1455,7 @@ export component PlaylistScreen inherits Rectangle {
                     album: t.album;
                     duration: t.duration;
                     availability: t.availability;
+                    downloaded: t.downloaded;
                     source: t.source;
                     playing: t.playing;
                     cover: t.cover;

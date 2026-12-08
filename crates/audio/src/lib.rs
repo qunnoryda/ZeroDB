@@ -16,13 +16,15 @@ mod engine;
 mod eq;
 mod live_source;
 mod mmcss;
+mod stretch;
 
 pub use engine::{
-    AudioEngine, AudioEvent, AudioState, EngineConfig, EngineTelemetry, PauseReason, ResamplerMode,
+    AudioEngine, AudioEvent, AudioState, EngineConfig, EngineTelemetry, MAX_CROSSFADE_MS, PauseReason, ResamplerMode,
     StreamLossKind, TrackInfo, classify_stream_error, is_device_loss_backend_error,
 };
 pub use eq::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB, EqSettings};
 pub use live_source::LiveSource;
+pub use stretch::{SPEED_MAX, SPEED_MIN, sanitize_speed};
 
 /// Minimal control surface for playback. Every method takes `&self`, so an implementation can
 /// be shared between threads. [`AudioEngine`] implements it by forwarding to its control thread.
@@ -44,7 +46,7 @@ pub trait AudioBackend: Send {
     fn set_equalizer(&self, settings: EqSettings);
     /// Queues `path` for a gapless switch at the end of the current track (see
     /// `AudioEngine::preload`).
-    fn preload(&self, path: &Path, track_gain: f32) -> anyhow::Result<u64>;
+    fn preload(&self, path: &Path, track_gain: f32, crossfade_ms: u32) -> anyhow::Result<u64>;
     /// Drops a queued gapless switch.
     fn clear_preload(&self) -> anyhow::Result<()>;
 }
@@ -90,8 +92,8 @@ impl AudioBackend for AudioEngine {
         AudioEngine::set_equalizer(self, settings)
     }
 
-    fn preload(&self, path: &Path, track_gain: f32) -> anyhow::Result<u64> {
-        AudioEngine::preload(self, path, track_gain)
+    fn preload(&self, path: &Path, track_gain: f32, crossfade_ms: u32) -> anyhow::Result<u64> {
+        AudioEngine::preload(self, path, track_gain, crossfade_ms)
     }
 
     fn clear_preload(&self) -> anyhow::Result<()> {

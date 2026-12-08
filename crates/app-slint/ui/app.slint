@@ -9,7 +9,7 @@ import { ListView } from "std-widgets.slint";
 import { Sidebar, TransportBar, QueuePanel, MiniPlayer } from "shell.slint";
 import { TracksScreen, FavoritesScreen, HistoryScreen, AlbumsScreen, AlbumScreen, ArtistsScreen, ArtistScreen, SearchScreen, SettingsScreen, EmptyLibrary, NowPlayingScreen, NowPanel } from "screens.slint";
 import { AddToPlaylistPopup, PlaylistsScreen, PlaylistScreen, ImportWizard, ImportReportScreen, ServiceImportDialog, ImportServiceData, CollectionData } from "playlists.slint";
-import { IconButton, WheelForward, Scroll } from "components.slint";
+import { IconButton, WheelForward, Scroll, Button } from "components.slint";
 import { HomeScreen } from "home.slint";
 import { Icons } from "icons.slint";
 
@@ -84,6 +84,24 @@ export component AppWindow inherits Window {
     in property <[string]> eq-presets;
     // Сетевые метаданные (обложки, тексты): пункты меню и переключатель в настройках
     in-out property <bool> online-metadata: false;
+    // ----- Сервисы (1.5): Discord и обновления
+    in property <string> app-version;
+    in property <bool> discord-available: false;
+    in-out property <bool> discord-presence: true;
+    in-out property <bool> check-updates: true;
+    // найденная новая версия (пусто — нет), плашка о ней, ход проверки/загрузки
+    in property <string> update-version;
+    in property <bool> update-banner: false;
+    in property <bool> update-busy: false;
+    // доля загрузки установщика 0..1; < 0 — не качаем
+    in property <float> update-progress: -1;
+    in property <string> update-status;
+    callback discord-presence-changed(bool);
+    callback check-updates-changed(bool);
+    callback update-check();
+    callback update-install();
+    callback update-notes();
+    callback update-dismiss();
 
     // ---------- Фонотека
     in property <[TrackRowData]> tracks;
@@ -224,6 +242,22 @@ export component AppWindow inherits Window {
     in property <bool> muted: false;
     in property <bool> shuffle: false;
     in property <int> repeat-mode: 0;       // 0 выкл, 1 всё, 2 один
+    // скорость и таймер сна (транспорт), кроссфейд и устройство вывода (настройки)
+    in property <float> speed: 1.0;
+    in property <string> speed-label: "1×";
+    in property <int> speed-index: 2;
+    in property <[string]> speed-items: ["0,5×", "0,75×", "1× — обычная", "1,25×", "1,5×", "1,75×", "2×"];
+    in property <bool> sleep-active: false;
+    in property <string> sleep-text: "";
+    in property <[string]> sleep-items: ["Через 15 минут", "Через 30 минут", "Через 45 минут", "Через 1 час", "Через 1,5 часа", "После этого трека", "Выключить"];
+    in-out property <int> crossfade-s: 0;
+    in property <[string]> output-devices: ["Системное по умолчанию"];
+    in property <int> output-device-index: 0;
+    callback pick-speed(int);
+    callback pick-sleep(int);
+    callback crossfade-changed(int);
+    callback output-devices-requested();
+    callback output-device-picked(int);
     in property <bool> window-minimized: false;
     // переключается из main.rs при возврате окна из фона: невидимый слой поверх
     // всего окна меняет цвет, и программный рендерер перерисовывает окно целиком
@@ -247,6 +281,9 @@ export component AppWindow inherits Window {
     in property <bool> playlist-refreshing: false;   // идёт «Обновить информацию» открытого плейлиста
     in property <int> playlist-refresh-done: 0;
     in property <int> playlist-refresh-total: 0;
+    in property <bool> playlist-downloading: false;  // идёт «Скачать всё» открытого плейлиста
+    in property <int> playlist-download-done: 0;
+    in property <int> playlist-download-total: 0;
     in property <length> playlist-scroll: 0px;       // запомненная прокрутка открытого плейлиста
     // мастер импорта (модальное окно поверх текущей страницы)
     in-out property <bool> import-open: false;
@@ -412,6 +449,7 @@ export component AppWindow inherits Window {
     callback request-playlist-cover(int);   // playlists[index]
     callback request-playlist-track-cover(int); // playlist-tracks[index]
     callback refresh-playlist();            // открытый плейлист: обновить информацию (повторно — остановить)
+    callback playlist-download-all(int);    // playlist id: «Скачать всё» (закрепить офлайн сетевые копии)
     callback playlist-scrolled(length);     // прокрутка открытого плейлиста (запоминается в Rust)
     callback add-to-playlist(int, int);     // recording-id, playlist id (-1 — новый плейлист с этим треком)
     callback add-search-to-playlist(int, int); // search-items[index] (запись или копия), playlist id (-1 — новый)
@@ -457,7 +495,8 @@ export component AppWindow inherits Window {
     property <bool> library-empty: root.track-count == 0 && !root.scanning;
     property <length> sidebar-w: root.compact-nav ? Layout.rail-w : Layout.sidebar-w;
     property <length> transport-h: Layout.transport-h;
-    property <length> banner-h: root.error-text == "" ? 0px : 44px;
+    property <bool> update-shown: root.error-text == "" && root.update-banner && root.update-version != "";
+    property <length> banner-h: root.error-text != "" || root.update-shown ? 44px : 0px;
     // плашка ошибки выдвигается сверху и плавно сдвигает экран
     animate banner-h { duration: Motion.expand; easing: ease-out-quad; }
     // экран «Сейчас играет» (page 5) закрывает всё окно: без сайдбара, транспорта и основной области
@@ -516,7 +555,7 @@ export component AppWindow inherits Window {
         interval: 250ms;
         running: root.is-playing && !root.window-minimized;
         triggered => {
-            root.position-ms = Math.min(root.position-ms + 250, root.duration-ms);
+            root.position-ms = Math.min(root.position-ms + Math.round(250 * root.speed), root.duration-ms);
         }
     }
 
@@ -583,9 +622,48 @@ export component AppWindow inherits Window {
                 y: parent.height - 1px;
                 width: parent.width;
                 height: 1px;
-                background: Palette.error;
+                background: root.update-shown ? Palette.accent : Palette.error;
+            }
+            // плашка «Вышла новая версия»: «Что нового», «Обновить» (во время загрузки — проценты)
+            if root.update-shown : HorizontalLayout {
+                x: 24px;
+                width: parent.width - 72px;
+                height: parent.height;
+                spacing: 8px;
+                alignment: stretch;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.update-progress >= 0
+                        ? "Загрузка ZeroDB " + root.update-version + " · " + Math.round(root.update-progress * 100) + "%"
+                        : "Вышла новая версия ZeroDB " + root.update-version;
+                    color: Palette.text;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Что нового";
+                        kind: 2;
+                        base: Palette.surface;
+                        width: 112px;
+                        clicked => { root.update-notes(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: root.update-busy ? "Загрузка…" : "Обновить";
+                        kind: 0;
+                        enabled: !root.update-busy;
+                        width: 112px;
+                        clicked => { root.update-install(); }
+                    }
+                }
             }
             Text {
+                visible: !root.update-shown;
                 x: 24px;
                 width: parent.width - 72px;
                 height: parent.height;
@@ -604,7 +682,11 @@ export component AppWindow inherits Window {
                 label: "Закрыть сообщение";
                 base: Palette.surface;
                 clicked => {
-                    root.dismiss-error();
+                    if root.update-shown {
+                        root.update-dismiss();
+                    } else {
+                        root.dismiss-error();
+                    }
                 }
             }
         }
@@ -822,6 +904,12 @@ export component AppWindow inherits Window {
                 theme-changed(m) => { root.theme-changed(m); }
                 reduce-motion-changed(v) => { root.reduce-motion-changed(v); }
                 replay-gain-changed(m, p) => { root.replay-gain-changed(m, p); }
+                crossfade-s <=> root.crossfade-s;
+                crossfade-changed(s) => { root.crossfade-changed(s); }
+                output-devices: root.output-devices;
+                output-device-index: root.output-device-index;
+                output-devices-requested => { root.output-devices-requested(); }
+                output-device-picked(i) => { root.output-device-picked(i); }
                 eq-enabled: root.eq-enabled;
                 eq-preset: root.eq-preset;
                 eq-preamp: root.eq-preamp;
@@ -833,6 +921,19 @@ export component AppWindow inherits Window {
                 eq-reset => { root.eq-reset(); }
                 online-metadata <=> root.online-metadata;
                 online-metadata-changed(v) => { root.online-metadata-changed(v); }
+                app-version: root.app-version;
+                discord-available: root.discord-available;
+                discord-presence <=> root.discord-presence;
+                check-updates <=> root.check-updates;
+                update-version: root.update-version;
+                update-busy: root.update-busy;
+                update-progress: root.update-progress;
+                update-status: root.update-status;
+                discord-presence-changed(v) => { root.discord-presence-changed(v); }
+                check-updates-changed(v) => { root.check-updates-changed(v); }
+                update-check => { root.update-check(); }
+                update-install => { root.update-install(); }
+                update-notes => { root.update-notes(); }
                 // ----- Источники
                 sub-status-text: root.sub-status-text;
                 sub-status-kind: root.sub-status-kind;
@@ -986,7 +1087,11 @@ export component AppWindow inherits Window {
                 refreshing: root.playlist-refreshing;
                 refresh-done: root.playlist-refresh-done;
                 refresh-total: root.playlist-refresh-total;
+                downloading: root.playlist-downloading;
+                download-done: root.playlist-download-done;
+                download-total: root.playlist-download-total;
                 refresh-metadata => { root.refresh-playlist(); }
+                download-all => { root.playlist-download-all(root.playlist-id); }
                 initial-scroll: root.playlist-scroll;
                 scroll-changed(y) => { root.playlist-scrolled(y); }
             }
@@ -1153,6 +1258,14 @@ export component AppWindow inherits Window {
         cycle-repeat => { root.cycle-repeat(); }
         toggle-favorite-current => { root.toggle-favorite-current(); }
         open-artist(n) => { root.go-artist(n); }
+        speed-label: root.speed-label;
+        speed-index: root.speed-index;
+        speed-items: root.speed-items;
+        sleep-active: root.sleep-active;
+        sleep-text: root.sleep-text;
+        sleep-items: root.sleep-items;
+        pick-speed(i) => { root.pick-speed(i); }
+        pick-sleep(i) => { root.pick-sleep(i); }
         wait-text: root.wait-text;
         wait-offer: root.wait-offer;
         waiting: root.wait-pending;

@@ -132,6 +132,28 @@ pub fn install(
     Ok(note)
 }
 
+/// Обновление поверх установленного (`/update`): ярлыки остаются там, где были, адаптер
+/// обновляется, только если он уже стоит (yt-dlp и deno не перекачиваются).
+pub fn update(dir: &Path, payloads: &Payloads, version: &str) -> Result<(), StepError> {
+    let has_shortcut = |d: Option<std::path::PathBuf>| {
+        d.is_some_and(|d| d.join(SHORTCUT_NAME).exists() || d.join(OLD_SHORTCUT_NAME).exists())
+    };
+    let opts = InstallOptions {
+        dir: dir.to_path_buf(),
+        desktop_shortcut: has_shortcut(win::desktop_dir()),
+        start_shortcut: has_shortcut(win::start_menu_dir()),
+        register: true,
+        adapters: false,
+    };
+    install(&opts, payloads, version, &|_, _| {})?;
+    let adapter = adapter_dir(dir).join(ADAPTER_EXE);
+    if adapter.exists() && !payloads.adapter.is_empty() {
+        let bytes = unpack(payloads.adapter, "адаптер")?;
+        replace_file(&adapter, &bytes, "адаптер")?;
+    }
+    Ok(())
+}
+
 fn install_adapter(dir: &Path, payloads: &Payloads, progress: &dyn Fn(f32, &str)) -> Result<(), String> {
     if payloads.adapter.is_empty() {
         return Err("установщик собран без адаптера".to_owned());
