@@ -4,7 +4,7 @@ import { TrackRowData, AlbumData, QueueRowData, PlaylistTileData } from "types.s
 import { Palette, Layout, Type, Motion, Fmt, Fonts } from "theme.slint";
 import { ListView } from "std-widgets.slint";
 import { Icons } from "icons.slint";
-import { IconButton, Button, Cover, Slider, NavItem, QueueItem, Icon } from "components.slint";
+import { IconButton, Button, Cover, Slider, NavItem, QueueItem, Icon, Scroll } from "components.slint";
 
 // ---------- Сайдбар
 export component Sidebar inherits Rectangle {
@@ -1150,6 +1150,8 @@ export component QueuePanel inherits Rectangle {
 
         for entry[i] in root.queue : QueueItem {
             width: list.width;
+            wheel-direct: true;
+            wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy, list.visible-height, list.content-height); }
             // строки появляются «лесенкой» по ходу открытия (первые 8 с шагом 0.06 доли открытия)
             reveal: Math.clamp((root.open-t - Math.min(i, 8) * 0.06) * 2, 0, 1);
             entry-id: entry.entry-id;

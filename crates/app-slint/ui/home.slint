@@ -4,7 +4,7 @@
 import { TrackRowData, ArtistData, PlaylistTileData } from "types.slint";
 import { Palette, Layout, Type, Fonts, Motion, CoverSync, TrackCols } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, IconButton, SearchField, TrackRow, Cover, CircleMask, EmptyState, Icon } from "components.slint";
+import { Button, IconButton, SearchField, TrackRow, Cover, CircleMask, EmptyState, Icon, WheelForward, Scroll } from "components.slint";
 import { TrackMenu, TrackTableHead } from "screens.slint";
 
 // Запрос обложки: когда плитка постоит на месте 120 мс (как AlbumTile).
@@ -599,6 +599,18 @@ export component HomeScreen inherits Rectangle {
         content-width: self.width;
         content-height: col.preferred-height;
         changed content-y => { Motion.scroll-tick += 1; }
+
+        // колесо без сглаживания (см. Scroll в components.slint)
+        WheelForward {
+            x: 0;
+            y: 0;
+            width: 100%;
+            height: 100%;
+            enabled: flick.content-height > flick.height;
+            wheel(dy) => {
+                flick.content-y = Scroll.step(flick.content-y, dy, flick.height, flick.content-height);
+            }
+        }
 
         col := VerticalLayout {
             width: flick.width;

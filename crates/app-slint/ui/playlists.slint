@@ -4,7 +4,7 @@
 import { PlaylistTileData, PlaylistTrackData, MatchRowData, MatchOptionData } from "types.slint";
 import { Palette, Layout, Type, Motion, Fmt, Fonts, TrackCols, CoverSync } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Icon, IconButton, Button, Cover } from "components.slint";
+import { Icon, IconButton, Button, Cover, DirectScrollView, WheelForward, Scroll } from "components.slint";
 import { TopBar } from "screens.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
@@ -557,7 +557,7 @@ export component PlaylistsScreen inherits Rectangle {
         }
 
         // сетка плиток
-        if root.playlists.length > 0 : ScrollView {
+        if root.playlists.length > 0 : DirectScrollView {
             changed content-y => { Motion.scroll-tick += 1; }
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
@@ -656,7 +656,18 @@ component PlTrackRow inherits Rectangle {
     accessible-label: root.title;
     accessible-action-default => { root.play(); }
 
+    // Колесо над строкой: если включено, прокручивает список сразу (см. Scroll).
+    in property <bool> wheel-direct: false;
+    callback wheel(length);
+
     area := TouchArea {
+        scroll-event(ev) => {
+            if (root.wheel-direct && ev.delta-y != 0) {
+                root.wheel(ev.delta-y);
+                return accept;
+            }
+            return reject;
+        }
         mouse-cursor: root.dragging ? grabbing : pointer;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
@@ -1332,6 +1343,8 @@ export component PlaylistScreen inherits Rectangle {
                 changed content-y => { Motion.scroll-tick += 1; }
                 for t[i] in root.tracks : PlTrackRow {
                     width: list.width;
+                    wheel-direct: true;
+                    wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy, list.visible-height, list.content-height); }
                     index: i;
                     enter-index: i;
                     title: t.title;
@@ -1769,7 +1782,7 @@ export component AddToPlaylistPopup inherits Rectangle {
         animate y { duration: Motion.pop; easing: ease-out-quint; }
     }
 
-    ScrollView {
+    DirectScrollView {
         x: 0;
         y: 32px;
         width: root.width;
@@ -2932,7 +2945,7 @@ export component ImportReportScreen inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        if report-rows.length > 0 : ScrollView {
+        if report-rows.length > 0 : DirectScrollView {
             changed content-y => { Motion.scroll-tick += 1; }
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
@@ -3150,9 +3163,16 @@ export component ServiceImportDialog inherits Rectangle {
                 border-width: 1px;
                 border-color: Palette.rule;
                 border-radius: Layout.radius-s;
-                ListView {
+                coll-list := ListView {
                     for c in root.collections : Rectangle {
                         height: 44px;
+                        WheelForward {
+                            x: 0;
+                            y: 0;
+                            width: 100%;
+                            height: 100%;
+                            wheel(dy) => { coll-list.content-y = Scroll.step(coll-list.content-y, dy, coll-list.visible-height, coll-list.content-height); }
+                        }
                         HorizontalLayout {
                             padding-left: 12px;
                             padding-right: 8px;

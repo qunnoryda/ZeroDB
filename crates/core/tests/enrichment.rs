@@ -407,6 +407,33 @@ fn cover_fills_only_recordings_without_cover() {
     assert!(origin.contains("cover=CoverArtArchive"), "{origin}");
 }
 
+/// Треки одного релиза: Cover Art Archive спрашивается один раз, второй трек берёт ту же обложку.
+#[test]
+fn cover_art_archive_is_asked_once_per_release() {
+    let tmp = tempfile::tempdir().unwrap();
+    let music = tmp.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    write_tagged_wav(&music.join("a.wav"), "Song A", "Artist");
+    write_tagged_wav(&music.join("b.wav"), "Song B", "Artist");
+    let covers = tmp.path().join("covers");
+    let db_path = tmp.path().join("library.db");
+    let png_r = png(120, 120, [10, 160, 90]);
+    let key_r = CoverStore::new(&covers).unwrap().store(&png_r).unwrap().0.0;
+
+    let h = start(&db_path, &covers, None, png_r.clone(), true);
+    let ids = scan_and_ids(&h, &music, &["Song A", "Song B"]);
+    let db = Db::open(&db_path).unwrap();
+    wait_until(|| {
+        ids.iter()
+            .all(|id| db.recording_meta(*id).unwrap().unwrap().cover_key.as_deref() == Some(key_r.as_str()))
+    });
+    assert_eq!(count(&h.calls, "mb"), 2, "MusicBrainz — по запросу на трек");
+    assert_eq!(count(&h.calls, "caa"), 1, "обложка релиза скачивается один раз");
+
+    h.core.send(UiCommand::Shutdown);
+    h.join.join().unwrap();
+}
+
 fn png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
     let img = image::RgbImage::from_pixel(w, h, image::Rgb(rgb));
     let mut buf = Vec::new();

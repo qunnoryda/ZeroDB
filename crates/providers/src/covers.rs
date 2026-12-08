@@ -6,8 +6,10 @@
 //! Все файлы пишутся через `<имя>.part` + `rename`, поэтому наполовину записанной миниатюры не бывает.
 //! Миниатюры никогда не увеличиваются: если оригинал меньше `size`, файл содержит оригинал.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail};
 use core_model::CoverKey;
@@ -28,6 +30,8 @@ const SIZES: [(u32, Format); 4] = [
     (512, Format::Jpeg),
 ];
 const JPEG_QUALITY: u8 = 85;
+/// Сколько ключей с полным набором миниатюр помним в памяти; при переполнении память очищается.
+const KNOWN_LIMIT: usize = 16_384;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Format {
@@ -45,9 +49,13 @@ impl Format {
 }
 
 /// Дисковое хранилище миниатюр обложек.
+///
+/// Клоны делят память о ключах, у которых на диске уже лежат все миниатюры: для них
+/// [`CoverStore::thumbnail_path`] отдаёт путь без обращений к диску.
 #[derive(Clone, Debug)]
 pub struct CoverStore {
     root: PathBuf,
+    known: Arc<Mutex<HashSet<String>>>,
 }
 
 impl CoverStore {
@@ -56,7 +64,7 @@ impl CoverStore {
         let root = root.into();
         fs::create_dir_all(&root)
             .with_context(|| format!("создание каталога обложек {}", root.display()))?;
-        Ok(Self { root })
+        Ok(Self { root, known: Arc::default() })
     }
 
     /// Сохраняет миниатюры и возвращает `(cover_key, accent_rgb)`, где `accent_rgb` = `0x00RRGGBB`.
@@ -74,6 +82,7 @@ impl CoverStore {
                 .iter()
                 .all(|&(size, fmt)| self.file_path(&key, size, fmt).is_file())
         {
+            self.remember(&key);
             return Ok((CoverKey(key), accent));
         }
 
@@ -111,7 +120,13 @@ impl CoverStore {
 
         let accent = accent_rgb(&img);
         atomic_write(&accent_path, format!("{accent:06x}").as_bytes())?;
+        self.remember(&key);
         Ok((CoverKey(key), accent))
+    }
+
+    /// Есть ли на диске полный набор миниатюр для ключа.
+    pub fn contains(&self, key: &CoverKey) -> bool {
+        is_valid_key(&key.0) && (self.is_known(&key.0) || self.check_complete(&key.0))
     }
 
     /// Путь к наименьшей миниатюре с размером ≥ `bucket_px`; если таких нет — к самой большой.
@@ -119,6 +134,15 @@ impl CoverStore {
         if !is_valid_key(&key.0) {
             return None;
         }
+        // Обычный случай: store() пишет все ступени, поэтому путь известен без проверки диска.
+        if self.is_known(&key.0) || self.check_complete(&key.0) {
+            let &(size, fmt) = SIZES
+                .iter()
+                .find(|(size, _)| *size >= u32::from(bucket_px))
+                .unwrap_or(&SIZES[SIZES.len() - 1]);
+            return Some(self.file_path(&key.0, size, fmt));
+        }
+        // Неполный набор (например, файлы удалены вручную) — берём то, что есть.
         let existing: Vec<(u32, PathBuf)> = SIZES
             .iter()
             .filter_map(|&(size, fmt)| {
@@ -131,6 +155,32 @@ impl CoverStore {
             .find(|(size, _)| *size >= u32::from(bucket_px))
             .or(existing.last())
             .map(|(_, p)| p.clone())
+    }
+
+    /// Проверяет диск один раз; полный набор запоминается.
+    fn check_complete(&self, key: &str) -> bool {
+        let complete = SIZES
+            .iter()
+            .all(|&(size, fmt)| self.file_path(key, size, fmt).is_file());
+        if complete {
+            self.remember(key);
+        }
+        complete
+    }
+
+    fn is_known(&self, key: &str) -> bool {
+        self.known
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(key)
+    }
+
+    fn remember(&self, key: &str) {
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        if known.len() >= KNOWN_LIMIT {
+            known.clear();
+        }
+        known.insert(key.to_owned());
     }
 
     fn dir_for(&self, key: &str) -> PathBuf {
@@ -335,6 +385,25 @@ mod tests {
         assert_eq!(p, thumb_file(tmp.path(), &key.0, 512));
         let bogus = CoverKey("../../etc/passwd".into());
         assert!(store.thumbnail_path(&bogus, 64).is_none());
+    }
+
+    #[test]
+    fn known_key_needs_no_disk_and_partial_set_falls_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = CoverStore::new(tmp.path()).unwrap();
+        let (key, _) = store.store(&png_bytes(600, 600, [90, 90, 200])).unwrap();
+        assert!(store.contains(&key));
+
+        // Свежий экземпляр (как после перезапуска) узнаёт полный набор с диска.
+        let fresh = CoverStore::new(tmp.path()).unwrap();
+        fs::remove_file(thumb_file(tmp.path(), &key.0, 512)).unwrap();
+        assert!(!fresh.contains(&key));
+        assert_eq!(fresh.thumbnail_path(&key, 1000).unwrap(), thumb_file(tmp.path(), &key.0, 256));
+
+        // Клоны делят память: у исходного экземпляра ключ уже известен.
+        let clone = store.clone();
+        assert_eq!(clone.thumbnail_path(&key, 64).unwrap(), thumb_file(tmp.path(), &key.0, 64));
+        assert!(!CoverStore::new(tmp.path()).unwrap().contains(&CoverKey("ab".repeat(32))));
     }
 
     #[test]

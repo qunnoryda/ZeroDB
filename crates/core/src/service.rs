@@ -19,7 +19,7 @@ use storage::{Db, LyricsRow, RecordingMeta};
 
 use crate::enrich::{
     CoverFound, EnrichResult, Enricher, HttpSource, Job, JobKind, LyricsQuery, LyricsSummary, MetadataSource, Want,
-    SOURCE_LRCLIB, Snapshot, cover_cache_keys, is_fresh, lyrics_cache_keys, title_artist_variants,
+    SOURCE_LRCLIB, Snapshot, caa_cache_keys, cover_cache_keys, is_fresh, lyrics_cache_keys, title_artist_variants,
 };
 use crate::downloads::{
     DownloadDeps, Downloads, EPHEMERAL_LIMIT_KEY, FetchSpec, PendingPlay, TRANSFER_EMIT_INTERVAL, audio_cache_dir,
@@ -308,6 +308,8 @@ pub const HISTORY_LIMIT: u32 = 500;
 struct Core {
     db: Db,
     covers_dir: PathBuf,
+    /// Общее хранилище для `RequestCover`: помнит ключи с полным набором миниатюр.
+    cover_store: Option<CoverStore>,
     player: Box<dyn PlayerPort>,
     sink: EventSink,
     self_tx: Sender<Msg>,
@@ -451,6 +453,7 @@ impl Core {
         let online_metadata = setting("metadata.online").and_then(|v| parse_flag(&v)).unwrap_or(true);
         Self {
             db,
+            cover_store: CoverStore::new(&covers_dir).ok(),
             covers_dir,
             player,
             sink,
@@ -960,7 +963,7 @@ impl Core {
                 self.emit_all(events);
             }
             C::RequestCover { cover_key, bucket_px } => {
-                if let Ok(store) = CoverStore::new(&self.covers_dir)
+                if let Some(store) = &self.cover_store
                     && let Some(path) = store.thumbnail_path(&cover_key, bucket_px)
                 {
                     self.emit(CoreEvent::CoverPrepared {
@@ -2090,7 +2093,15 @@ impl Core {
             .map(|(title, artist)| TrackQuery { title, artist, duration_ms: meta.duration_ms, isrc: meta.isrc.clone() })
             .collect();
         let keys: Vec<_> = queries.iter().flat_map(cover_cache_keys).collect();
-        let snapshot = if force { Snapshot::new() } else { self.snapshot_for(&keys) };
+        let snapshot = if force {
+            Snapshot::new()
+        } else {
+            let mut snapshot = self.snapshot_for(&keys);
+            // Второй проход: релизы из закешированных ответов MusicBrainz → ответы Cover Art Archive.
+            let caa_keys = caa_cache_keys(&snapshot);
+            snapshot.extend(self.snapshot_for(&caa_keys));
+            snapshot
+        };
         let job = Job {
             epoch: self.enrich_epoch,
             kind: JobKind::Cover { recording_id: meta.recording_id, queries, snapshot, background, want },

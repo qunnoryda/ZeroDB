@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use core_model::RecordingId;
+use core_model::{CoverKey, RecordingId};
 use metadata::deezer::DzTrack;
 use metadata::itunes::ItTrack;
 use metadata::lrclib::parse_lrc;
@@ -29,8 +29,8 @@ use metadata::{
     MatchResult, MusicBrainz, NeSong, Netease, TrackQuery, Verdict, evaluate, match_score, normalize,
 };
 use providers::covers::CoverStore;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 /// Срок годности ответа сервиса и текста песни: 30 дней.
 pub const CACHE_TTL_MS: i64 = 30 * 24 * 3600 * 1000;
@@ -42,6 +42,8 @@ pub const SVC_LRCLIB: &str = "lrclib";
 pub const SVC_GENIUS: &str = "genius";
 pub const SVC_NETEASE: &str = "netease";
 pub const SVC_LYRICS_OVH: &str = "lyrics_ovh";
+/// Cover Art Archive: ответ по релизу MusicBrainz — ключ сохранённой обложки или «нет обложки».
+pub const SVC_CAA: &str = "caa";
 
 /// Имена источников для `metadata_origin`; совпадают с вариантами `MetadataOrigin`.
 pub const SOURCE_CAA: &str = "CoverArtArchive";
@@ -483,6 +485,31 @@ pub fn cover_cache_keys(q: &TrackQuery) -> Vec<(&'static str, String)> {
     keys
 }
 
+/// Ключ ответа Cover Art Archive по релизу (передняя обложка 500 px).
+fn caa_key(release_mbid: &str) -> String {
+    format!("front500|{}", release_mbid.to_ascii_lowercase())
+}
+
+/// Ключи Cover Art Archive для релизов из уже закешированных ответов MusicBrainz в снимке.
+/// Релиз становится известен только по ответу MusicBrainz, поэтому актор читает эти ключи
+/// вторым проходом, после [`cover_cache_keys`].
+pub fn caa_cache_keys(snapshot: &Snapshot) -> Vec<(&'static str, String)> {
+    let mut keys: Vec<(&'static str, String)> = Vec::new();
+    for ((service, _), body) in snapshot {
+        if service != SVC_MUSICBRAINZ {
+            continue;
+        }
+        let Ok(recs) = serde_json::from_str::<Vec<MbRecording>>(body) else { continue };
+        for release in recs.iter().filter_map(|r| r.releases.first()) {
+            let key = (SVC_CAA, caa_key(&release.id));
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys
+}
+
 /// Ключ кеша текста песни (LRCLIB).
 pub fn lyrics_cache_key(q: &LyricsQuery) -> (&'static str, String) {
     (SVC_LRCLIB, lyrics_key(q))
@@ -503,10 +530,79 @@ pub fn lyrics_cache_keys(q: &LyricsQuery) -> Vec<(&'static str, String)> {
 // Конвейеры
 // ----------------------------------------------------------------------------
 
-/// Контекст одного задания: снимок кеша и накопленные записи для кеша.
+/// Контекст одного задания: снимок кеша, память о релизах и накопленные записи для кеша.
 struct Ctx<'a> {
     snapshot: &'a Snapshot,
+    caa: &'a mut CaaMemo,
     puts: Vec<CachePut>,
+}
+
+/// Закешированный ответ Cover Art Archive: обложка уже лежит в `CoverStore` под этим ключом.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct CaaHit {
+    cover_key: String,
+    accent_rgb: u32,
+}
+
+/// Сколько релизов помнит обработчик между заданиями; при переполнении память очищается.
+const CAA_MEMO_LIMIT: usize = 4096;
+
+/// Ответы Cover Art Archive по релизам за время работы обработчика. Треки одного альбома
+/// обогащаются подряд, а их задания получают снимок кеша ещё до первого ответа, поэтому без
+/// этой памяти одна и та же обложка скачивалась бы для каждого трека.
+#[derive(Default)]
+pub struct CaaMemo {
+    answers: HashMap<String, Option<CaaHit>>,
+}
+
+impl CaaMemo {
+    fn get(&self, release_mbid: &str) -> Option<&Option<CaaHit>> {
+        self.answers.get(&release_mbid.to_ascii_lowercase())
+    }
+
+    fn put(&mut self, release_mbid: &str, answer: Option<CaaHit>) {
+        if self.answers.len() >= CAA_MEMO_LIMIT {
+            self.answers.clear();
+        }
+        self.answers.insert(release_mbid.to_ascii_lowercase(), answer);
+    }
+}
+
+/// Передняя обложка релиза: память обработчика → снимок кеша → сеть.
+/// Ответ сети (в том числе «нет обложки») запоминается и уходит в `puts`; ошибка сети — нет.
+/// Закешированная обложка используется, только если её миниатюры ещё лежат на диске.
+fn caa_cover(
+    src: &dyn MetadataSource,
+    store: &CoverStore,
+    release_mbid: &str,
+    ctx: &mut Ctx<'_>,
+) -> Option<StoredCover> {
+    let known = ctx.caa.get(release_mbid).cloned().or_else(|| {
+        ctx.snapshot
+            .get(&(SVC_CAA.to_owned(), caa_key(release_mbid)))
+            .and_then(|body| serde_json::from_str::<Option<CaaHit>>(body).ok())
+    });
+    match known {
+        Some(None) => return None,
+        Some(Some(hit)) if store.contains(&CoverKey(hit.cover_key.clone())) => {
+            ctx.caa.put(release_mbid, Some(hit.clone()));
+            return Some(StoredCover { cover_key: hit.cover_key, accent_rgb: hit.accent_rgb, source: SOURCE_CAA });
+        }
+        _ => {}
+    }
+    let bytes = attempt("CoverArtArchive", src.caa_front(release_mbid))?;
+    let stored = store_image(store, bytes.clone(), SOURCE_CAA);
+    let answer = match (&bytes, &stored) {
+        (None, _) => None,
+        (Some(_), Some(c)) => Some(CaaHit { cover_key: c.cover_key.clone(), accent_rgb: c.accent_rgb }),
+        // Картинка пришла, но не принята (битая, слишком большая) — не запоминаем, как ошибку сети.
+        (Some(_), None) => return None,
+    };
+    ctx.caa.put(release_mbid, answer.clone());
+    if let Ok(body) = serde_json::to_string(&answer) {
+        ctx.puts.push(CachePut { service: SVC_CAA, key: caa_key(release_mbid), body });
+    }
+    stored
 }
 
 /// Кеш-обёртка: снимок → иначе сеть; результат сети (даже пустой) попадает в `puts`.
@@ -635,7 +731,19 @@ pub fn find_cover(
     want: Want,
     snapshot: &Snapshot,
 ) -> CoverFound {
-    let mut ctx = Ctx { snapshot, puts: Vec::new() };
+    find_cover_with(src, store, q, want, snapshot, &mut CaaMemo::default())
+}
+
+/// [`find_cover`] с памятью обработчика об ответах Cover Art Archive.
+pub fn find_cover_with(
+    src: &dyn MetadataSource,
+    store: &CoverStore,
+    q: &TrackQuery,
+    want: Want,
+    snapshot: &Snapshot,
+    caa: &mut CaaMemo,
+) -> CoverFound {
+    let mut ctx = Ctx { snapshot, caa, puts: Vec::new() };
     let mut out = CoverFound::default();
     let cover = cover_steps(src, store, q, want, &mut ctx, &mut out);
     out.cover = cover;
@@ -672,8 +780,7 @@ fn cover_steps(
         if want.cover
             && let Some(release) = rec.releases.first()
         {
-            let bytes = attempt("CoverArtArchive", src.caa_front(&release.id)).flatten();
-            if let Some(c) = store_image(store, bytes, SOURCE_CAA) {
+            if let Some(c) = caa_cover(src, store, &release.id, ctx) {
                 return Some(c);
             }
         }
@@ -921,7 +1028,8 @@ fn run_lyrics(
         for kind in LYRICS_KINDS {
             let (src, snap, tx, q) = (Arc::clone(src), Arc::clone(&snap), tx.clone(), q.clone());
             let spawned = thread::Builder::new().name(format!("lyrics-{kind:?}")).spawn(move || {
-                let mut ctx = Ctx { snapshot: &snap, puts: Vec::new() };
+                let mut caa = CaaMemo::default();
+                let mut ctx = Ctx { snapshot: &snap, caa: &mut caa, puts: Vec::new() };
                 let result = fetch_lyrics(kind, src.as_ref(), &q, &mut ctx).map_err(|e| format!("{e:#}"));
                 // Получатель мог уйти по сроку: тогда ответ просто не нужен.
                 let _ = tx.send(Answer { kind, query: q, result, puts: ctx.puts });
@@ -1113,6 +1221,7 @@ fn worker_loop(
     };
     // Общий источник: запросы текста уходят в отдельные потоки.
     let source: Arc<dyn MetadataSource> = Arc::from(source);
+    let mut caa = CaaMemo::default();
     loop {
         let job = {
             let mut q = shared.lock();
@@ -1132,12 +1241,12 @@ fn worker_loop(
         if job.epoch != shared.epoch.load(AtomicOrdering::SeqCst) {
             continue;
         }
-        let result = run_job(&source, &store, job);
+        let result = run_job(&source, &store, &mut caa, job);
         sink(result);
     }
 }
 
-fn run_job(source: &Arc<dyn MetadataSource>, store: &CoverStore, job: Job) -> EnrichResult {
+fn run_job(source: &Arc<dyn MetadataSource>, store: &CoverStore, caa: &mut CaaMemo, job: Job) -> EnrichResult {
     let epoch = job.epoch;
     match job.kind {
         JobKind::Lyrics { recording_id, queries, snapshot } => {
@@ -1148,7 +1257,7 @@ fn run_job(source: &Arc<dyn MetadataSource>, store: &CoverStore, job: Job) -> En
             let mut found = CoverFound::default();
             let mut cache = Vec::new();
             for query in &queries {
-                let mut attempt = find_cover(source.as_ref(), store, query, want, &snapshot);
+                let mut attempt = find_cover_with(source.as_ref(), store, query, want, &snapshot, caa);
                 cache.append(&mut attempt.cache);
                 found.absorb(attempt);
                 if found.cover.is_some() || (!want.cover && found.identity.is_some()) {
@@ -1282,6 +1391,117 @@ mod tests {
         let live = vec![genius("Get Lucky (Live)", "Daft Punk", Some("https://genius.com/l"))];
         assert!(pick_genius(&live, "Get Lucky", "Daft Punk").is_none());
         assert!(pick_genius(&hits, "Something Else", "Nobody").is_none());
+    }
+
+    /// Фейк для кеша Cover Art Archive: MusicBrainz находит запись с релизом, CAA отдаёт картинку
+    /// (или «нет обложки») и считает обращения.
+    struct CaaFake {
+        image: Option<Vec<u8>>,
+        caa_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl MetadataSource for CaaFake {
+        fn lyrics(&self, _: &LyricsQuery) -> anyhow::Result<Option<LyricsSummary>> {
+            Ok(None)
+        }
+        fn mb_search(&self, title: &str, artist: &str, duration_ms: Option<u64>) -> anyhow::Result<Vec<MbRecording>> {
+            Ok(vec![MbRecording {
+                id: "rec".into(),
+                title: title.into(),
+                artist_credit: artist.into(),
+                length_ms: duration_ms,
+                isrcs: Vec::new(),
+                releases: vec![metadata::musicbrainz::MbRelease {
+                    id: "REL-1".into(),
+                    title: "Album".into(),
+                    date: None,
+                    release_group_id: None,
+                }],
+                score: 100,
+            }])
+        }
+        fn caa_front(&self, _: &str) -> anyhow::Result<Option<Vec<u8>>> {
+            self.caa_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            Ok(self.image.clone())
+        }
+        fn dz_by_isrc(&self, _: &str) -> anyhow::Result<Option<DzTrack>> {
+            Ok(None)
+        }
+        fn dz_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<DzTrack>> {
+            Ok(Vec::new())
+        }
+        fn itunes_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<ItTrack>> {
+            Ok(Vec::new())
+        }
+        fn genius_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<GeniusSong>> {
+            Ok(Vec::new())
+        }
+        fn genius_lyrics(&self, _: &str) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        fn download(&self, _: &str) -> anyhow::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    fn png_bytes() -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(40, 40, image::Rgb([200, 30, 30]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        buf
+    }
+
+    /// Ответы, записанные прошлым запуском, превращаются в снимок, как это делает актор.
+    fn snapshot_from(puts: &[CachePut]) -> Snapshot {
+        puts.iter().map(|p| ((p.service.to_owned(), p.key.clone()), p.body.clone())).collect()
+    }
+
+    #[test]
+    fn caa_answer_is_cached_by_release() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = CoverStore::new(tmp.path()).unwrap();
+        let q = TrackQuery { title: "Song".into(), artist: "Band".into(), duration_ms: Some(200_000), isrc: None };
+        let want = Want { cover: true, identity: false };
+        let src = CaaFake { image: Some(png_bytes()), caa_calls: Default::default() };
+
+        let first = find_cover(&src, &store, &q, want, &Snapshot::new());
+        let cover = first.cover.clone().expect("обложка из CAA");
+        assert_eq!(cover.source, SOURCE_CAA);
+        assert!(first.cache.iter().any(|p| p.service == SVC_CAA && p.key == "front500|rel-1"));
+
+        // Следующий запуск: ключ CAA выводится из закешированного ответа MusicBrainz.
+        let snap = snapshot_from(&first.cache);
+        assert_eq!(caa_cache_keys(&snap), vec![(SVC_CAA, "front500|rel-1".to_owned())]);
+        let again = find_cover(&src, &store, &q, want, &snap);
+        assert_eq!(again.cover.map(|c| c.cover_key), Some(cover.cover_key.clone()));
+        assert_eq!(src.caa_calls.load(AtomicOrdering::SeqCst), 1, "второй раз — из кеша");
+
+        // Миниатюры удалены с диска — закешированный ответ не годится, идём в сеть.
+        std::fs::remove_dir_all(tmp.path().join(&cover.cover_key[..2])).unwrap();
+        let fresh_store = CoverStore::new(tmp.path()).unwrap();
+        let refetched = find_cover(&src, &fresh_store, &q, want, &snap);
+        assert!(refetched.cover.is_some());
+        assert_eq!(src.caa_calls.load(AtomicOrdering::SeqCst), 2);
+    }
+
+    #[test]
+    fn caa_negative_answer_is_remembered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = CoverStore::new(tmp.path()).unwrap();
+        let q = TrackQuery { title: "Song".into(), artist: "Band".into(), duration_ms: Some(200_000), isrc: None };
+        let want = Want { cover: true, identity: false };
+        let src = CaaFake { image: None, caa_calls: Default::default() };
+
+        let mut memo = CaaMemo::default();
+        let first = find_cover_with(&src, &store, &q, want, &Snapshot::new(), &mut memo);
+        assert!(first.cover.is_none());
+        // Тот же обработчик (другой трек альбома) — из памяти.
+        find_cover_with(&src, &store, &q, want, &Snapshot::new(), &mut memo);
+        // Новый запуск — из снимка.
+        find_cover(&src, &store, &q, want, &snapshot_from(&first.cache));
+        assert_eq!(src.caa_calls.load(AtomicOrdering::SeqCst), 1);
     }
 
     /// Фейк для проверки порядка LRCLIB → Genius. Сетевые методы, которые тут не нужны, пустые.

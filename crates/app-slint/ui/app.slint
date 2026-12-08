@@ -9,7 +9,7 @@ import { ListView } from "std-widgets.slint";
 import { Sidebar, TransportBar, QueuePanel, MiniPlayer } from "shell.slint";
 import { TracksScreen, FavoritesScreen, HistoryScreen, AlbumsScreen, AlbumScreen, ArtistsScreen, ArtistScreen, SearchScreen, SettingsScreen, EmptyLibrary, NowPlayingScreen, NowPanel } from "screens.slint";
 import { AddToPlaylistPopup, PlaylistsScreen, PlaylistScreen, ImportWizard, ImportReportScreen, ServiceImportDialog, ImportServiceData, CollectionData } from "playlists.slint";
-import { IconButton } from "components.slint";
+import { IconButton, WheelForward, Scroll } from "components.slint";
 import { HomeScreen } from "home.slint";
 import { Icons } from "icons.slint";
 
@@ -1275,7 +1275,7 @@ export component AppWindow inherits Window {
             }
         }
 
-        ListView {
+        transfers-list := ListView {
             x: 0;
             y: 48px;
             width: parent.width;
@@ -1284,6 +1284,13 @@ export component AppWindow inherits Window {
                 width: parent.width;
                 height: 60px;
                 background: Palette.surface;
+                WheelForward {
+                    x: 0;
+                    y: 0;
+                    width: 100%;
+                    height: 100%;
+                    wheel(dy) => { transfers-list.content-y = Scroll.step(transfers-list.content-y, dy, transfers-list.visible-height, transfers-list.content-height); }
+                }
                 HorizontalLayout {
                     padding-left: 16px;
                     padding-right: 8px;

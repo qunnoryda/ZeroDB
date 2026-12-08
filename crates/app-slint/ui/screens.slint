@@ -3,7 +3,7 @@
 import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, AdapterData, AccountData, ServiceChipData, EqBandData } from "types.slint";
 import { Palette, Layout, Type, Fmt, TrackCols, Fonts, Motion, CoverSync } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, IconButton, SearchField, TrackRow, CompactTrackRow, AlbumTile, ArtistRow, CircleMask, Badge, Chip, Toggle, EmptyState, Cover, Icon, Slider, VSlider, VolumePopButton } from "components.slint";
+import { Button, IconButton, SearchField, TrackRow, CompactTrackRow, AlbumTile, ArtistRow, CircleMask, Badge, Chip, Toggle, EmptyState, Cover, Icon, Slider, VSlider, VolumePopButton, DirectScrollView, WheelForward, Scroll } from "components.slint";
 import { PlayButton } from "shell.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
@@ -519,6 +519,8 @@ export component FavoritesScreen inherits Rectangle {
             vertical-stretch: 1;
             for track[i] in root.tracks : TrackRow {
                 width: list.width;
+                wheel-direct: true;
+                wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy * 1px, list.visible-height, list.content-height); }
                 mode: root.mode;
                 index: i;
                 recording-id: track.recording-id;
@@ -636,6 +638,13 @@ export component HistoryScreen inherits Rectangle {
                 // заголовок дня («Сегодня», «Вчера», «3 декабря») над первой записью дня
                 if entry.day != "" : Rectangle {
                     height: 40px;
+                    WheelForward {
+                        x: 0;
+                        y: 0;
+                        width: 100%;
+                        height: 100%;
+                        wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy, list.visible-height, list.content-height); }
+                    }
                     Text {
                         x: 24px;
                         y: parent.height - self.height - 6px;
@@ -654,6 +663,8 @@ export component HistoryScreen inherits Rectangle {
                     artist: entry.artist;
                     duration: entry.duration;
                     played-at: entry.played-at;
+                    wheel-direct: true;
+                    wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy * 1px, list.visible-height, list.content-height); }
                     cover: entry.cover;
                     has-cover: entry.has-cover;
                     favorite: entry.favorite;
@@ -697,7 +708,7 @@ export component AlbumsScreen inherits Rectangle {
             subtitle: root.scanning ? root.scan-status : Fmt.albums-label(root.albums.length);
         }
 
-        ScrollView {
+        DirectScrollView {
             changed content-y => { Motion.scroll-tick += 1; }
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
@@ -945,6 +956,8 @@ export component AlbumScreen inherits Rectangle {
             vertical-stretch: 1;
             for track[i] in root.album-tracks : CompactTrackRow {
                 width: list.width;
+                wheel-direct: true;
+                wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy, list.visible-height, list.content-height); }
                 index: i;
                 recording-id: track.recording-id;
                 title: track.title;
@@ -980,6 +993,8 @@ export component ArtistsScreen inherits Rectangle {
             vertical-stretch: 1;
             for artist[i] in root.artists : ArtistRow {
                 width: list.width;
+                wheel-direct: true;
+                wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy, list.visible-height, list.content-height); }
                 index: i;
                 name: artist.name;
                 summary: artist.summary;
@@ -1081,7 +1096,7 @@ export component ArtistScreen inherits Rectangle {
         refresh-metadata => { root.refresh-metadata(root.menu-id); }
     }
 
-    ScrollView {
+    DirectScrollView {
             changed content-y => { Motion.scroll-tick += 1; }
         x: 0;
         y: 0;
@@ -2366,6 +2381,13 @@ export component SearchScreen inherits Rectangle {
                 visible: root.search-items.length > 0;
                 for item[i] in root.search-items : Rectangle {
                     width: list.width;
+                    WheelForward {
+                        x: 0;
+                        y: 0;
+                        width: 100%;
+                        height: 100%;
+                        wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy, list.visible-height, list.content-height); }
+                    }
                     height: item.kind == 0 ? Layout.row-h
                         : item.kind == 1 ? 44px
                         : item.kind == 3 ? 116px
@@ -2870,7 +2892,7 @@ export component SettingsScreen inherits Rectangle {
     VerticalLayout {
         TopBar { title: "Настройки"; subtitle: "Папки, внешний вид, доступность"; }
 
-        ScrollView {
+        DirectScrollView {
             changed content-y => { Motion.scroll-tick += 1; }
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
@@ -3868,7 +3890,7 @@ component LyricsPane inherits Rectangle {
             }
 
             // обычный текст: прокрутка
-            if root.lyrics-state == 2 : ScrollView {
+            if root.lyrics-state == 2 : DirectScrollView {
                 x: 0;
                 y: 0;
                 width: parent.width;

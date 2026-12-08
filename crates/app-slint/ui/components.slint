@@ -3,6 +3,46 @@
 
 import { Palette, Layout, Type, Motion, TrackCols, Fonts, CoverSync } from "theme.slint";
 import { Icons } from "icons.slint";
+import { ScrollView } from "std-widgets.slint";
+
+// ---------- Прокрутка колесом без сглаживания
+// Сглаживание Flickable — физическая анимация на 180 мс, которая гонит кадры без ограничения
+// частоты (замер: ~300 кадров/с, около ядра при быстром листании). Поэтому колесо двигает список
+// сразу: строка или фон содержимого берёт событие раньше Flickable и сдвигает content-y сам.
+export global Scroll {
+    // Новое положение содержимого после шага колеса `dy`, в пределах [видимое − содержимое, 0].
+    pure public function step(y: length, dy: length, visible: length, content: length) -> length {
+        return Math.min(0px, Math.max(Math.min(0px, visible - content), y + dy));
+    }
+}
+
+// Ловит вертикальное колесо и отдаёт шаг в `wheel`. Ставится первым ребёнком (под остальными):
+// TouchArea сверху колесо не берут, и событие доходит сюда. Пока `enabled` выключен — пропускает.
+export component WheelForward inherits TouchArea {
+    callback wheel(length);
+    scroll-event(ev) => {
+        if (ev.delta-y == 0) {
+            return reject;
+        }
+        root.wheel(ev.delta-y);
+        return accept;
+    }
+}
+
+// ScrollView с прямой прокруткой колесом. Если содержимое помещается — колесо уходит дальше.
+export component DirectScrollView inherits ScrollView {
+    WheelForward {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        enabled: root.content-height > root.visible-height;
+        wheel(dy) => {
+            root.content-y = Scroll.step(root.content-y, dy, root.visible-height, root.content-height);
+        }
+    }
+    @children
+}
 
 // Иконка в layout: слот фиксированной ширины на всю высоту строки, картинка строго по центру.
 export component Icon inherits Rectangle {
@@ -942,7 +982,18 @@ export component CompactTrackRow inherits Rectangle {
         animate height { duration: Motion.expand; easing: ease-out-quad; }
     }
 
+    // Колесо над строкой: если включено, прокручивает список сразу (см. Scroll).
+    in property <bool> wheel-direct: false;
+    callback wheel(length);
+
     area := TouchArea {
+        scroll-event(ev) => {
+            if (root.wheel-direct && ev.delta-y != 0) {
+                root.wheel(ev.delta-y);
+                return accept;
+            }
+            return reject;
+        }
         double-clicked => {
             keys.focus();
             root.play();
@@ -1231,7 +1282,18 @@ export component ArtistRow inherits Rectangle {
         }
     }
 
+    // Колесо над строкой: если включено, прокручивает список сразу (см. Scroll).
+    in property <bool> wheel-direct: false;
+    callback wheel(length);
+
     area := TouchArea {
+        scroll-event(ev) => {
+            if (root.wheel-direct && ev.delta-y != 0) {
+                root.wheel(ev.delta-y);
+                return accept;
+            }
+            return reject;
+        }
         mouse-cursor: pointer;
         clicked => {
             root.clicked();
@@ -1387,7 +1449,18 @@ export component QueueItem inherits Rectangle {
     accessible-role: list-item;
     accessible-label: root.title;
 
+    // Колесо над строкой: если включено, прокручивает список сразу (см. Scroll).
+    in property <bool> wheel-direct: false;
+    callback wheel(length);
+
     area := TouchArea {
+        scroll-event(ev) => {
+            if (root.wheel-direct && ev.delta-y != 0) {
+                root.wheel(ev.delta-y);
+                return accept;
+            }
+            return reject;
+        }
         mouse-cursor: pointer;
         clicked => {
             root.clicked();
