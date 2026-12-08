@@ -92,7 +92,7 @@ impl Presenter {
                 }
             })
             .collect();
-        // Чипы поиска — все сервисы адаптеров (поиск в них идёт только при выбранном чипе).
+        // Чипы поиска — все сервисы адаптеров (они же ищутся и в «Все»).
         let services: Vec<(ProviderId, String)> = rows
             .iter()
             .filter(|a| a.error.is_none())

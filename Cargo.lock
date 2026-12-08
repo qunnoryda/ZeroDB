@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "adapter-host"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "log",
  "serde",
@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "adapter-ytdlp"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -306,7 +306,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app-slint"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "audio",
@@ -547,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "audio"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "audioadapter",
@@ -1103,7 +1103,7 @@ dependencies = [
 
 [[package]]
 name = "core-model"
-version = "1.1.0"
+version = "1.1.1"
 
 [[package]]
 name = "core_detect"
@@ -2722,7 +2722,7 @@ checksum = "36eee07d8e02bd95bf52b2e642cf13d33701b94c6e4b04fbf1d1fb07e9cb19e7"
 
 [[package]]
 name = "installer"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "embed-resource",
  "miniz_oxide 0.8.9",
@@ -3190,7 +3190,7 @@ dependencies = [
 
 [[package]]
 name = "metadata"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "log",
  "serde",
@@ -4016,7 +4016,7 @@ dependencies = [
 
 [[package]]
 name = "phono-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "adapter-host",
  "anyhow",
@@ -4104,7 +4104,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "playlist-io"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "core-model",
  "csv",
@@ -4230,7 +4230,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "providers"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -5056,7 +5056,7 @@ dependencies = [
 
 [[package]]
 name = "sources"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "getrandom 0.2.17",
  "log",
@@ -5128,7 +5128,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "storage"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "core-model",
@@ -5698,7 +5698,7 @@ dependencies = [
 
 [[package]]
 name = "transfer"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "blake3",
  "core-model",

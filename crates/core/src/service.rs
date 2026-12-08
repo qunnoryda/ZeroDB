@@ -933,7 +933,7 @@ impl Core {
                 self.playback_changed();
             }
             C::StartSearch { request_id, query, provider_filter, local_only } => {
-                let events = self.remote.start_search(&self.db, request_id, &query, provider_filter, local_only, false);
+                let events = self.remote.start_search(&self.db, request_id, &query, provider_filter, local_only);
                 self.emit_all(events);
             }
             C::CancelSearch { request_id } => self.remote.cancel(request_id),

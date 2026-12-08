@@ -24,6 +24,7 @@
 - **Плейлисты:** создание, перетаскивание строк, отмена удаления (Ctrl+Z), экспорт в M3U8.
 - **Импорт плейлистов:** M3U/M3U8, XSPF, CSV из Spotify (через Exportify или TuneMyMusic) — с сопоставлением треков с вашей фонотекой.
 - **Тексты песен** из нескольких источников сразу (LRCLIB, Genius, NetEase, lyrics.ovh), в том числе синхронные.
+- **«Сейчас играет»:** большой экран с синхронным текстом и громкостью, а сбоку окна — компактная панель с обложкой и текстом песни.
 - **Обложки и метаданные** из MusicBrainz, Cover Art Archive, Deezer, iTunes.
 - **Сетевые источники:** Jamendo, Internet Archive, Audius, свой сервер Subsonic/Navidrome.
 - **YouTube, YouTube Music, SoundCloud и Deezer** — через необязательный адаптер на основе [yt-dlp](https://github.com/yt-dlp/yt-dlp) (ставится галочкой в установщике). YouTube Music — только песни, с альбомом и обложкой; Deezer — поиск по каталогу и импорт плейлистов по ссылке, звук подбирается на YouTube.
@@ -33,7 +34,7 @@
 
 ## Установка
 
-1. Скачайте `ZeroDB-Setup-1.1.0.exe` со страницы [Releases](https://github.com/qunnoryda/ZeroDB/releases/latest).
+1. Скачайте `ZeroDB-Setup-1.1.1.exe` со страницы [Releases](https://github.com/qunnoryda/ZeroDB/releases/latest).
 2. Запустите и пройдите мастер. Права администратора не нужны — программа ставится для текущего пользователя в `%LOCALAPPDATA%\Programs\Phonotheque`.
 3. Чтобы обновиться, просто запустите установщик новой версии: если ZeroDB открыт, установщик сам его закроет. Фонотека и настройки сохраняются.
 

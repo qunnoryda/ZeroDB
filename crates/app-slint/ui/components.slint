@@ -1397,3 +1397,131 @@ export component EmptyState inherits Rectangle {
     }
 }
 
+
+// Кнопка громкости со всплывающей вертикальной полосой (как в окне трея): при наведении над значком
+// выезжает полоса, колесо мыши — ±5 %, щелчок по значку — выключить/включить звук.
+// Значок — в правом нижнем углу компонента (size × size); выше и левее — место под полосу и число.
+export component VolumePopButton inherits Rectangle {
+    in property <float> volume: 0.8;
+    in property <bool> muted: false;
+    in property <length> size: 40px;
+    in property <length> icon-size: 22px;
+    in property <color> base: Palette.canvas;
+    callback set-volume(float);
+    callback toggle-mute();
+
+    width: root.size + 42px;
+    height: 200px;
+
+    property <length> vol-x: root.width - root.size;
+    property <length> vol-y: root.height - root.size;
+    property <bool> vol-dragging: false;
+    property <float> vol-drag: 0;
+    property <float> vol-shown: root.vol-dragging ? root.vol-drag : (root.muted ? 0 : root.volume);
+    property <bool> vol-open: vol-icon.hovered || vol-ta.has-hover || root.vol-dragging;
+
+    vol-pill := Rectangle {
+        x: root.vol-x;
+        y: 0;
+        width: root.size;
+        height: root.height;
+        border-radius: root.size / 2;
+        background: Palette.hover;
+        border-width: 1px;
+        border-color: Palette.rule;
+        opacity: root.vol-open ? 1 : 0;
+        visible: self.opacity > 0;
+        animate opacity { duration: Motion.reduced ? 0ms : 120ms; }
+
+        vol-track := Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 16px;
+            width: 6px;
+            height: root.vol-y - self.y - 8px;
+            border-radius: 3px;
+            background: Palette.rule;
+        }
+        Rectangle {
+            x: vol-track.x;
+            width: vol-track.width;
+            y: vol-track.y + vol-track.height * (1 - Math.clamp(root.vol-shown, 0, 1));
+            height: vol-track.height * Math.clamp(root.vol-shown, 0, 1);
+            border-radius: 3px;
+            background: Palette.accent;
+        }
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            border-width: 2px;
+            border-color: Palette.surface;
+            background: Palette.accent;
+            x: (parent.width - self.width) / 2;
+            y: vol-track.y + vol-track.height * (1 - Math.clamp(root.vol-shown, 0, 1)) - 7px;
+        }
+        vol-ta := TouchArea {
+            mouse-cursor: pointer;
+            function value-at(y: length) -> float {
+                return Math.clamp(1 - (y - vol-track.y) / vol-track.height, 0, 1);
+            }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left && self.mouse-y < vol-track.y + vol-track.height + 6px) {
+                    root.vol-dragging = true;
+                    root.vol-drag = self.value-at(self.mouse-y);
+                    root.set-volume(root.vol-drag);
+                }
+                if (event.kind == PointerEventKind.up && root.vol-dragging) {
+                    root.vol-dragging = false;
+                    root.set-volume(root.vol-drag);
+                }
+                if (event.kind == PointerEventKind.cancel) {
+                    root.vol-dragging = false;
+                }
+            }
+            moved => {
+                if (root.vol-dragging) {
+                    root.vol-drag = self.value-at(self.mouse-y);
+                    root.set-volume(root.vol-drag);
+                }
+            }
+            scroll-event(ev) => {
+                if (ev.delta-y == 0) {
+                    return reject;
+                }
+                root.set-volume(Math.clamp(root.volume + (ev.delta-y > 0 ? 0.05 : -0.05), 0, 1));
+                return accept;
+            }
+        }
+    }
+    // число громкости слева от бегунка
+    Rectangle {
+        width: 34px;
+        height: 20px;
+        x: vol-pill.x - self.width - 6px;
+        y: Math.clamp(vol-track.y + vol-track.height * (1 - Math.clamp(root.vol-shown, 0, 1)) - self.height / 2, 0px, root.height - self.height);
+        border-radius: 4px;
+        background: Palette.hover;
+        opacity: vol-pill.opacity;
+        visible: vol-pill.visible;
+        Text {
+            text: Math.round(root.vol-shown * 100);
+            color: Palette.text;
+            font-size: 11px;
+            font-weight: Type.semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    vol-icon := IconButton {
+        x: root.vol-x;
+        y: root.vol-y;
+        size: root.size;
+        icon-size: root.icon-size;
+        icon: root.muted || root.volume <= 0 ? Icons.volume-x : Icons.volume-2;
+        active: root.vol-open;
+        label: root.muted ? "Включить звук" : "Выключить звук";
+        base: root.vol-open ? Palette.hover : root.base;
+        border-radius: root.vol-open ? root.size / 2 : Layout.radius-s;
+        clicked => { root.toggle-mute(); }
+    }
+}

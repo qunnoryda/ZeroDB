@@ -50,7 +50,7 @@ fn install_search_by_chip_and_connect() {
         adapters(e).is_some_and(|a| a[0].services.iter().all(|s| s.account == AccountState::NotConnected))
     });
 
-    // «Все» — сервисы адаптера не опрашиваются.
+    // «Все» — сервисы адаптера опрашиваются вместе с остальными.
     h.core.send(UiCommand::StartSearch {
         request_id: SearchRequestId(1),
         query: "hello".into(),
@@ -68,7 +68,7 @@ fn install_search_by_chip_and_connect() {
             break;
         }
     }
-    assert_eq!(adapter_rows, 0, "в «Все» адаптер не участвует");
+    assert_eq!(adapter_rows, 2, "в «Все» участвуют оба сервиса адаптера");
 
     // Чип YouTube — 3 трека заглушки.
     h.core.send(UiCommand::StartSearch {

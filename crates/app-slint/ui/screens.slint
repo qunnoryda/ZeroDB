@@ -3,7 +3,7 @@
 import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, AdapterData, AccountData, ServiceChipData, EqBandData } from "types.slint";
 import { Palette, Layout, Type, Fmt, TrackCols, Fonts, Motion, CoverSync } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, IconButton, SearchField, TrackRow, CompactTrackRow, AlbumTile, ArtistRow, CircleMask, Badge, Chip, Toggle, EmptyState, Cover, Icon, Slider, VSlider } from "components.slint";
+import { Button, IconButton, SearchField, TrackRow, CompactTrackRow, AlbumTile, ArtistRow, CircleMask, Badge, Chip, Toggle, EmptyState, Cover, Icon, Slider, VSlider, VolumePopButton } from "components.slint";
 import { PlayButton } from "shell.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
@@ -1902,7 +1902,7 @@ export component SearchScreen inherits Rectangle {
                     selected: root.search-filter == 5;
                     clicked => { root.search-filter = 5; root.search-filter-changed(5); }
                 }
-                // сервисы адаптеров: поиск в них — только при выбранном чипе
+                // сервисы адаптеров
                 for c in root.service-chips : Chip {
                     text: c.title;
                     width: Math.max(80px, c.title.character-count * 9px + 32px);
@@ -3364,9 +3364,12 @@ component LyricsPane inherits Rectangle {
     in property <int> lyrics-index: -1;
     in property <string> lyrics-plain;
     in property <string> lyrics-caption;
+    // компактный вид (боковая панель): строки ниже, шрифт мельче, выравнивание влево
+    in property <bool> compact: false;
 
-    // строки текста песни: высота 40 px; текущая строка — её верхний край (центр — +20 px)
-    property <length> lyric-top: root.lyrics-index < 0 ? 0px : root.lyrics-index * 40px + 20px;
+    // строки текста песни: высота line-h; текущая строка — её верхний край (центр — +line-h/2)
+    property <length> line-h: root.compact ? 30px : 40px;
+    property <length> lyric-top: root.lyrics-index < 0 ? 0px : root.lyrics-index * root.line-h + root.line-h / 2;
 
     VerticalLayout {
         Rectangle {
@@ -3382,24 +3385,24 @@ component LyricsPane inherits Rectangle {
                 height: parent.height;
                 horizontal-scrollbar-policy: always-off;
                 content-width: root.width;
-                content-height: root.lyrics-lines.length * 40px;
+                content-height: root.lyrics-lines.length * root.line-h;
                 // не выходим за края текста
                 content-y: Math.max(
                     Math.min(0px, self.height / 3 - root.lyric-top),
-                    Math.min(0px, self.height - root.lyrics-lines.length * 40px));
+                    Math.min(0px, self.height - root.lyrics-lines.length * root.line-h));
                 animate content-y { duration: Motion.reduced ? 0ms : 200ms; }
 
                 for line[i] in root.lyrics-lines : Text {
                     x: 0;
-                    y: i * 40px;
+                    y: i * root.line-h;
                     width: root.width;
-                    height: 40px;
+                    height: root.line-h;
                     text: line;
                     font-family: Fonts.meta;
                     color: i == root.lyrics-index ? Palette.text : Palette.secondary;
-                    font-size: i == root.lyrics-index ? Type.h2 : Type.h3;
+                    font-size: root.compact ? (i == root.lyrics-index ? 17px : Type.body) : (i == root.lyrics-index ? Type.h2 : Type.h3);
                     font-weight: i == root.lyrics-index ? Type.semibold : 400;
-                    horizontal-alignment: center;
+                    horizontal-alignment: root.compact ? left : center;
                     vertical-alignment: center;
                     overflow: elide;
                 }
@@ -3424,7 +3427,7 @@ component LyricsPane inherits Rectangle {
                     color: Palette.text;
                     font-size: Type.body;
                     wrap: word-wrap;
-                    horizontal-alignment: center;
+                    horizontal-alignment: root.compact ? left : center;
                 }
             }
 
@@ -3550,6 +3553,10 @@ export component NowPlayingScreen inherits Rectangle {
     // меню «…»: запись (-1 — нет), сетевые метаданные
     in property <int> recording-id: -1;
     in property <bool> online-metadata: false;
+    in property <float> volume: 0.8;
+    in property <bool> muted: false;
+    callback set-volume(float);
+    callback toggle-mute();
     callback collapse();
     callback toggle-play();
     callback next();
@@ -3844,6 +3851,203 @@ export component NowPlayingScreen inherits Rectangle {
                         base: Palette.canvas;
                         clicked => { root.cycle-repeat(); }
                     }
+                }
+            }
+        }
+    }
+
+    // громкость справа от ряда управления; полоса выезжает вверх, поверх текста песни
+    VolumePopButton {
+        x: root.width - 24px - self.width;
+        // центр значка — на центре ряда управления (низ 16 px + половина ряда 28 px)
+        y: root.height - 16px - 28px - self.height + self.size / 2;
+        size: 44px;
+        icon-size: 24px;
+        volume: root.volume;
+        muted: root.muted;
+        set-volume(v) => { root.set-volume(v); }
+        toggle-mute => { root.toggle-mute(); }
+    }
+}
+
+// Боковая панель «Сейчас играет» справа от основной области: обложка, название, исполнитель
+// и текст песни (синхронный — с подсветкой текущей строки, как на большом экране).
+export component NowPanel inherits Rectangle {
+    in property <bool> has-track: false;
+    in property <string> title;
+    in property <string> artist;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    in property <bool> favorite: false;
+    in property <int> position-ms: 0;
+    in property <int> lyrics-state: 0;
+    in property <[string]> lyrics-lines;
+    in property <int> lyrics-index: -1;
+    in property <string> lyrics-plain;
+    in property <string> lyrics-caption;
+    callback close();
+    callback expand();
+    callback toggle-favorite();
+    callback open-artist(string);
+    callback lyrics-position(int);
+
+    // обложка: во всю ширину, но так, чтобы карточке текста оставалось не меньше ~180 px
+    property <length> cover-px: Math.max(96px, Math.min(root.width - 32px, root.height - 56px - 64px - 16px - 220px));
+
+    changed position-ms => { root.lyrics-position(root.position-ms); }
+    init => { root.lyrics-position(root.position-ms); }
+
+    background: Palette.canvas;
+    clip: true;
+
+    // разделитель слева
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Palette.rule;
+    }
+
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-bottom: 16px;
+        spacing: 12px;
+
+        // заголовок: «Сейчас играет» · открыть экран · скрыть панель
+        HorizontalLayout {
+            height: 56px;
+            spacing: 4px;
+            Text {
+                horizontal-stretch: 1;
+                text: "Сейчас играет";
+                color: Palette.text;
+                font-size: Type.h3;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    size: 32px;
+                    icon-size: 18px;
+                    icon: Icons.maximize;
+                    enabled: root.has-track;
+                    label: "Открыть «Сейчас играет»";
+                    clicked => { root.expand(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    size: 32px;
+                    icon-size: 18px;
+                    icon: Icons.x;
+                    label: "Скрыть панель";
+                    clicked => { root.close(); }
+                }
+            }
+        }
+
+        // обложка (щелчок — большой экран)
+        Rectangle {
+            height: root.cover-px;
+            Cover {
+                x: (parent.width - root.cover-px) / 2;
+                y: 0;
+                width: root.cover-px;
+                height: root.cover-px;
+                source: root.cover;
+                has-image: root.has-cover;
+                radius: Layout.radius-m;
+                icon-size: 64px;
+            }
+            TouchArea {
+                x: (parent.width - root.cover-px) / 2;
+                width: root.cover-px;
+                enabled: root.has-track;
+                mouse-cursor: pointer;
+                clicked => { root.expand(); }
+            }
+        }
+
+        // название, исполнитель (ссылка), «в избранное»
+        HorizontalLayout {
+            height: 52px;
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.title;
+                    font-family: Fonts.meta;
+                    color: root.has-track ? Palette.text : Palette.secondary;
+                    font-size: Type.h3;
+                    font-weight: Type.semibold;
+                    overflow: elide;
+                }
+                Rectangle {
+                    height: 20px;
+                    artist-text := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.artist;
+                        font-family: Fonts.meta;
+                        color: artist-ta.has-hover ? Palette.text : Palette.secondary;
+                        font-size: Type.body;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    artist-ta := TouchArea {
+                        enabled: root.has-track && root.artist != "";
+                        mouse-cursor: pointer;
+                        clicked => { root.open-artist(root.artist); }
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    size: 32px;
+                    icon-size: 18px;
+                    icon: root.favorite ? Icons.heart-filled : Icons.heart;
+                    active: root.favorite;
+                    enabled: root.has-track;
+                    label: root.favorite ? "Убрать из избранного" : "В избранное";
+                    clicked => { root.toggle-favorite(); }
+                }
+            }
+        }
+
+        // карточка текста песни
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 96px;
+            border-radius: Layout.radius-m;
+            background: Palette.surface;
+            VerticalLayout {
+                padding: 14px;
+                padding-bottom: 6px;
+                spacing: 8px;
+                Text {
+                    height: 20px;
+                    text: "Текст песни";
+                    color: Palette.text;
+                    font-size: Type.body;
+                    font-weight: Type.semibold;
+                    vertical-alignment: center;
+                }
+                LyricsPane {
+                    vertical-stretch: 1;
+                    compact: true;
+                    lyrics-state: root.has-track ? root.lyrics-state : 0;
+                    lyrics-lines: root.lyrics-lines;
+                    lyrics-index: root.lyrics-index;
+                    lyrics-plain: root.lyrics-plain;
+                    lyrics-caption: root.lyrics-caption;
                 }
             }
         }

@@ -275,7 +275,6 @@ impl RemoteSearch {
         query: &str,
         provider_filter: Option<ProviderId>,
         local_only: bool,
-        with_adapters: bool,
     ) -> Vec<CoreEvent> {
         self.session = None;
         // Локальные группы прошлой выдачи уже не нужны; временные живут до вытеснения.
@@ -287,14 +286,10 @@ impl RemoteSearch {
         let remote: Vec<ActiveSource> = if local_only {
             Vec::new()
         } else {
-            // Сервисы адаптеров ищутся только при выбранном чипе;
-            // `with_adapters` — поиск вариантов для строки импорта, там нужны все источники.
+            // «Все» — все включённые источники, сервисы адаптеров тоже.
             self.sources
                 .iter()
-                .filter(|s| match filter {
-                    None => with_adapters || !matches!(s.provider_id, ProviderId::ExternalAdapter { .. }),
-                    Some(p) => *p == s.provider_id,
-                })
+                .filter(|s| filter.is_none_or(|p| *p == s.provider_id))
                 .cloned()
                 .collect()
         };

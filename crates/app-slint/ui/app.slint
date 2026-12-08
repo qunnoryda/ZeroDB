@@ -7,7 +7,7 @@ import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, Sear
 import { Palette, Layout, Motion, CoverSync, Type } from "theme.slint";
 import { ListView } from "std-widgets.slint";
 import { Sidebar, TransportBar, QueuePanel, MiniPlayer } from "shell.slint";
-import { TracksScreen, FavoritesScreen, HistoryScreen, AlbumsScreen, AlbumScreen, ArtistsScreen, ArtistScreen, SearchScreen, SettingsScreen, EmptyLibrary, NowPlayingScreen } from "screens.slint";
+import { TracksScreen, FavoritesScreen, HistoryScreen, AlbumsScreen, AlbumScreen, ArtistsScreen, ArtistScreen, SearchScreen, SettingsScreen, EmptyLibrary, NowPlayingScreen, NowPanel } from "screens.slint";
 import { AddToPlaylistPopup, PlaylistsScreen, PlaylistScreen, ImportWizard, ImportReportScreen, ServiceImportDialog, ImportServiceData, CollectionData } from "playlists.slint";
 import { IconButton } from "components.slint";
 import { HomeScreen } from "home.slint";
@@ -54,6 +54,8 @@ export component AppWindow inherits Window {
     // 0 как в системе, 1 светлая, 2 тёмная
     in-out property <int> theme-mode: 0;
     in-out property <bool> queue-open: false;
+    // боковая панель «Сейчас играет» справа (видна при достаточной ширине окна)
+    in-out property <bool> now-panel-open: true;
     in-out property <bool> reduce-motion: false;
     // ReplayGain: 0 выкл, 1 по треку, 2 по альбому; преамп в дБ (−12…+12) и его подпись
     in-out property <int> replay-gain-mode: 1;
@@ -420,6 +422,8 @@ export component AppWindow inherits Window {
     property <length> banner-h: root.error-text == "" ? 0px : 44px;
     // экран «Сейчас играет» (page 5) закрывает всё окно: без сайдбара, транспорта и основной области
     property <bool> now-playing-open: root.page == 5;
+    property <bool> now-panel-shown: root.now-panel-open && !root.now-playing-open && root.width >= 1100px;
+    property <length> now-panel-w: root.now-panel-shown ? Layout.now-panel-w : 0px;
 
     // Переход на страницу исполнителя. Возврат — на текущую страницу; со «Сейчас играет» — на ту,
     // с которой его открыли (как у «свернуть»).
@@ -518,7 +522,7 @@ export component AppWindow inherits Window {
     Rectangle {
         x: root.sidebar-w;
         y: 0;
-        width: root.width - root.sidebar-w;
+        width: root.width - root.sidebar-w - root.now-panel-w;
         height: root.height - root.transport-h;
         clip: true;
         background: Palette.canvas;
@@ -956,6 +960,33 @@ export component AppWindow inherits Window {
         }
     }
 
+    if root.now-panel-shown : NowPanel {
+        x: root.width - Layout.now-panel-w;
+        y: 0;
+        width: Layout.now-panel-w;
+        height: root.height - root.transport-h;
+        has-track: root.has-track;
+        title: root.now-title;
+        artist: root.now-artist;
+        cover: root.now-cover-big;
+        has-cover: root.now-big-has-cover;
+        favorite: root.now-favorite;
+        position-ms: root.position-ms;
+        lyrics-state: root.lyrics-state;
+        lyrics-lines: root.lyrics-lines;
+        lyrics-index: root.lyrics-index;
+        lyrics-plain: root.lyrics-plain;
+        lyrics-caption: root.lyrics-caption;
+        lyrics-position(ms) => { root.lyrics-position(ms); }
+        close => { root.now-panel-open = false; }
+        expand => {
+            root.return-page = root.page;
+            root.page = 5;
+        }
+        toggle-favorite => { root.toggle-favorite-current(); }
+        open-artist(n) => { root.go-artist(n); }
+    }
+
     // полноэкранный экран «Сейчас играет»; объявлен до очереди, чтобы панель очереди была поверх
     if root.now-playing-open : NowPlayingScreen {
         x: 0;
@@ -976,6 +1007,10 @@ export component AppWindow inherits Window {
         repeat-mode: root.repeat-mode;
         recording-id: root.now-recording-id;
         online-metadata: root.online-metadata;
+        volume: root.volume;
+        muted: root.muted;
+        set-volume(v) => { root.set-volume(v); }
+        toggle-mute => { root.toggle-mute(); }
         lyrics-state: root.lyrics-state;
         lyrics-lines: root.lyrics-lines;
         lyrics-index: root.lyrics-index;
@@ -1032,6 +1067,8 @@ export component AppWindow inherits Window {
         shuffle: root.shuffle;
         repeat-mode: root.repeat-mode;
         queue-open <=> root.queue-open;
+        panel-open <=> root.now-panel-open;
+        panel-available: root.width >= 1100px;
         toggle-play => { root.toggle-play(); }
         next => { root.next(); }
         previous => { root.previous(); }

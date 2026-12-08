@@ -315,6 +315,8 @@ export component TransportBar inherits Rectangle {
     in property <bool> muted: false;
     in property <bool> shuffle: false;
     in property <int> repeat-mode: 0;
+    in-out property <bool> panel-open: true;
+    in property <bool> panel-available: true;
     in-out property <bool> queue-open: false;
     // Ожидание трека: пусто — ничего не показываем (первая секунда); иначе «В очереди»,
     // «Загрузка 40%», «Проверяем файл». wait-offer — после 10 с предлагаем другую копию.
@@ -563,8 +565,8 @@ export component TransportBar inherits Rectangle {
 
         // справа: очередь, громкость
         Rectangle {
-            min-width: 328px;
-            max-width: 328px;
+            min-width: 372px;
+            max-width: 372px;
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
@@ -575,6 +577,14 @@ export component TransportBar inherits Rectangle {
                     label: "Мини-плеер";
                     base: Palette.surface;
                     clicked => { root.mini(); }
+                }
+                IconButton {
+                    icon: Icons.panel-right;
+                    active: root.panel-open && root.panel-available;
+                    enabled: root.panel-available;
+                    label: root.panel-open ? "Скрыть панель «Сейчас играет»" : "Показать панель «Сейчас играет»";
+                    base: Palette.surface;
+                    clicked => { root.panel-open = !root.panel-open; }
                 }
                 IconButton {
                     icon: Icons.list-music;

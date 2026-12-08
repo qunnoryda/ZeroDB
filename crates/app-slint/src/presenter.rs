@@ -893,7 +893,11 @@ impl Presenter {
                 None => self.search_buckets[idx].1.push(row),
             }
         }
-        if let Some(w) = warning {
+        // В «Все» сервис адаптера, которому нужен вход, просто молчит: баннер «не ответил» тут ни к чему.
+        let quiet = self.search_filter == 0
+            && matches!(provider, ProviderId::ExternalAdapter { .. })
+            && warning.as_ref().is_some_and(|w| w.reason_code == ReasonCode::AuthRequired);
+        if let Some(w) = warning.filter(|_| !quiet) {
             self.search_warnings.retain(|x| x.provider_id != w.provider_id);
             self.search_warnings.push(w);
         }
