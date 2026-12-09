@@ -4,6 +4,7 @@
 //! возвращается ядру. Ядро превращает треки во временные записи поиска (`RemoteSearch::register_tracks`),
 //! чтобы их можно было играть через сервис адаптера `deezer` (звук — с YouTube).
 
+use core_model::i18n::{tr, trf};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -94,7 +95,7 @@ pub fn remote_track(t: &DzTrack) -> RemoteTrack {
 }
 
 /// Скачивает обложки по URL параллельно; уже известные берёт из `memo`. Ошибки пропускаются.
-fn fetch_covers(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, urls: Vec<String>) -> HashMap<String, CoverKey> {
+pub(crate) fn fetch_covers(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, urls: Vec<String>) -> HashMap<String, CoverKey> {
     let mut out = HashMap::new();
     let mut todo = Vec::new();
     {
@@ -142,14 +143,14 @@ fn fetch_covers(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, urls:
 }
 
 fn err_text(e: impl std::fmt::Display) -> String {
-    format!("Deezer не ответил: {e}")
+    trf("Deezer не ответил: {}", &[&e])
 }
 
 /// Исполнитель по имени: фото, популярные треки, релизы и их обложки.
 pub fn fetch_artist(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, query: &str) -> Result<ArtistFetch, String> {
     let dz = Deezer::new(http.clone());
     let found = dz.search_artist(query).map_err(err_text)?;
-    let artist = pick_artist(query, &found).ok_or_else(|| "Исполнителя нет в каталоге Deezer".to_owned())?.clone();
+    let artist = pick_artist(query, &found).ok_or_else(|| tr("Исполнителя нет в каталоге Deezer").to_owned())?.clone();
     let top = dz.artist_top(artist.id, TOP_LIMIT).map_err(err_text)?;
     let albums = dz.artist_albums(artist.id).map_err(err_text)?;
     let releases = releases_from(albums);
@@ -184,8 +185,8 @@ pub fn fetch_artist(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, q
 /// Релиз с треклистом и обложкой.
 pub fn fetch_release(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, id: u64) -> Result<ReleaseFetch, String> {
     let dz = Deezer::new(http.clone());
-    let detail = dz.album(id).map_err(err_text)?.ok_or_else(|| "Релиз не найден".to_owned())?;
-    let (mut release, url) = releases_from(vec![detail.album.clone()]).pop().ok_or_else(|| "Релиз не найден".to_owned())?;
+    let detail = dz.album(id).map_err(err_text)?.ok_or_else(|| tr("Релиз не найден").to_owned())?;
+    let (mut release, url) = releases_from(vec![detail.album.clone()]).pop().ok_or_else(|| tr("Релиз не найден").to_owned())?;
     let tracks: Vec<RemoteTrack> = detail.tracks.iter().map(remote_track).collect();
     let covers = fetch_covers(http, store, memo, url.iter().cloned().collect());
     release.cover_key = url.as_ref().and_then(|u| covers.get(u).cloned());

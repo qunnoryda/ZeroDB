@@ -4,7 +4,7 @@
 /// Текущая версия схемы = количество миграций.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
-pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6];
+pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8];
 
 /// Миграция 1: полная схема (13 таблиц, индексы, FTS5 и триггеры).
 const MIGRATION_1: &str = r#"
@@ -249,4 +249,114 @@ ALTER TABLE audio_candidates ADD COLUMN stream_allowed INTEGER NOT NULL DEFAULT 
 const MIGRATION_6: &str = r#"
 ALTER TABLE playlist_items ADD COLUMN source_key TEXT;
 CREATE INDEX idx_playlist_items_source_key ON playlist_items(source_key) WHERE source_key IS NOT NULL;
+"#;
+
+/// Миграция 7 (1.4): оценка записи 0–5 и индекс под сортировку по дате добавления.
+const MIGRATION_7: &str = r#"
+ALTER TABLE recordings ADD COLUMN rating INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX idx_history_recording ON play_history(recording_id);
+"#;
+
+/// Миграция 8 (1.6): подготовка к синхронизации между устройствами.
+/// - `uid` — стабильный идентификатор строки (вместо локального autoincrement-id). Заполняется
+///   для существующих строк и автоматически триггером при вставке, если поле не задано.
+/// - `updated_at` у `favorites` и `playlist_items` (у `recordings` и `playlists` колонка уже есть) —
+///   время последнего изменения, в миллисекундах Unix; обновляется триггерами.
+/// - `sync_tombstones` — метки удалённых строк: после DELETE в `playlists`, `playlist_items`,
+///   `favorites`, `play_history` туда пишется `uid` удалённой строки.
+/// Время в триггерах — из `julianday`, с точностью до миллисекунды, как у остальных `*_at` полей.
+const MIGRATION_8: &str = r#"
+ALTER TABLE recordings ADD COLUMN uid TEXT;
+ALTER TABLE playlists ADD COLUMN uid TEXT;
+ALTER TABLE playlist_items ADD COLUMN uid TEXT;
+ALTER TABLE playlist_items ADD COLUMN updated_at INTEGER;
+ALTER TABLE favorites ADD COLUMN uid TEXT;
+ALTER TABLE favorites ADD COLUMN updated_at INTEGER;
+ALTER TABLE play_history ADD COLUMN uid TEXT;
+
+UPDATE recordings SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL;
+UPDATE playlists SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL;
+UPDATE playlist_items SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL;
+UPDATE favorites SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL;
+UPDATE play_history SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL;
+UPDATE playlist_items SET updated_at = added_at WHERE updated_at IS NULL;
+UPDATE favorites SET updated_at = created_at WHERE updated_at IS NULL;
+
+CREATE UNIQUE INDEX idx_recordings_uid ON recordings(uid);
+CREATE UNIQUE INDEX idx_playlists_uid ON playlists(uid);
+CREATE UNIQUE INDEX idx_playlist_items_uid ON playlist_items(uid);
+CREATE UNIQUE INDEX idx_favorites_uid ON favorites(uid);
+CREATE UNIQUE INDEX idx_play_history_uid ON play_history(uid);
+
+CREATE TRIGGER recordings_uid_ai AFTER INSERT ON recordings WHEN NEW.uid IS NULL BEGIN
+    UPDATE recordings SET uid = lower(hex(randomblob(16))) WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER playlists_uid_ai AFTER INSERT ON playlists WHEN NEW.uid IS NULL BEGIN
+    UPDATE playlists SET uid = lower(hex(randomblob(16))) WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER playlist_items_uid_ai AFTER INSERT ON playlist_items WHEN NEW.uid IS NULL BEGIN
+    UPDATE playlist_items SET uid = lower(hex(randomblob(16))) WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER favorites_uid_ai AFTER INSERT ON favorites WHEN NEW.uid IS NULL BEGIN
+    UPDATE favorites SET uid = lower(hex(randomblob(16))) WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER play_history_uid_ai AFTER INSERT ON play_history WHEN NEW.uid IS NULL BEGIN
+    UPDATE play_history SET uid = lower(hex(randomblob(16))) WHERE rowid = NEW.rowid;
+END;
+
+CREATE TRIGGER playlist_items_ts_ai AFTER INSERT ON playlist_items WHEN NEW.updated_at IS NULL BEGIN
+    UPDATE playlist_items SET updated_at = CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER)
+    WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER favorites_ts_ai AFTER INSERT ON favorites WHEN NEW.updated_at IS NULL BEGIN
+    UPDATE favorites SET updated_at = CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER)
+    WHERE rowid = NEW.rowid;
+END;
+
+-- Охрана `NEW.updated_at IS OLD.updated_at` не даёт триггеру сработать на явно заданное время;
+-- `NEW.uid IS OLD.uid` не даёт сработать на UPDATE, который только проставляет uid при вставке. Рекурсия выключена по умолчанию.
+CREATE TRIGGER recordings_ts_au AFTER UPDATE ON recordings
+WHEN NEW.updated_at IS OLD.updated_at AND NEW.uid IS OLD.uid BEGIN
+    UPDATE recordings SET updated_at = CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER)
+    WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER playlists_ts_au AFTER UPDATE ON playlists
+WHEN NEW.updated_at IS OLD.updated_at AND NEW.uid IS OLD.uid BEGIN
+    UPDATE playlists SET updated_at = CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER)
+    WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER playlist_items_ts_au AFTER UPDATE ON playlist_items
+WHEN NEW.updated_at IS OLD.updated_at AND NEW.uid IS OLD.uid BEGIN
+    UPDATE playlist_items SET updated_at = CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER)
+    WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER favorites_ts_au AFTER UPDATE ON favorites
+WHEN NEW.updated_at IS OLD.updated_at AND NEW.uid IS OLD.uid BEGIN
+    UPDATE favorites SET updated_at = CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER)
+    WHERE rowid = NEW.rowid;
+END;
+
+CREATE TABLE sync_tombstones (
+    table_name              TEXT NOT NULL,
+    uid                     TEXT NOT NULL,
+    deleted_at              INTEGER NOT NULL,
+    PRIMARY KEY (table_name, uid)
+);
+
+CREATE TRIGGER playlists_tomb_ad AFTER DELETE ON playlists WHEN OLD.uid IS NOT NULL BEGIN
+    INSERT OR REPLACE INTO sync_tombstones (table_name, uid, deleted_at)
+    VALUES ('playlists', OLD.uid, CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER));
+END;
+CREATE TRIGGER playlist_items_tomb_ad AFTER DELETE ON playlist_items WHEN OLD.uid IS NOT NULL BEGIN
+    INSERT OR REPLACE INTO sync_tombstones (table_name, uid, deleted_at)
+    VALUES ('playlist_items', OLD.uid, CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER));
+END;
+CREATE TRIGGER favorites_tomb_ad AFTER DELETE ON favorites WHEN OLD.uid IS NOT NULL BEGIN
+    INSERT OR REPLACE INTO sync_tombstones (table_name, uid, deleted_at)
+    VALUES ('favorites', OLD.uid, CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER));
+END;
+CREATE TRIGGER play_history_tomb_ad AFTER DELETE ON play_history WHEN OLD.uid IS NOT NULL BEGIN
+    INSERT OR REPLACE INTO sync_tombstones (table_name, uid, deleted_at)
+    VALUES ('play_history', OLD.uid, CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER));
+END;
 "#;

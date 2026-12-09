@@ -8,6 +8,7 @@ pub mod import_match;
 pub mod queue;
 pub mod remote_search;
 pub mod replaygain;
+pub mod scrobble;
 pub mod service;
 pub mod sources_cfg;
 

@@ -18,6 +18,8 @@ use std::io::{Read, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use core_model::i18n::tr;
+
 /// ID приложения «ZeroDB» в Discord Developer Portal. Пустой — Rich Presence недоступен.
 /// Для проверки можно задать свой через переменную окружения `ZERODB_DISCORD_CLIENT_ID`.
 const CLIENT_ID: &str = "1579987821387718820";
@@ -260,7 +262,7 @@ fn activity_json(n: &NowPlaying, known_at: Instant, cover_url: Option<&str>) -> 
     let mut a = serde_json::json!({
         "type": 2, // Listening
         "status_display_type": 2, // в списке друзей — название трека
-        "details": field(&n.title).unwrap_or_else(|| "Без названия".to_owned()),
+        "details": field(&n.title).unwrap_or_else(|| tr("Без названия")),
     });
     if let Some(artist) = field(&n.artist) {
         a["state"] = artist.into();

@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use core_model::i18n::trf;
 use core_model::*;
 use slint::{Image, Model, ModelRc, VecModel};
 
@@ -64,7 +65,7 @@ fn norm(s: &str) -> String {
 pub(super) fn release_line(r: &OnlineRelease) -> String {
     match r.year() {
         "" => r.kind.label().to_owned(),
-        y => format!("{y} · {}", r.kind.label()),
+        y => trf("{} · {}", &[&y, &r.kind.label()]),
     }
 }
 
@@ -145,7 +146,7 @@ impl Presenter {
     pub(super) fn album_hit_view(&self, h: &AlbumHit) -> (String, String, String, Option<CoverKey>) {
         match h {
             AlbumHit::Local(i) => match self.albums.get(*i) {
-                Some(a) => (a.title.clone(), a.artist.clone(), format!("{} · В фонотеке", tracks_word(a.tracks.len())), a.cover_key.clone()),
+                Some(a) => (a.title.clone(), a.artist.clone(), trf("{} · В фонотеке", &[&tracks_word(a.tracks.len())]), a.cover_key.clone()),
                 None => Default::default(),
             },
             AlbumHit::Online(a) => {

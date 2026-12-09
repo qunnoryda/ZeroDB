@@ -33,7 +33,8 @@ fn migrations_from_zero_and_reopen() {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 6);
+        assert_eq!(SCHEMA_VERSION, 8);
+        db.conn.prepare("SELECT rating FROM recordings").unwrap();
         // Таблицы миграции 3 на месте.
         db.conn.prepare("SELECT service, query_key, response, fetched_at FROM metadata_cache").unwrap();
         db.conn.prepare("SELECT recording_id, plain, synced, instrumental, source, fetched_at FROM lyrics").unwrap();
@@ -641,4 +642,72 @@ fn artist_detail_uses_album_artist_group_and_skips_unknown_album() {
     assert_eq!(page.albums.len(), 1);
     assert_eq!(page.albums[0].title, "");
     assert!(db.artist_detail("Guest").unwrap().tracks.is_empty());
+}
+
+// ---------------------------------------------------------------- 1.4
+
+#[test]
+fn rating_and_extra_columns_in_rows() {
+    let mut db = db_with_root();
+    let (rec, _) = db.upsert_local_track("/music", &track("/music/a.flac", "A", "X", "Al", Some(1))).unwrap();
+    db.set_rating(rec, 4).unwrap();
+    db.append_history(rec, 1_000, 40_000).unwrap();
+    db.append_history(rec, 2_000, 40_000).unwrap();
+    let row = &db.list_tracks(0, 10).unwrap()[0];
+    assert_eq!(row.rating, 4);
+    assert_eq!(row.track_no, Some(1));
+    assert_eq!(row.plays, 2);
+    assert!(row.added_at_ms > 0);
+    db.set_favorite(rec, true).unwrap();
+    assert_eq!(db.list_favorites().unwrap()[0].rating, 4);
+    db.set_rating(rec, 9).unwrap();
+    assert_eq!(db.all_ratings().unwrap(), vec![(rec, 5)]);
+}
+
+#[test]
+fn opened_files_stay_outside_library_until_folder_added() {
+    let mut db = Db::open_in_memory().unwrap();
+    let t = track("/ext/song.mp3", "Song", "X", "", None);
+    let (rec, cand) = db.upsert_opened_file(&t).unwrap();
+    assert_eq!(db.count_tracks().unwrap(), 0);
+    assert!(db.list_roots().unwrap().is_empty());
+    assert_eq!(db.local_path_for_candidate(cand).unwrap().as_deref(), Some("/ext/song.mp3"));
+    // Повторное открытие — та же запись.
+    assert_eq!(db.upsert_opened_file(&t).unwrap().0, rec);
+    // Папку добавили в фонотеку: файл становится её треком.
+    db.add_root("/ext").unwrap();
+    let (rec2, _) = db.upsert_local_track("/ext", &t).unwrap();
+    assert_eq!(rec2, rec);
+    assert_eq!(db.count_tracks().unwrap(), 1);
+}
+
+#[test]
+fn duplicates_and_forget() {
+    let mut db = db_with_root();
+    db.upsert_local_track("/music", &track("/music/a1.mp3", "Song", "X", "A", None)).unwrap();
+    db.upsert_local_track("/music", &track("/music/a2.flac", "song", "x", "B", None)).unwrap();
+    db.upsert_local_track("/music", &track("/music/other.mp3", "Other", "X", "A", None)).unwrap();
+    let d = db.duplicate_candidates().unwrap();
+    assert_eq!(d.len(), 2);
+    assert!(d.iter().all(|f| f.title_norm == "song"));
+    assert!(db.forget_local_file("/music/a1.mp3").unwrap());
+    assert!(db.duplicate_candidates().unwrap().is_empty());
+    assert_eq!(db.count_tracks().unwrap(), 2);
+}
+
+#[test]
+fn backup_track_ref_roundtrip() {
+    let mut db = db_with_root();
+    let (rec, _) = db.upsert_local_track("/music", &track("/music/a.mp3", "Song", "X", "A", None)).unwrap();
+    let r = db.track_ref(rec).unwrap().unwrap();
+    assert_eq!(r.path.as_deref(), Some("/music/a.mp3"));
+    assert_eq!(db.resolve_track_ref(&r).unwrap(), rec);
+    // Другой путь (другой компьютер): находится по названию и исполнителю.
+    let moved = TrackRef { path: Some("D:/x/a.mp3".into()), ..r.clone() };
+    assert_eq!(db.resolve_track_ref(&moved).unwrap(), rec);
+    // Неизвестный трек без копии — запись «только метаданные», не в фонотеке.
+    let unknown = TrackRef { title: "Nope".into(), artist: "Y".into(), ..TrackRef::default() };
+    let n = db.resolve_track_ref(&unknown).unwrap();
+    assert_ne!(n, rec);
+    assert_eq!(db.count_tracks().unwrap(), 1);
 }

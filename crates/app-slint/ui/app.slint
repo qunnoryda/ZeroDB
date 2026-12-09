@@ -3,19 +3,24 @@
 // не удалять и не менять типы. Вёрстка внутри — свободная.
 
 import "../assets/fonts/Inter.ttf";
-import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, TransferRowData, PlaylistTileData, PlaylistTrackData, MatchRowData, MatchOptionData, AdapterData, AccountData, ServiceChipData, EqBandData } from "types.slint";
+import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, TransferRowData, PlaylistTileData, PlaylistTrackData, MatchRowData, MatchOptionData, AdapterData, AccountData, ServiceChipData, EqBandData, ProblemRowData, StatsDayData, StatsTrackData, StatsArtistData } from "types.slint";
+import { StatsScreen } from "stats.slint";
 import { Palette, Layout, Motion, CoverSync, Type } from "theme.slint";
 import { ListView } from "std-widgets.slint";
 import { Sidebar, TransportBar, QueuePanel, MiniPlayer } from "shell.slint";
 import { TracksScreen, FavoritesScreen, HistoryScreen, AlbumsScreen, AlbumScreen, ArtistsScreen, ArtistScreen, SearchScreen, SettingsScreen, EmptyLibrary, NowPlayingScreen, NowPanel } from "screens.slint";
 import { AddToPlaylistPopup, PlaylistsScreen, PlaylistScreen, ImportWizard, ImportReportScreen, ServiceImportDialog, ImportServiceData, CollectionData } from "playlists.slint";
-import { IconButton, WheelForward, Scroll, Button } from "components.slint";
-import { HomeScreen } from "home.slint";
+import { IconButton, WheelForward, Scroll, Button, LibraryActions, LyricsActions } from "components.slint";
+import { TagEditorDialog, DropDialog, ProblemsScreen, LyricsPasteDialog } from "tools.slint";
+import { HomeScreen, HomeSummaryData } from "home.slint";
 import { Icons } from "icons.slint";
+import { SmartScreen, SmartEditorDialog, SmartActions, SmartRowData, SmartRuleData } from "smart.slint";
 
 // Структуры TrackRowData, AlbumData, QueueRowData объявлены в types.slint (без изменений) и реэкспортируются.
 export { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, TransferRowData, CoverSync }
 export { TrayPlayer } from "tray.slint";
+export { LibraryActions, LyricsActions, ProblemRowData, StatsDayData, StatsTrackData, StatsArtistData, HomeSummaryData }
+export { SmartActions, SmartRowData, SmartRuleData }
 
 export component AppWindow inherits Window {
     title: "ZeroDB";
@@ -48,6 +53,9 @@ export component AppWindow inherits Window {
         if (root.page != 3) {
             root.search-return-page = root.page;
         }
+        if (root.page == 15) {
+            root.stats-opened();
+        }
         // Переход между экранами: новый экран мгновенно ставится ниже и прозрачным, затем выезжает.
         root.page-entering = true;
         Motion.entering = true;
@@ -68,6 +76,9 @@ export component AppWindow inherits Window {
     property <int> return-page: 0;
     // 0 как в системе, 1 светлая, 2 тёмная
     in-out property <int> theme-mode: 0;
+    // Язык интерфейса: 0 — как в системе, 1 — русский, 2 — английский.
+    in-out property <int> language-index: 0;
+    callback language-changed(int);
     in-out property <bool> queue-open: false;
     // боковая панель «Сейчас играет» справа (видна при достаточной ширине окна)
     in-out property <bool> now-panel-open: true;
@@ -75,7 +86,7 @@ export component AppWindow inherits Window {
     // ReplayGain: 0 выкл, 1 по треку, 2 по альбому; преамп в дБ (−12…+12) и его подпись
     in-out property <int> replay-gain-mode: 1;
     in-out property <float> replay-gain-preamp: 0;
-    in property <string> replay-gain-preamp-text: "0 дБ";
+    in property <string> replay-gain-preamp-text: @tr("0 дБ");
     // эквалайзер
     in property <bool> eq-enabled: false;
     in property <int> eq-preset: 0;
@@ -88,6 +99,64 @@ export component AppWindow inherits Window {
     in property <string> app-version;
     in property <bool> discord-available: false;
     in-out property <bool> discord-presence: true;
+    // ----- ListenBrainz (1.5): скробблинг
+    in property <string> lb-status-text;
+    in property <bool> lb-connected: false;
+    in property <bool> lb-enabled: true;
+    in property <bool> lb-busy: false;
+    callback lb-connect(string);
+    callback lb-enabled-changed(bool);
+    callback lb-disconnect();
+    // ---------- Фонотека 1.4
+    in property <[string]> track-sort-items;
+    in property <int> track-sort-index: 0;
+    callback track-sort-picked(int);
+    in-out property <bool> watch-folders: true;
+    callback watch-folders-changed(bool);
+    in property <string> backup-status;
+    callback backup-export();
+    callback backup-import();
+    // проверка фонотеки (страница 14)
+    in property <[ProblemRowData]> problem-rows;
+    in property <string> problems-summary;
+    in property <bool> problems-loading: false;
+    callback problems-refresh();
+    // ---------- Статистика (15): данные и обратные вызовы presenter/stats.rs
+    in property <int> stats-period: 0;
+    in property <string> stats-listened;
+    in property <int> stats-plays-count: 0;
+    in property <bool> stats-empty: true;
+    in property <[StatsDayData]> stats-days;
+    in property <[StatsTrackData]> stats-tracks;
+    in property <[StatsArtistData]> stats-artists;
+    callback stats-opened();
+    callback stats-period-picked(int);
+    callback stats-play-track(int);
+    callback problem-reveal(string);
+    callback problem-trash(string);
+    // редактор тегов
+    in-out property <bool> tag-editor-open: false;
+    in property <bool> tag-multi: false;
+    in property <int> tag-count: 1;
+    in property <string> tag-cover-file;
+    in property <string> tag-error;
+    in property <bool> tag-busy: false;
+    in-out property <string> tag-title;
+    in-out property <string> tag-artist;
+    in-out property <string> tag-album;
+    in-out property <string> tag-album-artist;
+    in-out property <string> tag-year;
+    in-out property <string> tag-track;
+    in-out property <string> tag-genre;
+    callback tag-choose-cover();
+    callback tag-save();
+    callback edit-album-tags();
+    // перетащенные файлы: 0 играть, 1 в очередь, 2 в фонотеку
+    in-out property <bool> drop-open: false;
+    in property <string> drop-summary;
+    in property <bool> drop-has-folders: false;
+    callback drop-action(int);
+
     in-out property <bool> check-updates: true;
     // найденная новая версия (пусто — нет), плашка о ней, ход проверки/загрузки
     in property <string> update-version;
@@ -182,20 +251,20 @@ export component AppWindow inherits Window {
     in property <bool> wait-pending: false; // таймер опроса ожидания работает
 
     // ---------- Источники (настройки)
-    in property <string> sub-status-text: "Не настроен";
+    in property <string> sub-status-text: @tr("Не настроен");
     in property <int> sub-status-kind: 0;   // 0 не настроен, 1 выключен, 2 работает, 3 проверка, 4 ошибка
     in property <bool> sub-enabled: false;
     in-out property <string> sub-name;
     in-out property <string> sub-address;
     in-out property <string> sub-login;
-    in property <string> jam-status-text: "Не настроен";
+    in property <string> jam-status-text: @tr("Не настроен");
     in property <int> jam-status-kind: 0;
     in property <bool> jam-enabled: false;
     in-out property <string> jam-client-id;
-    in property <string> ia-status-text: "Выключен";
+    in property <string> ia-status-text: @tr("Выключен");
     in property <int> ia-status-kind: 1;
     in property <bool> ia-enabled: false;
-    in property <string> au-status-text: "Выключен";
+    in property <string> au-status-text: @tr("Выключен");
     in property <int> au-status-kind: 1;
     in property <bool> au-enabled: false;
 
@@ -211,10 +280,10 @@ export component AppWindow inherits Window {
     // ---------- Сейчас играет / транспорт
     in property <bool> has-track: false;
     in property <bool> is-playing: false;
-    in property <string> now-title: "Ничего не играет";
+    in property <string> now-title: @tr("Ничего не играет");
     in property <string> now-artist;
     // бейдж источника на «Сейчас играет»
-    in property <string> now-source: "Локально";
+    in property <string> now-source: @tr("Локально");
     // формат и битрейт текущего трека на «Сейчас играет» («FLAC · 44,1 кГц»); пусто — строка скрыта
     in property <string> now-format;
     in property <image> now-cover;
@@ -246,12 +315,12 @@ export component AppWindow inherits Window {
     in property <float> speed: 1.0;
     in property <string> speed-label: "1×";
     in property <int> speed-index: 2;
-    in property <[string]> speed-items: ["0,5×", "0,75×", "1× — обычная", "1,25×", "1,5×", "1,75×", "2×"];
+    in property <[string]> speed-items: ["0,5×", "0,75×", @tr("1× — обычная"), "1,25×", "1,5×", "1,75×", "2×"];
     in property <bool> sleep-active: false;
     in property <string> sleep-text: "";
-    in property <[string]> sleep-items: ["Через 15 минут", "Через 30 минут", "Через 45 минут", "Через 1 час", "Через 1,5 часа", "После этого трека", "Выключить"];
+    in property <[string]> sleep-items: [@tr("Через 15 минут"), @tr("Через 30 минут"), @tr("Через 45 минут"), @tr("Через 1 час"), @tr("Через 1,5 часа"), @tr("После этого трека"), @tr("Выключить")];
     in-out property <int> crossfade-s: 0;
-    in property <[string]> output-devices: ["Системное по умолчанию"];
+    in property <[string]> output-devices: [@tr("Системное по умолчанию")];
     in property <int> output-device-index: 0;
     callback pick-speed(int);
     callback pick-sleep(int);
@@ -362,6 +431,7 @@ export component AppWindow inherits Window {
     callback request-artist-track-cover(int); // artist-tracks[index]
     callback play-artist(bool);             // треки исполнителя; true = перемешать
     callback play-artist-track(int);        // artist-tracks[index]: очередь = треки исполнителя с этой строки
+    callback start-radio-artist(string);    // страница исполнителя: «Радио» (имя исполнителя)
     callback play-online-top(int);          // artist-top[index]: очередь = популярные с этой строки
     callback request-online-top-cover(int); // artist-top[index]
     callback request-online-release-cover(int, int); // 0 artist-latest / 1 artist-lp, index
@@ -412,6 +482,15 @@ export component AppWindow inherits Window {
     callback undo-playlist-remove();
     // «Главная» (page 13)
     in property <[PlaylistTileData]> home-playlists;
+    // «Главная» 2.0: новые релизы, «давно не слушали», итоги месяца и года (presenter/home.rs)
+    in property <[PlaylistTileData]> home-releases;
+    in property <[TrackRowData]> home-forgotten;
+    in property <HomeSummaryData> home-month;
+    in property <HomeSummaryData> home-year;
+    callback home-opened();
+    callback home-play-forgotten(int);
+    callback home-play-forgotten-all();
+    callback home-open-release(int);
     in property <[ArtistData]> home-artists;
     in property <[TrackRowData]> home-liked;
     in property <[TrackRowData]> home-recent;
@@ -427,6 +506,7 @@ export component AppWindow inherits Window {
     callback adapter-remove(string);
     callback adapter-refresh(string);
     callback account-connect(string, string);
+    callback account-connect-profile(string, string, string);
     callback account-cancel(string, string);
     callback account-disconnect(string, string);
     callback home-toggle-liked();
@@ -590,6 +670,9 @@ export component AppWindow inherits Window {
         playlist-count: root.playlists.length;
         recent: root.recent-playlists;
         current-playlist: root.playlist-id;
+        update-busy: root.update-busy;
+        update-status: root.update-status;
+        update-check => { root.update-check(); }
         navigate(p) => {
             root.page = p;
         }
@@ -634,8 +717,8 @@ export component AppWindow inherits Window {
                 Text {
                     horizontal-stretch: 1;
                     text: root.update-progress >= 0
-                        ? "Загрузка ZeroDB " + root.update-version + " · " + Math.round(root.update-progress * 100) + "%"
-                        : "Вышла новая версия ZeroDB " + root.update-version;
+                        ? @tr("Загрузка ZeroDB ") + root.update-version + " · " + Math.round(root.update-progress * 100) + "%"
+                        : @tr("Вышла новая версия ZeroDB ") + root.update-version;
                     color: Palette.text;
                     font-size: 15px;
                     vertical-alignment: center;
@@ -644,7 +727,7 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     alignment: center;
                     Button {
-                        text: "Что нового";
+                        text: @tr("Что нового");
                         kind: 2;
                         base: Palette.surface;
                         width: 112px;
@@ -654,7 +737,7 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     alignment: center;
                     Button {
-                        text: root.update-busy ? "Загрузка…" : "Обновить";
+                        text: root.update-busy ? @tr("Загрузка…") : @tr("Обновить");
                         kind: 0;
                         enabled: !root.update-busy;
                         width: 112px;
@@ -679,7 +762,7 @@ export component AppWindow inherits Window {
                 size: 28px;
                 icon-size: 16px;
                 icon: Icons.x;
-                label: "Закрыть сообщение";
+                label: @tr("Закрыть сообщение");
                 base: Palette.surface;
                 clicked => {
                     if root.update-shown {
@@ -720,6 +803,9 @@ export component AppWindow inherits Window {
                 playlist-picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
                 search-edited(t) => { root.search-edited(t); }
                 navigate(p) => { root.page = p; }
+                sort-items: root.track-sort-items;
+                sort-index: root.track-sort-index;
+                sort-picked(i) => { root.track-sort-picked(i); }
             }
 
             if root.page == 1 && !root.library-empty : AlbumsScreen {
@@ -750,6 +836,7 @@ export component AppWindow inherits Window {
                 album-online: root.album-online;
                 album-saved: root.album-saved;
                 toggle-album-saved => { root.toggle-album-saved(); }
+                edit-album-tags => { root.edit-album-tags(); }
                 back-page: root.album-return-page;
                 online-metadata: root.online-metadata;
                 navigate(p) => { root.page = p; }
@@ -789,6 +876,7 @@ export component AppWindow inherits Window {
                 online-latest: root.artist-latest;
                 online-lp: root.artist-lp;
                 play-online-top(i) => { root.play-online-top(i); }
+                start-radio-artist(n) => { root.start-radio-artist(n); }
                 request-online-top-cover(i) => { root.request-online-top-cover(i); }
                 request-online-release-cover(k, i) => { root.request-online-release-cover(k, i); }
                 open-online-release(k, i) => {
@@ -894,6 +982,8 @@ export component AppWindow inherits Window {
                 scanning: root.scanning;
                 scan-status: root.scan-status;
                 theme-mode <=> root.theme-mode;
+                language-index <=> root.language-index;
+                language-changed(i) => { root.language-changed(i); }
                 reduce-motion <=> root.reduce-motion;
                 replay-gain-mode <=> root.replay-gain-mode;
                 replay-gain-preamp <=> root.replay-gain-preamp;
@@ -901,6 +991,15 @@ export component AppWindow inherits Window {
                 add-folder() => { root.add-folder(); }
                 remove-folder(p) => { root.remove-folder(p); }
                 rescan() => { root.rescan(); }
+                watch-folders <=> root.watch-folders;
+                watch-folders-changed(v) => { root.watch-folders-changed(v); }
+                check-library => {
+                    root.page = 14;
+                    root.problems-refresh();
+                }
+                backup-status: root.backup-status;
+                backup-export => { root.backup-export(); }
+                backup-import => { root.backup-import(); }
                 theme-changed(m) => { root.theme-changed(m); }
                 reduce-motion-changed(v) => { root.reduce-motion-changed(v); }
                 replay-gain-changed(m, p) => { root.replay-gain-changed(m, p); }
@@ -930,6 +1029,13 @@ export component AppWindow inherits Window {
                 update-progress: root.update-progress;
                 update-status: root.update-status;
                 discord-presence-changed(v) => { root.discord-presence-changed(v); }
+                lb-status-text: root.lb-status-text;
+                lb-connected: root.lb-connected;
+                lb-enabled: root.lb-enabled;
+                lb-busy: root.lb-busy;
+                lb-connect(t) => { root.lb-connect(t); }
+                lb-enabled-changed(v) => { root.lb-enabled-changed(v); }
+                lb-disconnect => { root.lb-disconnect(); }
                 check-updates-changed(v) => { root.check-updates-changed(v); }
                 update-check => { root.update-check(); }
                 update-install => { root.update-install(); }
@@ -973,8 +1079,38 @@ export component AppWindow inherits Window {
                 adapter-remove(id) => { root.adapter-remove(id); }
                 adapter-refresh(id) => { root.adapter-refresh(id); }
                 account-connect(a, s) => { root.account-connect(a, s); }
+                account-connect-profile(a, s, p) => { root.account-connect-profile(a, s, p); }
                 account-cancel(a, s) => { root.account-cancel(a, s); }
                 account-disconnect(a, s) => { root.account-disconnect(a, s); }
+            }
+
+            // ---------- Статистика прослушиваний (15)
+            if root.page == 15 : StatsScreen {
+                width: parent.width;
+                height: parent.height;
+                period: root.stats-period;
+                listened: root.stats-listened;
+                plays-count: root.stats-plays-count;
+                empty: root.stats-empty;
+                days: root.stats-days;
+                tracks: root.stats-tracks;
+                artists: root.stats-artists;
+                period-picked(i) => { root.stats-period-picked(i); }
+                play-track(id) => { root.stats-play-track(id); }
+                open-artist(n) => { root.go-artist(n); }
+            }
+
+            // ---------- 1.4: «Проверка фонотеки» (14)
+            if root.page == 14 : ProblemsScreen {
+                width: parent.width;
+                height: parent.height;
+                rows: root.problem-rows;
+                summary: root.problems-summary;
+                loading: root.problems-loading;
+                refresh => { root.problems-refresh(); }
+                reveal(p) => { root.problem-reveal(p); }
+                trash(p) => { root.problem-trash(p); }
+                navigate(p) => { root.page = p; }
             }
 
             // ---------- «Главная» (13)
@@ -982,6 +1118,15 @@ export component AppWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 playlists: root.home-playlists;
+                releases: root.home-releases;
+                forgotten: root.home-forgotten;
+                month: root.home-month;
+                year: root.home-year;
+                opened => { root.home-opened(); }
+                play-forgotten(i) => { root.home-play-forgotten(i); }
+                play-forgotten-all => { root.home-play-forgotten-all(); }
+                open-release(i) => { root.home-open-release(i); }
+                open-stats => { root.page = 15; }
                 artists: root.home-artists;
                 liked: root.home-liked;
                 recent: root.home-recent;
@@ -1023,6 +1168,12 @@ export component AppWindow inherits Window {
                 request-cover(k, i) => { root.request-home-cover(k, i); }
                 add-folder => { root.add-folder(); }
                 open-sources => { root.page = 4; }
+            }
+
+            // ---------- 2.0: умный плейлист (16), открывается из раздела «Плейлисты»
+            if root.page == 16 : SmartScreen {
+                width: parent.width;
+                height: parent.height;
             }
 
             // ---------- Плейлисты (10), плейлист (11), отчёт импорта (12)
@@ -1333,6 +1484,60 @@ export component AppWindow inherits Window {
         cancel => { root.svc-import-open = false; }
     }
 
+    // ---------- 1.4: редактор тегов и перетащенные файлы (поверх страницы)
+    if root.tag-editor-open || root.drop-open || LyricsActions.paste-open || SmartActions.editor-open : TouchArea {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        Rectangle { background: #00000060; }
+    }
+    if LyricsActions.paste-open : LyricsPasteDialog {
+        x: (root.width - self.width) / 2;
+        y: Math.max(8px, (root.height - self.height) / 2);
+        save(text) => {
+            LyricsActions.paste-open = false;
+            LyricsActions.paste-save(text);
+        }
+        cancel => { LyricsActions.paste-open = false; }
+    }
+    if root.tag-editor-open : TagEditorDialog {
+        x: (root.width - self.width) / 2;
+        y: Math.max(8px, (root.height - self.height) / 2);
+        multi: root.tag-multi;
+        count: root.tag-count;
+        cover-file: root.tag-cover-file;
+        error-text: root.tag-error;
+        busy: root.tag-busy;
+        t-title <=> root.tag-title;
+        t-artist <=> root.tag-artist;
+        t-album <=> root.tag-album;
+        t-album-artist <=> root.tag-album-artist;
+        t-year <=> root.tag-year;
+        t-track <=> root.tag-track;
+        t-genre <=> root.tag-genre;
+        choose-cover => { root.tag-choose-cover(); }
+        save => { root.tag-save(); }
+        cancel => { root.tag-editor-open = false; }
+    }
+    if root.drop-open : DropDialog {
+        x: (root.width - self.width) / 2;
+        y: Math.max(8px, (root.height - self.height) / 2);
+        summary: root.drop-summary;
+        has-folders: root.drop-has-folders;
+        play => { root.drop-action(0); }
+        enqueue => { root.drop-action(1); }
+        add-library => { root.drop-action(2); }
+        cancel => { root.drop-action(-1); }
+    }
+
+    // ---------- 2.0: редактор умного плейлиста (поверх страницы)
+    if SmartActions.editor-open : SmartEditorDialog {
+        x: (root.width - self.width) / 2;
+        y: Math.max(8px, (root.height - self.height) / 2);
+        cancel => { SmartActions.ed-cancel(); }
+    }
+
     // ---------- Индикатор загрузок над транспортом (клик — список загрузок)
     Rectangle {
         x: root.width - 224px;
@@ -1345,12 +1550,12 @@ export component AppWindow inherits Window {
         border-color: Palette.outline;
         visible: root.transfers-active > 0 && !root.now-playing-open;
         accessible-role: button;
-        accessible-label: "Загрузки";
+        accessible-label: @tr("Загрузки");
         Text {
             x: 14px;
             width: parent.width - 28px;
             height: parent.height;
-            text: "Загрузки: \{root.transfers-active}\{root.transfers-pct >= 0 ? " · \{root.transfers-pct}%" : ""}";
+            text: root.transfers-pct >= 0 ? @tr("Загрузки: {} · {}%", root.transfers-active, root.transfers-pct) : @tr("Загрузки: {}", root.transfers-active);
             color: Palette.text;
             font-size: Type.cap;
             font-weight: Type.semibold;
@@ -1384,7 +1589,7 @@ export component AppWindow inherits Window {
                 x: 16px;
                 width: parent.width - 64px;
                 height: parent.height;
-                text: "Загрузки";
+                text: @tr("Загрузки");
                 color: Palette.text;
                 font-size: Type.body;
                 font-weight: Type.semibold;
@@ -1396,7 +1601,7 @@ export component AppWindow inherits Window {
                 size: 28px;
                 icon-size: 16px;
                 icon: Icons.x;
-                label: "Закрыть список загрузок";
+                label: @tr("Закрыть список загрузок");
                 base: Palette.surface;
                 clicked => { root.transfers-open = false; }
             }
@@ -1448,7 +1653,7 @@ export component AppWindow inherits Window {
                             size: 28px;
                             icon-size: 16px;
                             icon: Icons.x;
-                            label: "Отменить загрузку";
+                            label: @tr("Отменить загрузку");
                             base: Palette.surface;
                             clicked => { root.cancel-transfer(t.transfer-id); }
                         }

@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
+use core_model::i18n::tr;
 use core_model::UiCommand;
 use phono_core::CoreHandle;
 use slint::ComponentHandle;
@@ -175,8 +176,8 @@ impl Background {
             && let Some(t) = self.tray.borrow().as_ref()
         {
             t.notify(
-                "ZeroDB работает в фоне",
-                "Музыка продолжает играть. Щелчок по значку — открыть окно, правая кнопка — плеер, «Выйти» — в меню «⋯».",
+                &tr("ZeroDB работает в фоне"),
+                &tr("Музыка продолжает играть. Щелчок по значку — открыть окно, правая кнопка — плеер, «Выйти» — в меню «⋯»."),
             );
         }
     }

@@ -286,6 +286,6 @@ fn bulk_add_600_items() {
 fn migration_6_adds_source_key() {
     let db = Db::open_in_memory().unwrap();
     let v: i64 = db.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-    assert_eq!(v, 6);
+    assert!(v >= 6);
     db.conn.prepare("SELECT source_key FROM playlist_items").unwrap();
 }

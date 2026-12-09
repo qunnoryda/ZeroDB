@@ -3,17 +3,28 @@
 //! Синхронный API: вызывается из потока-актора ядра, поэтому записи принимают `&mut self`.
 
 mod cache;
+mod library;
 mod playlists;
+mod radio;
 mod remote;
 mod schema;
+mod smart;
+mod stats;
+mod home;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_smart;
+#[cfg(test)]
+mod tests_stats;
 #[cfg(test)]
 mod tests_playlists;
 #[cfg(test)]
 mod tests_cache;
 #[cfg(test)]
 mod tests_identity;
+#[cfg(test)]
+mod tests_sync;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -25,6 +36,7 @@ use core_model::{
 };
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 
+pub use library::{HistoryDump, LocalFileInfo, TrackRef, OPENED_ROOT, PROVIDER_OPENED};
 pub use cache::{CacheStatus, CacheTier, CacheTotals, CachedAsset, NewCachedAsset};
 pub use playlists::{
     MatchPoolEntry, NewPlaylistItem, PlaylistItemRecord, TrackMapping, match_status,
@@ -143,7 +155,7 @@ fn is_unknown_artist(name: &str) -> bool {
 
 /// Колонки строки фонотеки; порядок должен совпадать с `row_to_track`.
 const TRACK_COLUMNS: &str = "r.id, c.id, r.title, r.artist_display, r.album_title, \
-     r.duration_ms, r.cover_key, f.recording_id IS NOT NULL";
+     r.duration_ms, r.cover_key, f.recording_id IS NOT NULL, r.rating, r.year, r.disc_no, r.track_no, r.created_at, \n     (SELECT COUNT(*) FROM play_history ph WHERE ph.recording_id = r.id) AS plays";
 /// В фонотеку попадают записи с локальным кандидатом; избранное подтягивается LEFT JOIN.
 const TRACK_JOINS: &str = "JOIN audio_candidates c ON c.recording_id = r.id AND c.provider_id = 'local' \
      LEFT JOIN favorites f ON f.recording_id = r.id";
@@ -227,7 +239,7 @@ impl Db {
     pub fn list_roots(&self) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT root_path FROM local_library_roots ORDER BY root_path")?;
+            .prepare("SELECT root_path FROM local_library_roots WHERE enabled = 1 ORDER BY root_path")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         let roots = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(roots)
@@ -334,8 +346,17 @@ impl Db {
         })?;
         let now = now_ms();
         let mut out = Vec::with_capacity(tracks.len());
+        // Файл, открытый снаружи (скрытый корень), не входит в фонотеку: у кандидата свой провайдер.
+        // Если позже его папку добавили в фонотеку, кандидат снова становится локальным.
+        let provider = if root == library::OPENED_ROOT { library::PROVIDER_OPENED } else { PROVIDER_LOCAL };
         for track in tracks {
-            out.push(upsert_one(&tx, root_id, track, now)?);
+            let ids = upsert_one(&tx, root_id, track, now)?;
+            tx.prepare_cached(
+                "UPDATE audio_candidates SET provider_id = ?2
+                 WHERE id = ?1 AND provider_id IN ('local', 'opened') AND provider_id <> ?2",
+            )?
+            .execute(params![ids.1.0, provider])?;
+            out.push(ids);
         }
         tx.commit()?;
         Ok(out)
@@ -583,7 +604,9 @@ impl Db {
                          ORDER BY c.id LIMIT 1),
                         (SELECT MIN(c.id) FROM audio_candidates c WHERE c.recording_id = r.id)),
                     r.title, r.artist_display, r.album_title, r.duration_ms, r.cover_key, 1,
-                    sel.provider_id, sel.provider_display_name
+                    sel.provider_id, sel.provider_display_name,
+                    r.rating, r.year, r.disc_no, r.track_no, r.created_at,
+                    (SELECT COUNT(*) FROM play_history ph WHERE ph.recording_id = r.id) AS plays
              FROM favorites fav
              JOIN recordings r ON r.id = fav.recording_id
              LEFT JOIN audio_candidates sel ON sel.id = COALESCE(
@@ -1327,6 +1350,25 @@ fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryTrackRow> {
         cover_key: cover.map(CoverKey),
         is_favorite: r.get(7)?,
         source: None,
+        rating: 0,
+        year: None,
+        disc_no: None,
+        track_no: None,
+        added_at_ms: 0,
+        plays: 0,
+    })
+    .and_then(|mut t| {
+        // Колонки 1.4 (оценка, год, номер, дата, прослушивания) есть не во всех запросах:
+        // они идут подряд, начиная с колонки `rating`.
+        if let Ok(i) = r.as_ref().column_index("rating") {
+            t.rating = u8::try_from(r.get::<_, i64>(i)?.clamp(0, 5)).unwrap_or(0);
+            t.year = r.get::<_, Option<i64>>(i + 1)?.and_then(|v| i32::try_from(v).ok());
+            t.disc_no = r.get::<_, Option<i64>>(i + 2)?.and_then(|v| u32::try_from(v).ok());
+            t.track_no = r.get::<_, Option<i64>>(i + 3)?.and_then(|v| u32::try_from(v).ok());
+            t.added_at_ms = r.get(i + 4)?;
+            t.plays = u32::try_from(r.get::<_, i64>(i + 5)?).unwrap_or(0);
+        }
+        Ok(t)
     })
 }
 

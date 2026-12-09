@@ -11,6 +11,7 @@
 //! - Эпоха (`epoch`): при выключении настройки или её переключении актор увеличивает эпоху.
 //!   Задания старой эпохи worker пропускает, а результаты старой эпохи актор не применяет к записям.
 
+use core_model::i18n::trf;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -57,6 +58,9 @@ pub const SOURCE_GENIUS: &str = "Genius";
 pub const SOURCE_NETEASE: &str = "NetEase";
 /// Текст из lyrics.ovh (только обычный текст).
 pub const SOURCE_LYRICS_OVH: &str = "lyrics.ovh";
+/// Текст, который пользователь вставил сам («Вставить свой текст…»). Автопоиск его не заменяет,
+/// пока срок кеша не вышел (см. `service::lyrics`).
+pub const SOURCE_MANUAL: &str = "свой текст";
 
 /// Минимальный счёт совпадения с Genius. У Genius нет длительности, поэтому идеальное
 /// название и исполнитель дают не больше 0.8; 0.75 отсекает слабые совпадения.
@@ -832,11 +836,9 @@ fn cover_steps(
         }
         if want.cover
             && let Some(release) = rec.releases.first()
-        {
-            if let Some(c) = caa_cover(src, store, &release.id, ctx) {
+            && let Some(c) = caa_cover(src, store, &release.id, ctx) {
                 return Some(c);
             }
-        }
     }
     if done(out) {
         return None;
@@ -926,7 +928,7 @@ fn cover_steps(
 /// Источники текста, которые опрашиваются параллельно. Порядок объявления — приоритет
 /// (LRCLIB, Genius, NetEase, lyrics.ovh): `Ord` выведен по нему.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum LyricsKind {
+pub enum LyricsKind {
     Lrclib,
     Genius,
     NetEase,
@@ -1067,6 +1069,7 @@ fn run_lyrics(
     queries: &[LyricsQuery],
     snapshot: &Snapshot,
     deadline: Duration,
+    only: Option<LyricsKind>,
 ) -> (Result<Option<LyricsSummary>, String>, Vec<CachePut>) {
     let variants: Vec<LyricsQuery> = queries.iter().take(LYRICS_VARIANTS).cloned().collect();
     if variants.is_empty() {
@@ -1078,7 +1081,7 @@ fn run_lyrics(
     let mut errors: Vec<String> = Vec::new();
 
     for q in &variants {
-        for kind in LYRICS_KINDS {
+        for kind in LYRICS_KINDS.into_iter().filter(|k| only.is_none_or(|o| o == *k)) {
             let (src, snap, tx, q) = (Arc::clone(src), Arc::clone(&snap), tx.clone(), q.clone());
             let spawned = thread::Builder::new().name(format!("lyrics-{kind:?}")).spawn(move || {
                 let caa = CaaMemo::default();
@@ -1113,7 +1116,7 @@ fn run_lyrics(
         }
     }
     if received < expected {
-        errors.push(format!("{} источн. не ответили за {} с", expected - received, deadline.as_secs()));
+        errors.push(trf("{} источн. не ответили за {} с", &[&(expected - received), &deadline.as_secs()]));
     }
 
     match choose_lyrics(found) {
@@ -1150,7 +1153,8 @@ fn pick_genius<'a>(hits: &'a [GeniusSong], title: &str, artist: &str) -> Option<
 #[derive(Debug)]
 pub enum JobKind {
     /// `queries` — варианты запроса по порядку (см. `title_artist_variants`); берётся первый найденный.
-    Lyrics { recording_id: RecordingId, queries: Vec<LyricsQuery>, snapshot: Snapshot },
+    /// `only` — опрашивать один источник (ручной поиск «Искать в …»); None — все.
+    Lyrics { recording_id: RecordingId, queries: Vec<LyricsQuery>, snapshot: Snapshot, only: Option<LyricsKind> },
     /// `background` — номер фонового прохода (None для срочного задания). `want` — что искать.
     /// `page_url` — страница трека на SoundCloud/YouTube: если каталоги обложки не дали, берём
     /// обложку страницы (oEmbed) как временную.
@@ -1345,8 +1349,8 @@ fn worker_loop(
 fn run_job(source: &Arc<dyn MetadataSource>, store: &CoverStore, caa: &CaaMemo, job: Job) -> EnrichResult {
     let epoch = job.epoch;
     match job.kind {
-        JobKind::Lyrics { recording_id, queries, snapshot } => {
-            let (outcome, cache) = run_lyrics(source, &queries, &snapshot, LYRICS_DEADLINE);
+        JobKind::Lyrics { recording_id, queries, snapshot, only } => {
+            let (outcome, cache) = run_lyrics(source, &queries, &snapshot, LYRICS_DEADLINE, only);
             EnrichResult::Lyrics { epoch, recording_id, outcome, cache }
         }
         JobKind::Cover { recording_id, queries, snapshot, background, want, page_url } => {
@@ -1668,7 +1672,7 @@ mod tests {
     /// Запускает конвейер текста с боевым сроком для фейка (ответы мгновенные).
     fn run(src: impl MetadataSource + 'static, queries: &[LyricsQuery]) -> (Result<Option<LyricsSummary>, String>, Vec<CachePut>) {
         let src: Arc<dyn MetadataSource> = Arc::new(src);
-        run_lyrics(&src, queries, &Snapshot::new(), LYRICS_DEADLINE)
+        run_lyrics(&src, queries, &Snapshot::new(), LYRICS_DEADLINE, None)
     }
 
     #[test]
@@ -1702,6 +1706,21 @@ mod tests {
     fn no_match_anywhere_is_negative_not_error() {
         let (outcome, _) = run(GeniusFake::default(), &[lyrics_q()]);
         assert_eq!(outcome, Ok(None));
+    }
+
+    #[test]
+    fn only_one_source_when_asked() {
+        // и LRCLIB, и Genius отвечают; ручной поиск «Искать в Genius» должен взять только Genius
+        let src = GeniusFake {
+            lrclib: Some(LyricsSummary { plain: Some("from lrclib".into()), ..Default::default() }),
+            songs: vec![genius("Get Lucky", "Daft Punk", Some("https://genius.com/g"))],
+            text: Some("from genius".into()),
+        };
+        let src: Arc<dyn MetadataSource> = Arc::new(src);
+        let (outcome, cache) = run_lyrics(&src, &[lyrics_q()], &Snapshot::new(), LYRICS_DEADLINE, Some(LyricsKind::Genius));
+        let found = outcome.unwrap().expect("Genius должен дать текст");
+        assert_eq!(found.plain.as_deref(), Some("from genius"));
+        assert!(cache.iter().all(|p| p.service != SVC_LRCLIB), "LRCLIB не должен опрашиваться");
     }
 
     fn cand(title: &str, artist: &str, duration_ms: Option<u64>, summary: LyricsSummary) -> LyricsCandidate {
@@ -1883,7 +1902,7 @@ mod tests {
             ovh_fail: false,
         });
         let started = Instant::now();
-        let (outcome, _) = run_lyrics(&src, &[lucky()], &Snapshot::new(), Duration::from_millis(150));
+        let (outcome, _) = run_lyrics(&src, &[lucky()], &Snapshot::new(), Duration::from_millis(150), None);
         assert!(started.elapsed() < Duration::from_millis(700), "не дождались медленного источника");
         let found = outcome.unwrap().expect("быстрый LRCLIB должен победить");
         assert_eq!(found.plain.as_deref(), Some("fast words"));
@@ -1893,7 +1912,7 @@ mod tests {
     #[test]
     fn source_error_without_text_is_error_not_negative() {
         let src: Arc<dyn MetadataSource> = Arc::new(DelayFake { ovh_fail: true, ..Default::default() });
-        let (outcome, _) = run_lyrics(&src, &[lucky()], &Snapshot::new(), LYRICS_DEADLINE);
+        let (outcome, _) = run_lyrics(&src, &[lucky()], &Snapshot::new(), LYRICS_DEADLINE, None);
         assert!(outcome.is_err(), "ошибка сети не должна стать «текста нет»");
 
         let ok_src = DelayFake { lrclib: Some((Duration::ZERO, None)), ..Default::default() };
@@ -1908,7 +1927,7 @@ mod tests {
         let src: Arc<dyn MetadataSource> = Arc::new(HttpSource::new());
         let q = LyricsQuery { title: "Get Lucky".into(), artist: "Daft Punk".into(), album: None, duration_ms: Some(248_000) };
         let started = Instant::now();
-        let (outcome, cache) = run_lyrics(&src, &[q], &Snapshot::new(), LYRICS_DEADLINE);
+        let (outcome, cache) = run_lyrics(&src, &[q], &Snapshot::new(), LYRICS_DEADLINE, None);
         let elapsed = started.elapsed();
         let mut answered: Vec<&str> = cache.iter().map(|p| p.service).collect();
         answered.sort_unstable();

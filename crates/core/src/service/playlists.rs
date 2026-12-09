@@ -6,6 +6,7 @@
 //!    и отдаёт их рабочему потоку (`import_match::match_all`): 500 строк не держат актор.
 //! 3. `ImportMsg::Matched` — запись плейлиста, строк «только метаданные» и `track_mappings`, отчёт.
 
+use core_model::i18n::{tr, trf};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -161,12 +162,12 @@ impl Core {
                         self.emit_playlist(PlaylistEvent::Created { playlist_id: id });
                         self.playlist_changed(id);
                     }
-                    Err(e) => self.error(format!("Плейлист не создан: {e}")),
+                    Err(e) => self.error(trf("Плейлист не создан: {}", &[&e])),
                 }
             }
             P::Rename { playlist_id, name } => match self.db.rename_playlist(playlist_id, &clean_name(&name)) {
                 Ok(()) => self.playlist_changed(playlist_id),
-                Err(e) => self.error(format!("Плейлист не переименован: {e}")),
+                Err(e) => self.error(trf("Плейлист не переименован: {}", &[&e])),
             },
             P::Delete { playlist_id } => match self.db.delete_playlist(playlist_id) {
                 Ok(()) => {
@@ -176,7 +177,7 @@ impl Core {
                     self.emit_playlist(PlaylistEvent::Deleted { playlist_id });
                     self.send_playlists();
                 }
-                Err(e) => self.error(format!("Плейлист не удалён: {e}")),
+                Err(e) => self.error(trf("Плейлист не удалён: {}", &[&e])),
             },
             P::AddRecordings { playlist_id, recordings } => {
                 self.add_recordings(playlist_id, recordings);
@@ -184,12 +185,12 @@ impl Core {
             }
             P::RemoveItems { playlist_id, item_ids } => match self.db.remove_playlist_items(playlist_id, &item_ids) {
                 Ok(()) => self.playlist_changed(playlist_id),
-                Err(e) => self.error(format!("Треки не убраны из плейлиста: {e}")),
+                Err(e) => self.error(trf("Треки не убраны из плейлиста: {}", &[&e])),
             },
             P::MoveItem { playlist_id, item_id, new_index } => {
                 match self.db.move_playlist_item(playlist_id, item_id, new_index) {
                     Ok(()) => self.playlist_changed(playlist_id),
-                    Err(e) => self.error(format!("Трек не перемещён: {e}")),
+                    Err(e) => self.error(trf("Трек не перемещён: {}", &[&e])),
                 }
             }
             P::ExportM3u { playlist_id, path } => self.export_m3u(playlist_id, path),
@@ -198,12 +199,12 @@ impl Core {
             P::CancelImport { job_id } => {
                 if let Some(job) = self.playlists.job.take_if(|j| j.id == job_id) {
                     job.cancel.store(true, Ordering::Relaxed);
-                    self.emit_playlist(PlaylistEvent::ImportFailed { job_id, message: "Импорт отменён".into() });
+                    self.emit_playlist(PlaylistEvent::ImportFailed { job_id, message: tr("Импорт отменён") });
                 }
             }
             P::GetImportReport { playlist_id } => match self.import_report(playlist_id) {
                 Some(report) => self.emit_playlist(PlaylistEvent::Report { report }),
-                None => self.error("Отчёт импорта недоступен"),
+                None => self.error(tr("Отчёт импорта недоступен")),
             },
             P::ConfirmMatch { item_id } => self.confirm_match(item_id),
             P::RejectMatch { item_id } => self.reject_match(item_id),
@@ -245,7 +246,7 @@ impl Core {
         }
         let tracks = match self.db.playlist_tracks(playlist_id) {
             Ok(t) => t,
-            Err(e) => return self.error(format!("Плейлист не прочитан: {e}")),
+            Err(e) => return self.error(trf("Плейлист не прочитан: {}", &[&e])),
         };
         let (mut queued, mut already) = (0u32, 0u32);
         let mut waiting = HashSet::new();
@@ -358,11 +359,11 @@ impl Core {
             }
         }
         if !self.online_metadata {
-            return self.error("Обновление недоступно: поиск метаданных в сети выключен в настройках");
+            return self.error(tr("Обновление недоступно: поиск метаданных в сети выключен в настройках"));
         }
         let tracks = match self.db.playlist_tracks(playlist_id) {
             Ok(t) => t,
-            Err(e) => return self.error(format!("Плейлист не прочитан: {e}")),
+            Err(e) => return self.error(trf("Плейлист не прочитан: {}", &[&e])),
         };
         let mut queue: VecDeque<RecordingId> = VecDeque::with_capacity(tracks.len());
         for t in &tracks {
@@ -444,8 +445,8 @@ impl Core {
     fn export_m3u(&self, playlist_id: PlaylistId, path: String) {
         let (row, items) = match (self.db.playlist_row(playlist_id), self.db.playlist_tracks(playlist_id)) {
             (Ok(Some(row)), Ok(items)) => (row, items),
-            (Ok(None), _) => return self.error("Плейлист не найден"),
-            (Err(e), _) | (_, Err(e)) => return self.error(format!("Плейлист не экспортирован: {e}")),
+            (Ok(None), _) => return self.error(tr("Плейлист не найден")),
+            (Err(e), _) | (_, Err(e)) => return self.error(trf("Плейлист не экспортирован: {}", &[&e])),
         };
         let mut lines = Vec::with_capacity(items.len());
         let mut skipped = 0u32;
@@ -473,7 +474,7 @@ impl Core {
                 written: lines.len() as u32,
                 skipped,
             }),
-            Err(e) => self.error(format!("Плейлист не сохранён в файл: {e}")),
+            Err(e) => self.error(trf("Плейлист не сохранён в файл: {}", &[&e])),
         }
     }
 
@@ -482,7 +483,7 @@ impl Core {
     pub(super) fn send_playlists(&self) {
         match self.db.list_playlists() {
             Ok(rows) => self.emit_playlist(PlaylistEvent::List { rows }),
-            Err(e) => self.error(format!("Плейлисты не прочитаны: {e}")),
+            Err(e) => self.error(trf("Плейлисты не прочитаны: {}", &[&e])),
         }
     }
 
@@ -490,7 +491,7 @@ impl Core {
         let row = match self.db.playlist_row(id) {
             Ok(Some(row)) => row,
             Ok(None) => return self.emit_playlist(PlaylistEvent::Deleted { playlist_id: id }),
-            Err(e) => return self.error(format!("Плейлист не прочитан: {e}")),
+            Err(e) => return self.error(trf("Плейлист не прочитан: {}", &[&e])),
         };
         match self.db.playlist_tracks(id) {
             Ok(mut items) => {
@@ -505,7 +506,7 @@ impl Core {
                 }
                 self.emit_playlist(PlaylistEvent::Detail { playlist: row, items })
             }
-            Err(e) => self.error(format!("Плейлист не прочитан: {e}")),
+            Err(e) => self.error(trf("Плейлист не прочитан: {}", &[&e])),
         }
     }
 
@@ -529,19 +530,19 @@ impl Core {
             return;
         }
         if let Err(e) = self.db.add_playlist_items(id, &items) {
-            self.error(format!("Треки не добавлены в плейлист: {e}"));
+            self.error(trf("Треки не добавлены в плейлист: {}", &[&e]));
         }
     }
 
     fn play_playlist(&mut self, id: PlaylistId, start_item: Option<PlaylistItemId>, shuffle: bool) {
         let tracks = match self.db.playlist_tracks(id) {
             Ok(t) => t,
-            Err(e) => return self.error(format!("Плейлист не прочитан: {e}")),
+            Err(e) => return self.error(trf("Плейлист не прочитан: {}", &[&e])),
         };
         let playable: Vec<&PlaylistTrackRow> =
             tracks.iter().filter(|t| t.candidate_id.is_some() && t.badge != AvailabilityBadge::MetadataOnly).collect();
         if playable.is_empty() {
-            return self.error("В плейлисте нет треков, которые можно сыграть");
+            return self.error(tr("В плейлисте нет треков, которые можно сыграть"));
         }
         self.handle_ui(UiCommand::ClearQueue { keep_active: false });
         let mut start = None;
@@ -569,7 +570,7 @@ impl Core {
     fn start_import(&mut self, path: String, name: Option<String>) {
         if let Some(old) = self.playlists.job.take() {
             old.cancel.store(true, Ordering::Relaxed);
-            self.emit_playlist(PlaylistEvent::ImportFailed { job_id: old.id, message: "Импорт отменён".into() });
+            self.emit_playlist(PlaylistEvent::ImportFailed { job_id: old.id, message: tr("Импорт отменён") });
         }
         self.playlists.next_job += 1;
         let job = ImportJobId(self.playlists.next_job);
@@ -587,7 +588,7 @@ impl Core {
         });
         if let Err(e) = spawned {
             self.playlists.job = None;
-            self.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message: format!("Импорт не запущен: {e}") });
+            self.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message: trf("Импорт не запущен: {}", &[&e]) });
         }
     }
 
@@ -641,7 +642,7 @@ impl Core {
             Ok(s) => s,
             Err(e) => {
                 self.playlists.job = None;
-                let message = format!("Фонотека не прочитана: {e}");
+                let message = trf("Фонотека не прочитана: {}", &[&e]);
                 return self.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message });
             }
         };
@@ -666,14 +667,14 @@ impl Core {
         });
         if let Err(e) = spawned {
             self.playlists.job = None;
-            self.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message: format!("Импорт не запущен: {e}") });
+            self.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message: trf("Импорт не запущен: {}", &[&e]) });
         }
     }
 
     fn finish_import(&mut self, job: ImportJobId, data: MatchedImport) {
         let MatchedImport { name, parsed, keys, results } = data;
         let fail = |core: &Self, e: storage::StorageError| {
-            core.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message: format!("Плейлист не сохранён: {e}") });
+            core.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message: trf("Плейлист не сохранён: {}", &[&e]) });
         };
         let playlist_id = match self.db.create_playlist(&name, PlaylistKind::Imported, Some(parsed.format)) {
             Ok(id) => id,
@@ -729,7 +730,7 @@ impl Core {
             Some(report) => self.emit_playlist(PlaylistEvent::ImportFinished { job_id: job, report }),
             None => self.emit_playlist(PlaylistEvent::ImportFailed {
                 job_id: job,
-                message: "Плейлист сохранён, но отчёт не собран".into(),
+                message: tr("Плейлист сохранён, но отчёт не собран"),
             }),
         }
     }
@@ -810,16 +811,16 @@ impl Core {
         let record = match self.db.playlist_item(item_id) {
             Ok(Some(r)) => r,
             Ok(None) => {
-                self.error("Строка плейлиста не найдена");
+                self.error(tr("Строка плейлиста не найдена"));
                 return None;
             }
             Err(e) => {
-                self.error(format!("Строка плейлиста не прочитана: {e}"));
+                self.error(trf("Строка плейлиста не прочитана: {}", &[&e]));
                 return None;
             }
         };
         let Some(key) = record.source_key.clone() else {
-            self.error("Строка добавлена вручную: сопоставлять нечего");
+            self.error(tr("Строка добавлена вручную: сопоставлять нечего"));
             return None;
         };
         Some((record, key))
@@ -829,7 +830,7 @@ impl Core {
         match self.db.upsert_track_mapping(&mapping, true) {
             Ok(_) => true,
             Err(e) => {
-                self.error(format!("Решение не сохранено: {e}"));
+                self.error(trf("Решение не сохранено: {}", &[&e]));
                 false
             }
         }
@@ -867,10 +868,10 @@ impl Core {
             .unwrap_or(PlaylistImportFormat::Csv);
         let placeholder = match self.insert_placeholder(&line, format) {
             Ok(r) => r,
-            Err(e) => return self.error(format!("Решение не сохранено: {e}")),
+            Err(e) => return self.error(trf("Решение не сохранено: {}", &[&e])),
         };
         if let Err(e) = self.db.set_playlist_item_recording(item_id, placeholder, None) {
-            return self.error(format!("Решение не сохранено: {e}"));
+            return self.error(trf("Решение не сохранено: {}", &[&e]));
         }
         let mapping = TrackMapping {
             source_key: key,
@@ -888,7 +889,7 @@ impl Core {
         let Some((_, key)) = self.imported_item(item_id) else { return };
         let Some((recording_id, candidate_id)) = self.promote_for_queue(recording, candidate) else { return };
         if let Err(e) = self.db.set_playlist_item_recording(item_id, recording_id, candidate_id) {
-            return self.error(format!("Решение не сохранено: {e}"));
+            return self.error(trf("Решение не сохранено: {}", &[&e]));
         }
         let mapping =
             TrackMapping { source_key: key, recording_id, confidence: 1.0, method: MatchMethod::Manual, verified_by_user: true };

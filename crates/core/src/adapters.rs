@@ -5,6 +5,7 @@
 //! поток ядра как [`AdapterMsg`]. Каждый сервис адаптера с поиском — источник [`ActiveSource`]
 //! с `ProviderId::ExternalAdapter { adapter_id: "<адаптер>/<сервис>" }`.
 
+use core_model::i18n::{tr, trf};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -207,7 +208,7 @@ impl AdaptersRuntime {
                 }
             }
             AdapterCommand::Refresh { adapter_id } => self.probe(&adapter_id),
-            AdapterCommand::Connect { adapter_id, service } => self.connect(&adapter_id, &service),
+            AdapterCommand::Connect { adapter_id, service, profile } => self.connect(&adapter_id, &service, profile),
             AdapterCommand::CancelConnect { adapter_id, service } => {
                 if let Some(cancel) = self.connecting.remove(&(adapter_id.clone(), service.clone())) {
                     cancel.store(true, Ordering::Relaxed);
@@ -231,7 +232,7 @@ impl AdaptersRuntime {
                                 })
                                 .collect()
                         })
-                        .map_err(|e| if e.needs_login() { "Нужен вход в аккаунт (Настройки → Аккаунты)".to_owned() } else { e.to_string() });
+                        .map_err(|e| if e.needs_login() { tr("Нужен вход в аккаунт (Настройки → Аккаунты)").to_owned() } else { e.to_string() });
                     post(AdapterMsg::Collections { adapter_id, service, result });
                 });
                 return (events, false);
@@ -355,10 +356,10 @@ impl AdaptersRuntime {
     fn install(&mut self, db: &Db, path: &str) -> Result<String, String> {
         let p = Path::new(path);
         if !p.is_file() {
-            return Err("Файл адаптера не найден".into());
+            return Err(tr("Файл адаптера не найден"));
         }
         if self.list.iter().any(|a| a.path.eq_ignore_ascii_case(path)) {
-            return Err("Этот адаптер уже установлен".into());
+            return Err(tr("Этот адаптер уже установлен"));
         }
         let base = adapter_id_from(path);
         let mut id = base.clone();
@@ -375,7 +376,7 @@ impl AdaptersRuntime {
     fn save(&self, db: &Db) -> Result<(), String> {
         let stored: Vec<Stored> = self.list.iter().map(|a| Stored { id: a.id.clone(), path: a.path.clone() }).collect();
         let raw = serde_json::to_string(&stored).map_err(|e| e.to_string())?;
-        db.set_setting(KV_ADAPTERS, &raw).map_err(|e| format!("Список адаптеров не сохранён: {e}"))
+        db.set_setting(KV_ADAPTERS, &raw).map_err(|e| trf("Список адаптеров не сохранён: {}", &[&e]))
     }
 
     fn probe(&mut self, adapter_id: &str) {
@@ -399,7 +400,7 @@ impl AdaptersRuntime {
         });
     }
 
-    fn connect(&mut self, adapter_id: &str, service: &str) {
+    fn connect(&mut self, adapter_id: &str, service: &str, profile: Option<String>) {
         let Some(adapter) = self.adapter(adapter_id) else { return };
         let key = (adapter_id.to_owned(), service.to_owned());
         if self.connecting.contains_key(&key) {
@@ -410,7 +411,7 @@ impl AdaptersRuntime {
         self.set_account(adapter_id, service, AccountState::Connecting, None);
         let (id, svc, post) = (adapter_id.to_owned(), service.to_owned(), self.post.clone());
         spawn("adapter-connect", move || {
-            let result = adapter.account_connect(&svc, Some(&cancel)).map_err(AccountFailure::from);
+            let result = adapter.account_connect(&svc, profile.as_deref(), Some(&cancel)).map_err(AccountFailure::from);
             // Отменённый вход: состояние уже выставлено командой `CancelConnect`.
             if !cancel.load(Ordering::Relaxed) {
                 post(AdapterMsg::Account { adapter_id: id, service: svc, result });
@@ -499,7 +500,7 @@ impl AdapterSource {
             Some(f) => {
                 return Err(SourceError::Unavailable {
                     provider: ProviderKind::External,
-                    reason: format!("адаптер отдал файл вне {}: {f}", adapter_files_dir().display()),
+                    reason: trf("адаптер отдал файл вне {}: {}", &[&adapter_files_dir().display(), &f]),
                 });
             }
             None => r.url,
@@ -526,14 +527,14 @@ impl Source for AdapterSource {
 
     fn resolve_stream(&self, t: &RemoteTrack) -> sources::Result<DownloadSpec> {
         if !t.actions.stream {
-            return Err(SourceError::NotAllowed("трек нельзя слушать".into()));
+            return Err(SourceError::NotAllowed(tr("трек нельзя слушать")));
         }
         self.resolve(t)
     }
 
     fn resolve_download(&self, t: &RemoteTrack) -> sources::Result<DownloadSpec> {
         if !t.actions.download {
-            return Err(SourceError::NotAllowed("адаптер не разрешает скачивание этого трека".into()));
+            return Err(SourceError::NotAllowed(tr("адаптер не разрешает скачивание этого трека")));
         }
         self.resolve(t)
     }

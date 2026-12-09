@@ -92,7 +92,7 @@ fn connect_then_search_then_disconnect() {
 
     assert!(!a.account_status("soundcloud").unwrap().connected);
 
-    let st = a.account_connect("soundcloud", None).unwrap();
+    let st = a.account_connect("soundcloud", Some("stub_user"), None).unwrap();
     assert!(st.connected);
     assert_eq!(st.display_name.as_deref(), Some("stub_user"));
 
@@ -259,7 +259,7 @@ fn collections_need_login_then_list_likes_first() {
     let dir = TempDir::new();
     let a = adapter(&dir, &[]);
     assert!(a.collections("youtube").unwrap_err().needs_login());
-    a.account_connect("youtube", None).unwrap();
+    a.account_connect("youtube", None, None).unwrap();
     let cols = a.collections("youtube").unwrap();
     assert_eq!(cols[0].id, "LL");
     assert_eq!(cols[0].kind, CollectionKind::Likes);

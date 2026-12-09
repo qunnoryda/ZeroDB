@@ -618,17 +618,18 @@ impl Adapter {
     }
 
     /// Вход в аккаунт: адаптер сам открывает браузер или просит cookies.
+    /// `profile` (протокол 1.3, только SoundCloud) передаётся в параметрах, если задан.
     pub fn account_connect(
         &self,
         service: &str,
+        profile: Option<&str>,
         cancel: Option<&AtomicBool>,
     ) -> Result<AccountStatus, AdapterError> {
-        let v = self.invoke(
-            "adapter.account.connect",
-            json!({"service": service}),
-            TIMEOUT_CONNECT,
-            cancel,
-        )?;
+        let mut params = json!({"service": service});
+        if let Some(profile) = profile {
+            params["profile"] = json!(profile);
+        }
+        let v = self.invoke("adapter.account.connect", params, TIMEOUT_CONNECT, cancel)?;
         parse_result(v)
     }
 

@@ -14,6 +14,8 @@ pub const NOT_FOUND: i64 = -32002;
 pub const NO_METHOD: i64 = -32601;
 pub const UNKNOWN_SERVICE: i64 = -32602;
 pub const GENERAL: i64 = -32000;
+/// Подсказка, если в `adapter.account.connect` для SoundCloud не передан понятный профиль (протокол 1.3).
+const PROFILE_HINT: &str = "Укажите профиль SoundCloud: ссылку вида soundcloud.com/имя или имя пользователя";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RpcError {
@@ -96,8 +98,8 @@ fn capabilities() -> Value {
         "services": [
             {"id": "youtube", "title": "YouTube", "account": true, "search": true,
              "collections": true, "playlists": true},
-            {"id": "soundcloud", "title": "SoundCloud", "account": false, "search": true,
-             "collections": false, "playlists": true},
+            {"id": "soundcloud", "title": "SoundCloud", "account": true, "search": true,
+             "collections": true, "playlists": true},
             {"id": "deezer", "title": "Deezer", "account": false, "search": true,
              "collections": false, "playlists": true},
             {"id": "ytmusic", "title": "YouTube Music", "account": false, "search": true,
@@ -231,21 +233,50 @@ fn download(url: &str, cookie_service: &str, stem: &str) -> Result<Value, RpcErr
     Ok(json!({"file": abs.to_string_lossy(), "ext": ext, "size": size}))
 }
 
-fn check_youtube(params: &Value) -> Result<(), RpcError> {
-    if logic::check_service(params)? != "youtube" {
-        return Err(RpcError::new(NO_METHOD, "у этого сервиса нет входа"));
+/// Сервисы со входом: YouTube (cookies браузера) и SoundCloud (публичный профиль, протокол 1.3).
+/// У остальных — `-32601`.
+fn account_service(params: &Value) -> Result<&'static str, RpcError> {
+    match logic::check_service(params)? {
+        "youtube" => Ok("youtube"),
+        "soundcloud" => Ok("soundcloud"),
+        _ => Err(RpcError::new(NO_METHOD, "у этого сервиса нет входа")),
     }
-    Ok(())
 }
 
 fn account_status(params: &Value) -> Result<Value, RpcError> {
-    check_youtube(params)?;
-    Ok(config::status(&config::load(&config::path()), "youtube"))
+    let service = account_service(params)?;
+    Ok(config::status(&config::load(&config::path()), service))
+}
+
+/// `adapter.account.connect`: YouTube — браузер с cookies; SoundCloud — параметр `profile` (протокол 1.3).
+fn account_connect(params: &Value) -> Result<Value, RpcError> {
+    match account_service(params)? {
+        "soundcloud" => connect_soundcloud(str_field(params, "profile")),
+        _ => connect_youtube(),
+    }
+}
+
+/// Профиль SoundCloud проверяется плоским запросом понравившихся; при успехе сохраняем `{"user": …}`.
+fn connect_soundcloud(profile: &str) -> Result<Value, RpcError> {
+    let user = logic::soundcloud_user(profile).ok_or_else(|| RpcError::new(UNKNOWN_SERVICE, PROFILE_HINT))?;
+    let exe = ytdlp::exe()?;
+    let opts = Opts {
+        flat: true,
+        extra: vec!["--playlist-items".into(), "1".into()],
+        ..Default::default()
+    };
+    if !ytdlp::succeeds(&exe, &logic::cli_args(&opts, &logic::soundcloud_likes_url(&user))) {
+        return Err(RpcError::new(GENERAL, format!("Не нашёл профиль SoundCloud «{user}» или он закрыт")));
+    }
+    let path = config::path();
+    let mut cfg = config::load(&path);
+    config::set_account(&mut cfg, "soundcloud", json!({"user": user}));
+    config::save(&path, &cfg).map_err(|e| RpcError::new(GENERAL, format!("не удалось сохранить настройки: {e}")))?;
+    Ok(config::status(&cfg, "soundcloud"))
 }
 
 /// Пробует браузеры по очереди: первый, из которого yt-dlp прочитал cookies YouTube, сохраняем.
-fn account_connect(params: &Value) -> Result<Value, RpcError> {
-    check_youtube(params)?;
+fn connect_youtube() -> Result<Value, RpcError> {
     let exe = ytdlp::exe()?;
     let deno = ytdlp::deno();
     let path = config::path();
@@ -280,12 +311,29 @@ fn account_disconnect(params: &Value) -> Result<Value, RpcError> {
     Ok(json!({"connected": false}))
 }
 
-/// `adapter.collections` (протокол 1.2): понравившиеся и плейлисты аккаунта YouTube.
-/// Без входа — `-32001`; у SoundCloud коллекций нет — `-32601`.
+/// `adapter.collections` (протокол 1.2): понравившиеся и плейлисты аккаунта YouTube;
+/// SoundCloud (протокол 1.3) — «Лайки» и плейлисты публичного профиля. Без входа — `-32001`;
+/// у остальных сервисов коллекций нет — `-32601`.
 fn collections(params: &Value) -> Result<Value, RpcError> {
-    if logic::check_service(params)? != "youtube" {
-        return Err(RpcError::new(NO_METHOD, "у этого сервиса нет коллекций аккаунта"));
+    match logic::check_service(params)? {
+        "youtube" => youtube_collections(),
+        "soundcloud" => soundcloud_collections(),
+        _ => Err(RpcError::new(NO_METHOD, "у этого сервиса нет коллекций аккаунта")),
     }
+}
+
+fn soundcloud_collections() -> Result<Value, RpcError> {
+    let cfg = config::load(&config::path());
+    let Some(user) = config::account_user(&cfg, "soundcloud") else {
+        return Err(RpcError::new(NEED_LOGIN, "Нужен профиль SoundCloud: подключите его в настройках аккаунтов"));
+    };
+    let exe = ytdlp::exe()?;
+    let opts = Opts { flat: true, ..Default::default() };
+    let sets = parse_output(&ytdlp::run_opts(&exe, &opts, &logic::soundcloud_sets_url(&user))?)?;
+    Ok(json!({"collections": logic::soundcloud_collections(&user, &sets)}))
+}
+
+fn youtube_collections() -> Result<Value, RpcError> {
     let cookies = config::cookie_args(&config::load(&config::path()), "youtube");
     if cookies.is_empty() {
         return Err(RpcError::new(NEED_LOGIN, "Нужен вход в аккаунт YouTube"));
@@ -370,7 +418,7 @@ mod tests {
         assert_eq!(r["result"]["name"], "yt-dlp");
         assert_eq!(r["result"]["protocol"], 1);
         assert_eq!(r["result"]["services"][0]["id"], "youtube");
-        assert_eq!(r["result"]["services"][1]["account"], false);
+        assert_eq!(r["result"]["services"][1]["account"], true);
     }
 
     #[test]
@@ -382,9 +430,14 @@ mod tests {
     }
 
     #[test]
-    fn soundcloud_has_no_account() {
-        let r = handle(r#"{"id":3,"method":"adapter.account.status","params":{"service":"soundcloud"}}"#);
+    fn account_only_for_youtube_and_soundcloud() {
+        let r = handle(r#"{"id":3,"method":"adapter.account.status","params":{"service":"deezer"}}"#);
         assert_eq!(err_code(&r), NO_METHOD);
+        // профиль проверяется до запуска yt-dlp
+        let r = handle(r#"{"id":3,"method":"adapter.account.connect","params":{"service":"soundcloud"}}"#);
+        assert_eq!(err_code(&r), UNKNOWN_SERVICE);
+        let r = handle(r#"{"id":3,"method":"adapter.account.connect","params":{"service":"soundcloud","profile":"https://youtube.com/u"}}"#);
+        assert_eq!(err_code(&r), UNKNOWN_SERVICE);
     }
 
     #[test]
@@ -400,12 +453,12 @@ mod tests {
         let r = handle(r#"{"id":8,"method":"adapter.capabilities"}"#);
         let (yt, sc) = (&r["result"]["services"][0], &r["result"]["services"][1]);
         assert_eq!((yt["collections"].clone(), yt["playlists"].clone()), (json!(true), json!(true)));
-        assert_eq!((sc["collections"].clone(), sc["playlists"].clone()), (json!(false), json!(true)));
+        assert_eq!((sc["collections"].clone(), sc["playlists"].clone()), (json!(true), json!(true)));
     }
 
     #[test]
-    fn collections_only_for_youtube_without_process() {
-        let r = handle(r#"{"id":9,"method":"adapter.collections","params":{"service":"soundcloud"}}"#);
+    fn collections_for_youtube_and_soundcloud_only() {
+        let r = handle(r#"{"id":9,"method":"adapter.collections","params":{"service":"deezer"}}"#);
         assert_eq!(err_code(&r), NO_METHOD);
         let r = handle(r#"{"id":10,"method":"adapter.collections","params":{"service":"vk"}}"#);
         assert_eq!(err_code(&r), UNKNOWN_SERVICE);

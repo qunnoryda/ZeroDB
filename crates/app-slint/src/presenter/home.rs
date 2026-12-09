@@ -7,12 +7,15 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use chrono::{Datelike, Local};
+use core_model::i18n::{tr, trf, trn};
 use core_model::*;
 use slint::{Image, Model, ModelRc, VecModel};
 
+use super::stats::fmt_listened;
 use super::{Presenter, TILE_COVER_PX, artist_counts};
 use crate::artwork::Target;
-use crate::{AppWindow, ArtistData, PlaylistTileData, TrackRowData};
+use crate::{AppWindow, ArtistData, HomeSummaryData, PlaylistTileData, TrackRowData};
 
 /// Плиток песен в свёрнутом разделе.
 const COLLAPSED_SONGS: usize = 5;
@@ -20,6 +23,41 @@ const COLLAPSED_SONGS: usize = 5;
 const EXPANDED_PAGE: usize = 100;
 /// Исполнителей в ряду.
 const HOME_ARTISTS: usize = 20;
+/// Название месяца в именительном падеже (подпись итогов), индекс 0 — январь.
+fn month_nominative(m0: usize) -> String {
+    match m0 {
+        0 => tr("Январь"),
+        1 => tr("Февраль"),
+        2 => tr("Март"),
+        3 => tr("Апрель"),
+        4 => tr("Май"),
+        5 => tr("Июнь"),
+        6 => tr("Июль"),
+        7 => tr("Август"),
+        8 => tr("Сентябрь"),
+        9 => tr("Октябрь"),
+        10 => tr("Ноябрь"),
+        _ => tr("Декабрь"),
+    }
+}
+
+/// Сокращение месяца в родительном падеже (дата релиза), индекс 0 — январь.
+fn month_short_genitive(m0: usize) -> String {
+    match m0 {
+        0 => tr("янв."),
+        1 => tr("февр."),
+        2 => tr("мар."),
+        3 => tr("апр."),
+        4 => tr("мая"),
+        5 => tr("июн."),
+        6 => tr("июл."),
+        7 => tr("авг."),
+        8 => tr("сент."),
+        9 => tr("окт."),
+        10 => tr("нояб."),
+        _ => tr("дек."),
+    }
+}
 
 /// Состояние «Главной». Раскрытие разделов живёт в пределах сеанса.
 pub(super) struct HomeState {
@@ -40,6 +78,16 @@ pub(super) struct HomeState {
     /// Показанные недавние: индексы в `history` (свёрнуто — без повторов, раскрыто — как есть).
     recent_index: Vec<usize>,
     recent: Rc<VecModel<TrackRowData>>,
+    /// «Новые релизы» (2.0): альбомы по позициям плиток, их обложки и модель плиток.
+    release_albums: Vec<OnlineAlbum>,
+    release_covers: Vec<Option<CoverKey>>,
+    releases: Rc<VecModel<PlaylistTileData>>,
+    /// «Давно не слушали» (2.0): записи по позициям, их обложки и модель строк.
+    forgotten_ids: Vec<RecordingId>,
+    forgotten_covers: Vec<Option<CoverKey>>,
+    forgotten: Rc<VecModel<TrackRowData>>,
+    /// Выборка «давно не слушали» уже запрошена в этом сеансе (перевыбор — при новом запуске).
+    forgotten_requested: bool,
 }
 
 impl HomeState {
@@ -58,11 +106,20 @@ impl HomeState {
             liked: Rc::new(VecModel::default()),
             recent_index: Vec::new(),
             recent: Rc::new(VecModel::default()),
+            release_albums: Vec::new(),
+            release_covers: Vec::new(),
+            releases: Rc::new(VecModel::default()),
+            forgotten_ids: Vec::new(),
+            forgotten_covers: Vec::new(),
+            forgotten: Rc::new(VecModel::default()),
+            forgotten_requested: false,
         };
         ui.set_home_playlists(ModelRc::from(state.playlists.clone()));
         ui.set_home_artists(ModelRc::from(state.artists.clone()));
         ui.set_home_liked(ModelRc::from(state.liked.clone()));
         ui.set_home_recent(ModelRc::from(state.recent.clone()));
+        ui.set_home_releases(ModelRc::from(state.releases.clone()));
+        ui.set_home_forgotten(ModelRc::from(state.forgotten.clone()));
         state
     }
 
@@ -134,7 +191,7 @@ impl Presenter {
             .map(|i| {
                 let a = &self.artists[*i];
                 ArtistData {
-                    name: a.name.clone().into(),
+                    name: super::artist_label(&a.name).into(),
                     summary: artist_counts(a.album_count as usize, a.track_count as usize).into(),
                     cover: Image::default(),
                     has_cover: false,
@@ -243,6 +300,81 @@ impl Presenter {
         }));
     }
 
+    // ================================================================= «Главная» 2.0
+
+    /// Экран открыт: итоги и новые релизы запрашиваются заново (релизы — из кеша ядра);
+    /// «давно не слушали» выбирается один раз за сеанс.
+    pub fn home_opened(&mut self) {
+        if !self.home.forgotten_requested {
+            self.home.forgotten_requested = true;
+            self.core.send(UiCommand::Home(HomeCommand::LoadForgotten));
+        }
+        self.core.send(UiCommand::Home(HomeCommand::Open { tz_offset_min: local_offset_min() }));
+    }
+
+    /// «Давно не слушали»: играет очередь из всех строк раздела, с выбранной.
+    pub fn home_play_forgotten(&self, index: usize) {
+        if !self.home.forgotten_ids.is_empty() {
+            self.play_from(self.home.forgotten_ids.clone(), index, false);
+        }
+    }
+
+    /// «Играть все» в «давно не слушали».
+    pub fn home_play_forgotten_all(&self) {
+        self.home_play_forgotten(0);
+    }
+
+    /// Карточка нового релиза: страница альбома, как из поиска онлайн.
+    pub fn home_open_release(&mut self, index: usize) {
+        let Some(album) = self.home.release_albums.get(index).cloned() else { return };
+        self.open_release(album.release, album.artist);
+    }
+
+    /// Ответ ядра на «Главную».
+    pub(super) fn apply_home(&mut self, ui: &AppWindow, e: HomeEvent) {
+        match e {
+            HomeEvent::Overview { month, year } => {
+                let today = Local::now().date_naive();
+                let month_caption = trf("{} {}", &[&month_nominative(today.month0() as usize), &today.year()]);
+                ui.set_home_month(summary_data(month_caption, &month));
+                ui.set_home_year(summary_data(trf("{} год", &[&today.year()]), &year));
+            }
+            HomeEvent::Forgotten { rows } => self.apply_home_forgotten(&rows),
+            HomeEvent::Releases { items } => self.apply_home_releases(items),
+        }
+    }
+
+    fn apply_home_forgotten(&mut self, rows: &[LibraryTrackRow]) {
+        self.artwork.forget_targets(|t| matches!(t, Target::HomeForgotten(_)));
+        let data: Vec<TrackRowData> = rows.iter().map(|t| self.track_row(t)).collect();
+        self.home.forgotten_covers = rows.iter().map(|t| t.cover_key.clone()).collect();
+        self.home.forgotten_ids = rows.iter().map(|t| t.recording_id).collect();
+        self.home.forgotten.set_vec(data);
+    }
+
+    fn apply_home_releases(&mut self, items: Vec<NewRelease>) {
+        // Тот же набор релизов — плитки не пересобираем (обложки уже запрошены).
+        let same = self.home.release_albums.len() == items.len()
+            && self.home.release_albums.iter().zip(&items).all(|(a, n)| a.release.id == n.album.release.id);
+        if same {
+            return;
+        }
+        self.artwork.forget_targets(|t| matches!(t, Target::HomeRelease(_)));
+        let data: Vec<PlaylistTileData> = items
+            .iter()
+            .enumerate()
+            .map(|(i, n)| PlaylistTileData {
+                id: i as i32,
+                name: n.album.release.title.clone().into(),
+                meta: release_meta(&n.album.artist, &n.album.release.release_date, n.days_ago).into(),
+                ..Default::default()
+            })
+            .collect();
+        self.home.release_albums = items.iter().map(|n| n.album.clone()).collect();
+        self.home.release_covers = items.iter().map(|n| n.album.release.cover_key.clone()).collect();
+        self.home.releases.set_vec(data);
+    }
+
     // ================================================================= обложки
 
     /// kind: 0 — плейлист, 1 — исполнитель, 2 — лайкнутая, 3 — недавняя.
@@ -251,6 +383,9 @@ impl Presenter {
             0 => (Target::HomePlaylist(index), self.home.playlists.row_data(index).map(|d| d.has_cover)),
             1 => (Target::HomeArtist(index), self.home.artists.row_data(index).map(|d| d.has_cover)),
             2 => (Target::HomeLiked(index), self.home.liked.row_data(index).map(|d| d.has_cover)),
+            // 4 — новый релиз, 5 — «давно не слушали» (2.0)
+            4 => (Target::HomeRelease(index), self.home.releases.row_data(index).map(|d| d.has_cover)),
+            5 => (Target::HomeForgotten(index), self.home.forgotten.row_data(index).map(|d| d.has_cover)),
             _ => (Target::HomeRecent(index), self.home.recent.row_data(index).map(|d| d.has_cover)),
         };
         if Self::row_has_cover(model_has) {
@@ -268,6 +403,8 @@ impl Presenter {
             Target::HomePlaylist(i) => self.home.playlist_covers.get(i)?.clone(),
             Target::HomeArtist(i) => self.home.artist_covers.get(i)?.clone(),
             Target::HomeLiked(i) => self.favorites.get(i)?.cover_key.clone(),
+            Target::HomeRelease(i) => self.home.release_covers.get(i)?.clone(),
+            Target::HomeForgotten(i) => self.home.forgotten_covers.get(i)?.clone(),
             Target::HomeRecent(i) => {
                 let h = *self.home.recent_index.get(i)?;
                 self.history.get(h)?.track.cover_key.clone()
@@ -300,7 +437,89 @@ impl Presenter {
                     m.set_row_data(i, d);
                 }
             }
+            Target::HomeRelease(i) => {
+                if let Some(mut d) = self.home.releases.row_data(i) {
+                    d.cover = img;
+                    d.has_cover = has;
+                    self.home.releases.set_row_data(i, d);
+                }
+            }
+            Target::HomeForgotten(i) => {
+                if let Some(mut d) = self.home.forgotten.row_data(i) {
+                    d.cover = img;
+                    d.has_cover = has;
+                    self.home.forgotten.set_row_data(i, d);
+                }
+            }
             _ => {}
         }
+    }
+}
+
+/// Локальное смещение UTC в минутах (как в статистике): ядро считает дни по нему.
+fn local_offset_min() -> i32 {
+    Local::now().offset().local_minus_utc() / 60
+}
+
+/// Сводка периода для карточки «Итоги».
+fn summary_data(caption: String, p: &HomePeriod) -> HomeSummaryData {
+    HomeSummaryData {
+        caption: caption.into(),
+        listened: fmt_listened(p.listened_ms).into(),
+        plays: i32::try_from(p.plays).unwrap_or(i32::MAX),
+        top_artist: p.top_artist.as_ref().map(|a| a.name.clone()).unwrap_or_default().into(),
+        top_track: p.top_track.as_ref().map(|t| format!("{} — {}", t.title, t.artist)).unwrap_or_default().into(),
+        empty: p.plays == 0,
+    }
+}
+
+/// Подпись «Исполнитель · дата» на плитке релиза.
+fn release_meta(artist: &str, date: &str, days_ago: i64) -> String {
+    format!("{artist} · {}", release_date_label(date, days_ago))
+}
+
+/// Дата релиза: «сегодня», «вчера», «3 дня назад» (до недели), дальше — «12 нояб.».
+fn release_date_label(date: &str, days_ago: i64) -> String {
+    match days_ago {
+        0 => tr("сегодня"),
+        1 => tr("вчера"),
+        2..=6 => trn(days_ago, "{n} день назад", "{n} дня назад", "{n} дней назад"),
+        _ => match parse_date_days(date) {
+            Some(day) => {
+                let (_, m, d) = civil_from_days(day);
+                trf("{} {}", &[&d, &month_short_genitive((m - 1) as usize)])
+            }
+            None => date.to_owned(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_dates_relative_then_absolute() {
+        assert_eq!(release_date_label("2026-12-09", 0), "сегодня");
+        assert_eq!(release_date_label("2026-12-08", 1), "вчера");
+        assert_eq!(release_date_label("2026-12-06", 3), "3 дня назад");
+        assert_eq!(release_date_label("2026-12-04", 5), "5 дней назад");
+        assert_eq!(release_date_label("2026-11-12", 27), "12 нояб.");
+        assert_eq!(release_date_label("не дата", 30), "не дата");
+    }
+
+    #[test]
+    fn russian_day_forms() {
+        assert_eq!(trn(1, "{n} день", "{n} дня", "{n} дней"), "1 день");
+        assert_eq!(trn(2, "{n} день", "{n} дня", "{n} дней"), "2 дня");
+        assert_eq!(trn(4, "{n} день", "{n} дня", "{n} дней"), "4 дня");
+        assert_eq!(trn(5, "{n} день", "{n} дня", "{n} дней"), "5 дней");
+        assert_eq!(trn(11, "{n} день", "{n} дня", "{n} дней"), "11 дней");
+        assert_eq!(trn(21, "{n} день", "{n} дня", "{n} дней"), "21 день");
+    }
+
+    #[test]
+    fn release_meta_joins_artist_and_date() {
+        assert_eq!(release_meta("Radiohead", "2026-12-06", 3), "Radiohead · 3 дня назад");
     }
 }

@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use core_model::i18n::{tr, trf, trn};
 use core_model::*;
 use slint::{Model, ModelRc, VecModel};
 
@@ -53,10 +54,10 @@ impl Presenter {
             .iter()
             .map(|a| {
                 let (status, kind) = match (&a.error, a.checking) {
-                    (_, true) => ("Проверка…".to_owned(), 3),
-                    (Some(e), _) => (format!("Ошибка: {e}"), 4),
-                    (None, _) if a.services.is_empty() => ("Нет сервисов".to_owned(), 0),
-                    _ => ("Работает".to_owned(), 2),
+                    (_, true) => (tr("Проверка…"), 3),
+                    (Some(e), _) => (trf("Ошибка: {}", &[&e]), 4),
+                    (None, _) if a.services.is_empty() => (tr("Нет сервисов"), 0),
+                    _ => (tr("Работает"), 2),
                 };
                 AdapterData {
                     id: a.adapter_id.clone().into(),
@@ -73,18 +74,18 @@ impl Presenter {
             .flat_map(|a| a.services.iter().filter(|s| s.has_account).map(move |s| (a, s)))
             .map(|(a, s)| {
                 let (state, status, error) = match &s.account {
-                    AccountState::Unknown => (0, "Проверка…".to_owned(), String::new()),
-                    AccountState::NotConnected => (1, "Не подключён".to_owned(), String::new()),
-                    AccountState::Connecting => (2, "Вход…".to_owned(), String::new()),
-                    AccountState::Connected => (3, "Подключён".to_owned(), String::new()),
-                    AccountState::Expired => (4, "Сессия истекла".to_owned(), String::new()),
-                    AccountState::Error(e) => (5, "Ошибка".to_owned(), e.clone()),
+                    AccountState::Unknown => (0, tr("Проверка…"), String::new()),
+                    AccountState::NotConnected => (1, tr("Не подключён"), String::new()),
+                    AccountState::Connecting => (2, tr("Вход…"), String::new()),
+                    AccountState::Connected => (3, tr("Подключён"), String::new()),
+                    AccountState::Expired => (4, tr("Сессия истекла"), String::new()),
+                    AccountState::Error(e) => (5, tr("Ошибка"), e.clone()),
                 };
                 AccountData {
                     adapter_id: a.adapter_id.clone().into(),
                     service: s.service.clone().into(),
                     title: s.title.clone().into(),
-                    via: format!("через адаптер «{}»", a.name).into(),
+                    via: trf("через адаптер «{}»", &[&a.name]).into(),
                     state,
                     status: status.into(),
                     display_name: s.display_name.clone().unwrap_or_default().into(),
@@ -205,13 +206,18 @@ impl Presenter {
                     .into_iter()
                     .map(|c| CollectionData {
                         id: c.id.into(),
-                        title: c.title.into(),
+                        title: match c.title.as_str() {
+                            "Лайки" => tr("Лайки"),
+                            "Понравившиеся" => tr("Понравившиеся"),
+                            _ => c.title,
+                        }
+                        .into(),
                         likes: c.likes,
-                        count_text: c.count.map(|n| format!("{n} треков")).unwrap_or_default().into(),
+                        count_text: c.count.map(|n| trn(n as i64, "{n} трек", "{n} трека", "{n} треков")).unwrap_or_default().into(),
                     })
                     .collect();
                 if rows.is_empty() {
-                    ui.set_svc_import_status("В аккаунте нет плейлистов.".into());
+                    ui.set_svc_import_status(tr("В аккаунте нет плейлистов.").into());
                 }
                 self.adapters.collections.set_vec(rows);
             }
@@ -224,7 +230,7 @@ impl Presenter {
             AdapterImportState::Started => {
                 ui.set_svc_import_busy(true);
                 ui.set_svc_import_error("".into());
-                ui.set_svc_import_status("Загружаю плейлист… большие плейлисты — до двух минут.".into());
+                ui.set_svc_import_status(tr("Загружаю плейлист… большие плейлисты — до двух минут.").into());
             }
             AdapterImportState::Done { playlist_id, title, count } => {
                 ui.set_svc_import_busy(false);
@@ -233,12 +239,12 @@ impl Presenter {
                 ui.set_svc_import_open(false);
                 self.open_playlist(playlist_id.0 as i32);
                 ui.set_page(11);
-                self.show_playlist_notice(ui, format!("Импортировано: «{title}», {count} треков"));
+                self.show_playlist_notice(ui, trf("Импортировано: «{}», {}", &[&title, &trn(count as i64, "{n} трек", "{n} трека", "{n} треков")]));
             }
             AdapterImportState::Failed { message } => {
                 ui.set_svc_import_busy(false);
                 ui.set_svc_import_status("".into());
-                ui.set_svc_import_error(format!("Не получилось: {message}").into());
+                ui.set_svc_import_error(trf("Не получилось: {}", &[&message]).into());
             }
         }
     }
@@ -260,7 +266,13 @@ impl Presenter {
     }
 
     pub fn account_connect(&self, adapter_id: String, service: String) {
-        self.send_adapters(AdapterCommand::Connect { adapter_id, service });
+        self.send_adapters(AdapterCommand::Connect { adapter_id, service, profile: None });
+    }
+
+    /// Вход в SoundCloud: профиль (ссылка или имя) из диалога в Настройках (протокол 1.3).
+    pub fn account_connect_profile(&self, adapter_id: String, service: String, profile: String) {
+        let profile = profile.trim().to_owned();
+        self.send_adapters(AdapterCommand::Connect { adapter_id, service, profile: Some(profile) });
     }
 
     pub fn account_cancel(&self, adapter_id: String, service: String) {

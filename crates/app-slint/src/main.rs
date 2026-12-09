@@ -9,6 +9,8 @@ mod background;
 mod lyrics;
 mod media_controls;
 mod presenter;
+mod i18n;
+mod shell;
 #[cfg(windows)]
 mod tray;
 mod updater;
@@ -20,6 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use audio::{AudioEngine, AudioEvent, AudioState, EngineConfig, PauseReason};
+use core_model::i18n::{tr, trf};
 use core_model::*;
 use phono_core::{CoreConfig, PlayerEvent, PlayerPort};
 use providers::covers::CoverStore;
@@ -136,9 +139,11 @@ fn init_log(dir: &Path) {
 fn main() -> anyhow::Result<()> {
     let dir = data_dir();
     let instance_key = instance_key(&dir);
-    // Уже работает (например, свёрнута в трей) — показываем её окно вместо второй копии.
+    // Файлы и папки из командной строки (Проводник → «Открыть с помощью ZeroDB»).
+    let open_args: Vec<String> = std::env::args().skip(1).filter(|a| Path::new(a).exists()).collect();
+    // Уже работает (например, свёрнута в трей) — показываем её окно (и отдаём ей файлы) вместо второй копии.
     #[cfg(windows)]
-    if tray::signal_running_instance(&instance_key) {
+    if tray::signal_running_instance(&instance_key, &open_args) {
         return Ok(());
     }
     // после проверки: вторая копия не должна обнулять журнал работающей
@@ -159,8 +164,30 @@ fn main() -> anyhow::Result<()> {
         })
         .select()?;
 
+    // Язык нужен до запуска ядра (его сообщения тоже переводятся) и до первых надписей.
+    let language_file = dir.join("language.txt");
+    let language_setting = std::fs::read_to_string(&language_file).unwrap_or_default().trim().to_string();
+    core_model::i18n::set_current(i18n::language_from_setting(&language_setting));
+
     let covers_dir = dir.join("cache").join("covers");
     let ui = AppWindow::new()?;
+    i18n::set_language(i18n::language_from_setting(&language_setting));
+    ui.set_language_index(match language_setting.as_str() {
+        "ru" => 1,
+        "en" => 2,
+        _ => 0,
+    });
+    ui.on_language_changed(move |index| {
+        let value = match index {
+            1 => "ru",
+            2 => "en",
+            _ => "auto",
+        };
+        if let Err(e) = std::fs::write(&language_file, value) {
+            log::warn!("язык не сохранён: {e}");
+        }
+        i18n::set_language(i18n::language_from_setting(value));
+    });
     ui.set_cache_path(dir.join("cache").join("audio").to_string_lossy().into_owned().into());
 
     // ---------- аудио
@@ -214,6 +241,12 @@ fn main() -> anyhow::Result<()> {
     core.send(UiCommand::Library(LibraryCommand::ListHistory { limit: 500 }));
     core.send(UiCommand::Library(LibraryCommand::ListArtists));
     core.send(UiCommand::Playlist(PlaylistCommand::List));
+    core.send(UiCommand::Smart(SmartCommand::List));
+    if !open_args.is_empty() {
+        with_presenter(move |p| p.open_external(open_args));
+    }
+    #[cfg(windows)]
+    tray::set_open_handler(|paths| with_presenter(move |p| p.open_external(paths)));
 
     // ---------- свёрнутое окно: ядро молчит, обложки освобождаются
     let minimized = Cell::new(false);
@@ -223,6 +256,11 @@ fn main() -> anyhow::Result<()> {
         // Окно вернулось из фона: Windows мог выбросить содержимое окна, а softbuffer
         // сообщает «старый кадр цел», и рендерер рисует только изменения — то есть ничего.
         // Делаем всё окно «грязным», чтобы следующий кадр был полным.
+        if let WindowEvent::DroppedFile(path) = event {
+            let path = path.to_string_lossy().into_owned();
+            with_presenter(move |p| p.file_dropped(path));
+            return EventResult::Propagate;
+        }
         if matches!(event, WindowEvent::Focused(true) | WindowEvent::Occluded(false)) {
             force_full_repaint(&ui_weak);
         }
@@ -339,9 +377,9 @@ fn wire_callbacks(ui: &AppWindow) {
     // Адаптеры и аккаунты
     ui.on_adapter_install_requested(|| {
         let picked = rfd::FileDialog::new()
-            .set_title("Файл адаптера")
-            .add_filter("Адаптеры", &["exe", "py", "cmd", "bat", "ps1"])
-            .add_filter("Все файлы", &["*"])
+            .set_title(tr("Файл адаптера"))
+            .add_filter(tr("Адаптеры"), &["exe", "py", "cmd", "bat", "ps1"])
+            .add_filter(tr("Все файлы"), &["*"])
             .pick_file();
         if let Some(path) = picked {
             let path = path.to_string_lossy().into_owned();
@@ -351,6 +389,9 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_adapter_remove(|id| with_presenter(move |p| p.adapter_remove(id.to_string())));
     ui.on_adapter_refresh(|id| with_presenter(move |p| p.adapter_refresh(id.to_string())));
     ui.on_account_connect(|a, s| with_presenter(move |p| p.account_connect(a.to_string(), s.to_string())));
+    ui.on_account_connect_profile(|a, s, prof| {
+        with_presenter(move |p| p.account_connect_profile(a.to_string(), s.to_string(), prof.to_string()))
+    });
     ui.on_account_cancel(|a, s| with_presenter(move |p| p.account_cancel(a.to_string(), s.to_string())));
     ui.on_account_disconnect(|a, s| with_presenter(move |p| p.account_disconnect(a.to_string(), s.to_string())));
     // «Главная»
@@ -361,6 +402,10 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_home_play_liked(|i| with_presenter(move |p| p.home_play_liked(i as usize)));
     ui.on_home_play_recent(|i| with_presenter(move |p| p.home_play_recent(i as usize)));
     ui.on_home_play_playlist(|id| with_presenter(move |p| p.home_play_playlist(id)));
+    ui.on_home_opened(|| with_presenter(|p| p.home_opened()));
+    ui.on_home_play_forgotten(|i| with_presenter(move |p| p.home_play_forgotten(i as usize)));
+    ui.on_home_play_forgotten_all(|| with_presenter(|p| p.home_play_forgotten_all()));
+    ui.on_home_open_release(|i| with_presenter(move |p| p.home_open_release(i as usize)));
     ui.on_request_home_cover(|kind, i| with_presenter(move |p| p.request_home_cover(kind, i as usize)));
     ui.on_play_favorites(|shuffle| with_presenter(move |p| p.play_favorites(shuffle)));
     ui.on_request_favorite_cover(|i| with_presenter(move |p| p.request_favorite_cover(i as usize)));
@@ -376,6 +421,8 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_request_artist_cover(|i| with_presenter(move |p| p.request_artist_cover(i as usize)));
     ui.on_request_artist_album_cover(|i| with_presenter(move |p| p.request_artist_album_cover(i as usize)));
     ui.on_request_artist_track_cover(|i| with_presenter(move |p| p.request_artist_track_cover(i as usize)));
+    // радио от исполнителя (страница исполнителя) и от трека (меню «⋯»)
+    ui.on_start_radio_artist(|name| send(UiCommand::StartRadio { seed: RadioSeed::Artist { name: name.to_string() } }));
     ui.on_play_artist(|shuffle| with_presenter(move |p| p.play_artist(shuffle)));
     ui.on_play_artist_track(|i| with_presenter(move |p| p.play_artist_track(i as usize)));
     ui.on_play_online_top(|i| with_presenter(move |p| p.play_online_top(i as usize)));
@@ -453,12 +500,72 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_queue_clear(|| send(UiCommand::ClearQueue { keep_active: true }));
 
     ui.on_add_folder(|| {
-        if let Some(dir) = rfd::FileDialog::new().set_title("Папка с музыкой").pick_folder() {
+        if let Some(dir) = rfd::FileDialog::new().set_title(tr("Папка с музыкой")).pick_folder() {
             send(UiCommand::Library(LibraryCommand::AddRoot { path: dir.to_string_lossy().into_owned() }));
         }
     });
     ui.on_remove_folder(|path| send(UiCommand::Library(LibraryCommand::RemoveRoot { path: path.to_string() })));
     ui.on_rescan(|| send(UiCommand::Library(LibraryCommand::Rescan)));
+    // ---------- фонотека 1.4
+    ui.on_track_sort_picked(|i| with_presenter(move |p| p.track_sort_picked(i.max(0) as usize)));
+    ui.on_watch_folders_changed(|on| send(UiCommand::Library(LibraryCommand::SetWatchFolders { enabled: on })));
+    ui.on_problems_refresh(|| with_presenter(|p| p.problems_refresh()));
+    ui.on_stats_opened(|| with_presenter(|p| p.stats_opened()));
+    ui.on_stats_period_picked(|i| with_presenter(move |p| p.stats_period_picked(i)));
+    ui.on_stats_play_track(|id| with_presenter(move |p| p.stats_play(id)));
+    ui.on_problem_reveal(|path| with_presenter(move |p| p.problem_reveal(path.to_string())));
+    ui.on_problem_trash(|path| with_presenter(move |p| p.problem_trash(path.to_string())));
+    ui.on_tag_save(|| with_presenter(|p| p.tag_save()));
+    ui.on_edit_album_tags(|| with_presenter(|p| p.edit_album_tags()));
+    ui.on_drop_action(|a| with_presenter(move |p| p.drop_action(a)));
+    ui.on_tag_choose_cover(|| {
+        let picked = rfd::FileDialog::new()
+            .set_title(tr("Картинка для обложки"))
+            .add_filter(tr("Картинки"), &["jpg", "jpeg", "png", "webp", "gif", "bmp"])
+            .pick_file();
+        if let Some(path) = picked {
+            let path = path.to_string_lossy().into_owned();
+            with_presenter(move |p| p.tag_cover_chosen(path));
+        }
+    });
+    ui.on_backup_export(|| {
+        let name = trf("ZeroDB-копия-{}.json", &[&chrono::Local::now().format("%Y-%m-%d")]);
+        let picked = rfd::FileDialog::new()
+            .set_title(tr("Сохранить резервную копию"))
+            .set_file_name(name)
+            .add_filter(tr("Резервная копия ZeroDB"), &["json"])
+            .save_file();
+        if let Some(path) = picked {
+            let path = path.to_string_lossy().into_owned();
+            with_presenter(move |p| p.backup_export(path));
+        }
+    });
+    ui.on_backup_import(|| {
+        let picked = rfd::FileDialog::new()
+            .set_title(tr("Восстановить из резервной копии"))
+            .add_filter(tr("Резервная копия ZeroDB"), &["json"])
+            .pick_file();
+        if let Some(path) = picked {
+            let path = path.to_string_lossy().into_owned();
+            with_presenter(move |p| p.backup_import(path));
+        }
+    });
+    let actions = ui.global::<LibraryActions>();
+    actions.on_rate(|id, n| with_presenter(move |p| p.rate(i64::from(id), n)));
+    actions.on_edit_tags(|id| with_presenter(move |p| p.edit_tags(i64::from(id))));
+    actions.on_start_radio(|id| send(UiCommand::StartRadio { seed: RadioSeed::Track { recording_id: RecordingId(i64::from(id)) } }));
+    actions.on_rating_of(|id| {
+        PRESENTER
+            .with(|cell| cell.try_borrow().ok().and_then(|p| (*p).as_ref().map(|p| p.rating_of(i64::from(id)))))
+            .unwrap_or(-1)
+    });
+    // Текст песни: смещение, меню «⋯», «Свой текст» (состояние и подписи — в Rust)
+    let lyrics = ui.global::<LyricsActions>();
+    lyrics.on_offset_step(|ms| with_presenter(move |p| p.lyrics_offset_step(ms)));
+    lyrics.on_offset_reset(|| with_presenter(|p| p.lyrics_offset_reset()));
+    lyrics.on_menu_open(|| with_presenter(|p| p.lyrics_menu_open()));
+    lyrics.on_menu_picked(|i| with_presenter(move |p| p.lyrics_menu_pick(i)));
+    lyrics.on_paste_save(|text| with_presenter(move |p| p.lyrics_paste_save(text.to_string())));
     ui.on_online_metadata_changed(|on| with_presenter(move |p| p.online_metadata_changed(on)));
     ui.on_refresh_metadata(|id| with_presenter(move |p| p.refresh_metadata(id)));
     // Позиция из таймера окна: подсвечивает строку текста песни (меняется только при смене строки).
@@ -467,6 +574,13 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_reduce_motion_changed(|_| with_presenter(|p| p.reduce_motion_changed()));
     ui.on_discord_presence_changed(|on| with_presenter(move |p| p.discord_presence_changed(on)));
     ui.on_check_updates_changed(|on| with_presenter(move |p| p.check_updates_changed(on)));
+    // ListenBrainz (1.5): токен уходит ядру, в интерфейсе не хранится
+    ui.on_lb_connect(|token| {
+        let token = token.to_string();
+        with_presenter(move |p| p.scrobble_connect(token))
+    });
+    ui.on_lb_enabled_changed(|on| with_presenter(move |p| p.scrobble_enabled_changed(on)));
+    ui.on_lb_disconnect(|| with_presenter(|p| p.scrobble_disconnect()));
     ui.on_update_check(|| with_presenter(|p| p.check_updates_now(true)));
     ui.on_update_install(|| with_presenter(|p| p.install_update()));
     ui.on_update_notes(|| with_presenter(|p| p.open_update_notes()));
@@ -530,9 +644,9 @@ fn wire_callbacks(ui: &AppWindow) {
         let stem: String = name.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { '_' } else { c }).collect();
         let stem = stem.trim().trim_end_matches('.');
         let picked = rfd::FileDialog::new()
-            .set_title("Экспорт плейлиста")
-            .set_file_name(format!("{}.m3u8", if stem.is_empty() { "Плейлист" } else { stem }))
-            .add_filter("Плейлист M3U8", &["m3u8", "m3u"])
+            .set_title(tr("Экспорт плейлиста"))
+            .set_file_name(format!("{}.m3u8", if stem.is_empty() { tr("Плейлист") } else { stem.to_string() }))
+            .add_filter(tr("Плейлист M3U8"), &["m3u8", "m3u"])
             .save_file();
         if let Some(path) = picked {
             let path = path.to_string_lossy().into_owned();
@@ -562,9 +676,9 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_add_search_to_playlist(|i, pid| with_presenter(move |p| p.add_search_to_playlist(i, pid)));
     ui.on_import_choose_file(|| {
         let picked = rfd::FileDialog::new()
-            .set_title("Файл плейлиста")
-            .add_filter("Плейлисты", &["m3u", "m3u8", "xspf", "csv", "txt"])
-            .add_filter("Все файлы", &["*"])
+            .set_title(tr("Файл плейлиста"))
+            .add_filter(tr("Плейлисты"), &["m3u", "m3u8", "xspf", "csv", "txt"])
+            .add_filter(tr("Все файлы"), &["*"])
             .pick_file();
         if let Some(path) = picked {
             let path = path.to_string_lossy().into_owned();

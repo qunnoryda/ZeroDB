@@ -10,10 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result, anyhow};
-use core_model::{CoverKey, ScannedTrack};
+use core_model::{CoverKey, ScannedTrack, TagEdit, TagFields};
+use lofty::config::WriteOptions;
 use lofty::file::{FileType, TaggedFileExt};
-use lofty::picture::PictureType;
+use lofty::picture::{Picture, PictureType};
 use lofty::prelude::*;
+use lofty::tag::items::Timestamp;
+use lofty::tag::Tag;
 use walkdir::{DirEntry, WalkDir};
 
 use crate::covers::CoverStore;
@@ -46,6 +49,18 @@ pub fn scan_root(
     known: &HashMap<String, (u64, i64)>,
     covers: &CoverStore,
     on_track: &mut dyn FnMut(ScannedTrack),
+    cancel: &AtomicBool,
+) -> Result<(ScanStats, HashSet<String>)> {
+    scan_root_reporting(root, known, covers, on_track, &mut |_, _| {}, cancel)
+}
+
+/// Как `scan_root`, но сообщает о файлах, которые не удалось прочитать: `on_failed(путь, причина)`.
+pub fn scan_root_reporting(
+    root: &Path,
+    known: &HashMap<String, (u64, i64)>,
+    covers: &CoverStore,
+    on_track: &mut dyn FnMut(ScannedTrack),
+    on_failed: &mut dyn FnMut(&str, &str),
     cancel: &AtomicBool,
 ) -> Result<(ScanStats, HashSet<String>)> {
     let mut stats = ScanStats::default();
@@ -87,6 +102,7 @@ pub fn scan_root(
             Ok(m) => m,
             Err(err) => {
                 log::warn!("метаданные {path}: {err}");
+                on_failed(&path, &err.to_string());
                 stats.failed += 1;
                 seen.insert(path);
                 continue;
@@ -114,6 +130,7 @@ pub fn scan_root(
             }
             Err(err) => {
                 log::warn!("не удалось прочитать теги {path}: {err:#}");
+                on_failed(&path, &format!("файл повреждён или формат не распознан ({})", err.root_cause()));
                 stats.failed += 1;
             }
         }
@@ -125,6 +142,91 @@ pub fn scan_root(
         return Err(anyhow!("часть папок недоступна ({walk_errors}); удаление пропущенных треков отложено"));
     }
     Ok((stats, seen))
+}
+
+/// Текущие теги файла для редактора (пустые строки, если тега нет).
+pub fn read_tag_fields(path: &Path) -> Result<TagFields> {
+    let tagged = lofty::read_from_path(path).with_context(|| format!("разбор {}", path.display()))?;
+    let mut f = TagFields::default();
+    if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
+        f.title = tag.title().map(|s| s.into_owned()).unwrap_or_default();
+        f.artist = tag.artist().map(|s| s.into_owned()).unwrap_or_default();
+        f.album = tag.album().map(|s| s.into_owned()).unwrap_or_default();
+        f.album_artist = tag.get_string(ItemKey::AlbumArtist).unwrap_or_default().to_owned();
+        f.year = tag.date().map(|d| d.year.to_string()).unwrap_or_default();
+        f.genre = tag.genre().map(|s| s.into_owned()).unwrap_or_default();
+        f.track_no = tag.track().map(|n| n.to_string()).unwrap_or_default();
+    }
+    Ok(f)
+}
+
+/// Записывает правку тегов в файл (основной тег формата; создаётся, если его нет).
+/// Поля `None` не трогаются, пустая строка удаляет поле. Обложка заменяет переднюю.
+pub fn write_tags(path: &Path, edit: &TagEdit) -> Result<()> {
+    let cover = match &edit.cover_path {
+        Some(p) => {
+            let mut file = std::fs::File::open(p).with_context(|| format!("картинка {p}"))?;
+            let mut pic = Picture::from_reader(&mut file).map_err(|e| anyhow!("картинка {p}: {e}"))?;
+            pic.set_pic_type(PictureType::CoverFront);
+            Some(pic)
+        }
+        None => None,
+    };
+    let year = match edit.year.as_deref().map(str::trim) {
+        Some("") => Some(None),
+        Some(y) => Some(Some(y.parse::<u16>().map_err(|_| anyhow!("год должен быть числом: {y}"))?)),
+        None => None,
+    };
+    let track_no = match edit.track_no.as_deref().map(str::trim) {
+        Some("") => Some(None),
+        Some(n) => Some(Some(n.parse::<u32>().map_err(|_| anyhow!("номер трека должен быть числом: {n}"))?)),
+        None => None,
+    };
+
+    let mut tagged = lofty::read_from_path(path).with_context(|| format!("разбор {}", path.display()))?;
+    if tagged.primary_tag().is_none() {
+        let tag_type = tagged.primary_tag_type();
+        tagged.insert_tag(Tag::new(tag_type));
+    }
+    let tag = tagged.primary_tag_mut().ok_or_else(|| anyhow!("формат не поддерживает теги"))?;
+
+    fn text(tag: &mut Tag, value: &Option<String>, set: fn(&mut Tag, String), remove: fn(&mut Tag)) {
+        match value.as_deref().map(str::trim) {
+            Some("") => remove(tag),
+            Some(v) => set(tag, v.to_owned()),
+            None => {}
+        }
+    }
+    text(tag, &edit.title, |t, v| t.set_title(v), |t| t.remove_title());
+    text(tag, &edit.artist, |t, v| t.set_artist(v), |t| t.remove_artist());
+    text(tag, &edit.album, |t, v| t.set_album(v), |t| t.remove_album());
+    text(tag, &edit.genre, |t, v| t.set_genre(v), |t| t.remove_genre());
+    text(
+        tag,
+        &edit.album_artist,
+        |t, v| {
+            t.insert_text(ItemKey::AlbumArtist, v);
+        },
+        |t| t.remove_key(ItemKey::AlbumArtist),
+    );
+    match year {
+        Some(Some(y)) => tag.set_date(Timestamp { year: y, ..Timestamp::default() }),
+        Some(None) => tag.remove_date(),
+        None => {}
+    }
+    match track_no {
+        Some(Some(n)) => tag.set_track(n),
+        Some(None) => tag.remove_track(),
+        None => {}
+    }
+    if let Some(pic) = cover {
+        tag.remove_picture_type(PictureType::CoverFront);
+        tag.push_picture(pic);
+    }
+    tagged
+        .save_to_path(path, WriteOptions::default())
+        .with_context(|| format!("запись {}", path.display()))?;
+    Ok(())
 }
 
 /// Читает теги, техданные и обложку одного файла.

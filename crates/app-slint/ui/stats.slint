@@ -1,0 +1,315 @@
+// Экран «Статистика» (page 15): переключатель периода, карточки сводки, график за 7 дней,
+// топ треков (клик — играет) и топ исполнителей (клик — страница исполнителя).
+
+import { StatsDayData, StatsTrackData, StatsArtistData } from "types.slint";
+import { Palette, Layout, Type, Motion, Fmt } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, EmptyState, DirectScrollView } from "components.slint";
+import { TopBar } from "screens.slint";
+
+export component StatsScreen inherits Rectangle {
+    // 0 Неделя, 1 Месяц, 2 Год, 3 Всё время
+    in property <int> period: 0;
+    in property <string> listened;
+    in property <int> plays-count: 0;
+    in property <bool> empty: true;
+    in property <[StatsDayData]> days;
+    in property <[StatsTrackData]> tracks;
+    in property <[StatsArtistData]> artists;
+    callback period-picked(int);
+    callback play-track(int);
+    callback open-artist(string);
+
+    background: Palette.canvas;
+    clip: true;
+
+    // раскладка прокрутки, px: карточки, график, заголовки разделов, строки топов
+    property <length> cards-y: 16px;
+    property <length> card-h: 96px;
+    property <length> chart-y: root.cards-y + root.card-h + 16px;
+    property <length> chart-h: 200px;
+    property <length> sections-y: root.chart-y + root.chart-h + 24px;
+    property <length> rows-y: root.sections-y + 40px;
+    property <length> row-h: 48px;
+    property <length> half-w: (root.width - 48px - 16px) / 2;
+
+    VerticalLayout {
+        TopBar {
+            title: @tr("Статистика");
+            subtitle: root.empty ? "" : @tr("Прослушивания от 30 секунд");
+        }
+
+        // панель периодов 52
+        Rectangle {
+            height: Layout.toolbar-h;
+            background: Palette.canvas;
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                spacing: 8px;
+                alignment: start;
+                for label[i] in [@tr("Неделя"), @tr("Месяц"), @tr("Год"), @tr("Всё время")] : Button {
+                    text: label;
+                    kind: i == root.period ? 0 : 2;
+                    base: Palette.canvas;
+                    width: 120px;
+                    clicked => { root.period-picked(i); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+
+        if root.empty : EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.bar-chart;
+            title: @tr("Пока нечего показать — послушайте что-нибудь");
+            body: @tr("В статистику попадают прослушивания от 30 секунд");
+        }
+
+        if !root.empty : DirectScrollView {
+            changed content-y => { Motion.scroll-tick += 1; }
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            content-width: root.width;
+            content-height: Math.max(root.height, root.rows-y + Math.max(root.tracks.length, root.artists.length) * root.row-h + 24px);
+
+            // карточка времени прослушивания
+            Rectangle {
+                x: 24px;
+                y: root.cards-y;
+                width: root.half-w;
+                height: root.card-h;
+                background: Palette.surface;
+                border-radius: Layout.radius-m;
+                border-width: 1px;
+                border-color: Palette.rule;
+                VerticalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: @tr("Время прослушивания");
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                    }
+                    Text {
+                        text: root.listened;
+                        color: Palette.text;
+                        font-size: Type.h2;
+                        font-weight: Type.semibold;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // карточка числа прослушиваний
+            Rectangle {
+                x: 24px + root.half-w + 16px;
+                y: root.cards-y;
+                width: root.half-w;
+                height: root.card-h;
+                background: Palette.surface;
+                border-radius: Layout.radius-m;
+                border-width: 1px;
+                border-color: Palette.rule;
+                VerticalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: @tr("Прослушиваний");
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                    }
+                    Text {
+                        text: "\{root.plays-count}";
+                        color: Palette.text;
+                        font-size: Type.h2;
+                        font-weight: Type.semibold;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // график: последние 7 локальных дней, столбики по доле от самого большого дня
+            Rectangle {
+                x: 24px;
+                y: root.chart-y;
+                width: root.width - 48px;
+                height: root.chart-h;
+                background: Palette.surface;
+                border-radius: Layout.radius-m;
+                border-width: 1px;
+                border-color: Palette.rule;
+
+                Text {
+                    x: 16px;
+                    y: 12px;
+                    text: @tr("Последние 7 дней");
+                    color: Palette.text;
+                    font-size: Type.body;
+                    font-weight: Type.semibold;
+                }
+
+                plot := Rectangle {
+                    x: 16px;
+                    y: 40px;
+                    width: parent.width - 32px;
+                    height: parent.height - 72px;
+                    for day[i] in root.days : Rectangle {
+                        x: i * plot.width / 7;
+                        width: plot.width / 7;
+                        height: plot.height;
+                        property <length> bar-h: day.ratio > 0 ? Math.max(3px, (plot.height - 22px) * day.ratio) : 0px;
+                        Rectangle {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            y: parent.height - parent.bar-h;
+                            height: parent.bar-h;
+                            border-radius: Layout.radius-s;
+                            background: Palette.accent;
+                        }
+                        Text {
+                            x: 0;
+                            width: parent.width;
+                            y: parent.height - parent.bar-h - 20px;
+                            height: 18px;
+                            text: day.value;
+                            color: Palette.secondary;
+                            font-size: Type.cap;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                for day[i] in root.days : Text {
+                    x: plot.x + i * plot.width / 7;
+                    y: parent.height - 28px;
+                    width: plot.width / 7;
+                    height: 20px;
+                    text: day.label;
+                    horizontal-alignment: center;
+                    color: i == 6 ? Palette.text : Palette.secondary;
+                    font-size: Type.cap;
+                    font-weight: i == 6 ? Type.semibold : Type.regular;
+                }
+            }
+
+            Text {
+                x: 24px;
+                y: root.sections-y;
+                width: root.half-w;
+                height: 32px;
+                text: @tr("Топ треков");
+                color: Palette.text;
+                font-size: Type.h3;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+            Text {
+                x: 24px + root.half-w + 16px;
+                y: root.sections-y;
+                width: root.half-w;
+                height: 32px;
+                text: @tr("Топ исполнителей");
+                color: Palette.text;
+                font-size: Type.h3;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+
+            // топ треков: клик — играет этот трек
+            for t[i] in root.tracks : Rectangle {
+                x: 24px;
+                y: root.rows-y + i * root.row-h;
+                width: root.half-w;
+                height: root.row-h;
+                border-radius: Layout.radius-s;
+                background: t-area.has-hover ? Palette.hover : transparent;
+                t-area := TouchArea {
+                    clicked => { root.play-track(t.recording-id); }
+                }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 12px;
+                    spacing: 12px;
+                    Text {
+                        width: 28px;
+                        text: t.rank;
+                        color: Palette.secondary;
+                        font-size: Type.body;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text {
+                            text: t.title;
+                            color: Palette.text;
+                            font-size: Type.body;
+                            font-weight: Type.semibold;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: t.artist;
+                            color: Palette.secondary;
+                            font-size: Type.cap;
+                            overflow: elide;
+                        }
+                    }
+                    Text {
+                        text: @tr("{n} прослушивание" | "{n} прослушиваний" % t.plays);
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // топ исполнителей: клик — страница исполнителя
+            for a[i] in root.artists : Rectangle {
+                x: 24px + root.half-w + 16px;
+                y: root.rows-y + i * root.row-h;
+                width: root.half-w;
+                height: root.row-h;
+                border-radius: Layout.radius-s;
+                background: a-area.has-hover ? Palette.hover : transparent;
+                a-area := TouchArea {
+                    clicked => { root.open-artist(a.name); }
+                }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 12px;
+                    spacing: 12px;
+                    Text {
+                        width: 28px;
+                        text: a.rank;
+                        color: Palette.secondary;
+                        font-size: Type.body;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: a.name;
+                        color: Palette.text;
+                        font-size: Type.body;
+                        font-weight: Type.semibold;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: @tr("{n} прослушивание" | "{n} прослушиваний" % a.plays);
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

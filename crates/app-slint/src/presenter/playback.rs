@@ -3,6 +3,7 @@
 use std::rc::Rc;
 use std::time::Instant;
 
+use core_model::i18n::tr;
 use core_model::*;
 use slint::{ModelRc, SharedString, VecModel};
 
@@ -13,7 +14,6 @@ use crate::AppWindow;
 pub(super) const SPEEDS: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 /// Минуты таймера сна для первых пунктов меню; дальше «После этого трека» и «Выключить».
 const SLEEP_MINUTES: [u32; 5] = [15, 30, 45, 60, 90];
-const DEFAULT_DEVICE: &str = "Системное по умолчанию";
 
 #[derive(Default)]
 pub(super) struct PlaybackExtras {
@@ -60,7 +60,7 @@ impl Presenter {
             Some((SleepTimer::At { remaining_ms }, at)) => {
                 countdown(remaining_ms.saturating_sub(at.elapsed().as_millis() as u64))
             }
-            Some((SleepTimer::EndOfTrack, _)) => "после трека".to_owned(),
+            Some((SleepTimer::EndOfTrack, _)) => tr("после трека"),
             None => String::new(),
         };
         ui.set_sleep_active(self.extras.sleep.is_some());
@@ -139,7 +139,7 @@ impl Presenter {
     }
 
     fn show_devices(&self, ui: &AppWindow) {
-        let names: Vec<SharedString> = std::iter::once(DEFAULT_DEVICE.to_owned())
+        let names: Vec<SharedString> = std::iter::once(tr("Системное по умолчанию"))
             .chain(self.extras.devices.iter().cloned())
             .map(SharedString::from)
             .collect();

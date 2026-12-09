@@ -171,18 +171,15 @@ export global Fmt {
 
     // «3 трека», «1 альбом» (число и слово)
     pure public function tracks-label(n: int) -> string {
-        let word = plural(n, "трек", "трека", "треков");
-        return "\{n} \{word}";
+        return @tr("{n} трек" | "{n} треков" % n);
     }
 
     pure public function albums-label(n: int) -> string {
-        let word = plural(n, "альбом", "альбома", "альбомов");
-        return "\{n} \{word}";
+        return @tr("{n} альбом" | "{n} альбомов" % n);
     }
 
     pure public function artists-label(n: int) -> string {
-        let word = plural(n, "исполнитель", "исполнителя", "исполнителей");
-        return "\{n} \{word}";
+        return @tr("{n} исполнитель" | "{n} исполнителей" % n);
     }
 
     // Число с пробелами-разрядами: 1240 -> "1 240"

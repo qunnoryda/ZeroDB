@@ -84,7 +84,8 @@ pub enum AdapterCommand {
     /// Перечитать возможности и состояние аккаунтов.
     Refresh { adapter_id: String },
     /// Войти в аккаунт сервиса (после предупреждения о рисках в UI). Таймаут 300 с.
-    Connect { adapter_id: String, service: String },
+    /// `profile` — профиль SoundCloud (ссылка или имя, протокол 1.3); для остальных — None.
+    Connect { adapter_id: String, service: String, profile: Option<String> },
     CancelConnect { adapter_id: String, service: String },
     Disconnect { adapter_id: String, service: String },
     /// Лайки и плейлисты аккаунта: придёт `CoreEvent::AdapterCollections`.

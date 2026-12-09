@@ -17,7 +17,7 @@ impl EqState {
     pub(super) fn new(ui: &AppWindow) -> Self {
         let s = Self { eq: Equalizer::default(), bands: Rc::new(VecModel::default()) };
         ui.set_eq_bands(ModelRc::from(s.bands.clone()));
-        let names: Vec<SharedString> = EQ_PRESETS.iter().map(|p| p.name.into()).collect();
+        let names: Vec<SharedString> = EQ_PRESETS.iter().map(|p| preset_label(p.name).into()).collect();
         ui.set_eq_presets(ModelRc::from(Rc::new(VecModel::from(names))));
         s
     }
@@ -94,5 +94,21 @@ mod tests {
         assert_eq!(pre.preamp_db, -3.0);
         assert_eq!(with_band(eq, 10, 5.0), eq);
         assert_eq!(with_band(eq, 0, 99.0).bands_db[0], EQ_LIMIT_DB);
+    }
+}
+
+/// Название пресета для показа (в `EQ_PRESETS` — русские ключи; литералы здесь нужны сборщику строк).
+fn preset_label(name: &str) -> String {
+    use core_model::i18n::tr;
+    match name {
+        "Ровно" => tr("Ровно"),
+        "Больше баса" => tr("Больше баса"),
+        "Меньше баса" => tr("Меньше баса"),
+        "Больше высоких" => tr("Больше высоких"),
+        "Вокал" => tr("Вокал"),
+        "Рок" => tr("Рок"),
+        "Электроника" => tr("Электроника"),
+        "Классика" => tr("Классика"),
+        other => other.to_string(),
     }
 }

@@ -18,6 +18,32 @@ export global Scroll {
 
 // Ловит вертикальное колесо и отдаёт шаг в `wheel`. Ставится первым ребёнком (под остальными):
 // TouchArea сверху колесо не берут, и событие доходит сюда. Пока `enabled` выключен — пропускает.
+// Действия фонотеки из любых экранов (оценка, редактор тегов). Обработчики — в Rust.
+export global LibraryActions {
+    callback rate(int, int);
+    callback edit-tags(int);
+    // «Радио по треку» из меню строки: id записи (фонотека или выдача)
+    callback start-radio(int);
+    // оценка трека фонотеки 0–5; -1 — не трек фонотеки (оценивать нельзя)
+    pure callback rating-of(int) -> int;
+}
+
+// Текст песни на экране «Сейчас играет»: смещение синхронизации, меню «⋯», окно «Свой текст».
+// Состояние и обработчики — в Rust (presenter). Глобальный, чтобы не тянуть свойства через все экраны.
+export global LyricsActions {
+    // подпись смещения («+1,0 с»); пусто, когда смещения нет
+    in-out property <string> offset-text;
+    // пункты меню «⋯» (собирает Rust при открытии, с учётом сети и «Латиница»)
+    in-out property <[string]> menu-items;
+    // окно «Вставить свой текст…»
+    in-out property <bool> paste-open: false;
+    callback offset-step(int);
+    callback offset-reset();
+    callback menu-open();
+    callback menu-picked(int);
+    callback paste-save(string);
+}
+
 export component WheelForward inherits TouchArea {
     callback wheel(length);
     scroll-event(ev) => {
@@ -162,11 +188,12 @@ export component Button inherits Rectangle {
     HorizontalLayout {
         padding-left: 16px;
         padding-right: 16px;
+        // при нажатии содержимое сдвигается на 1 px вниз; через отступы, а не y:
+        // явный y у вложенного layout отключает расчёт ширины кнопки по тексту
+        padding-top: area.pressed ? 2px : 1px;
+        padding-bottom: area.pressed ? 0px : 1px;
         alignment: center;
         spacing: 8px;
-        // при нажатии содержимое сдвигается на 1 px вниз
-        y: area.pressed ? 1px : 0px;
-        animate y { duration: Motion.press; }
         if root.has-icon : Icon {
             source: root.icon;
             colorize: root.fg;
@@ -294,7 +321,7 @@ export component IconButton inherits Rectangle {
 // Поле поиска 36 px. Подсказка «Ctrl K» справа при пустом вводе, «×» при вводе.
 export component SearchField inherits Rectangle {
     in-out property <string> text;
-    in property <string> placeholder: "Поиск";
+    in property <string> placeholder: @tr("Поиск");
     in property <bool> autofocus: false;
     callback edited(string);
     callback accepted();
@@ -378,7 +405,7 @@ export component SearchField inherits Rectangle {
         size: 28px;
         icon-size: 16px;
         icon: Icons.x;
-        label: "Очистить поиск";
+        label: @tr("Очистить поиск");
         base: Palette.surface;
         clicked => {
             root.text = "";
@@ -683,8 +710,10 @@ export component TrackRow inherits Rectangle {
     in property <bool> has-cover: false;
     in property <bool> favorite: false;
     in property <bool> playing: false;
+    // оценка 0–5: звёзды справа от названия
+    in property <int> rating: 0;
     // Колонка «Источник»: бейдж источника и признак офлайн-копии
-    in property <string> source: "Локально";
+    in property <string> source: @tr("Локально");
     in property <bool> offline: false;
     in property <bool> want-cover: false;
     in property <bool> focusable: true;
@@ -833,14 +862,26 @@ export component TrackRow inherits Rectangle {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
-            Text {
-                text: root.title;
-                font-family: Fonts.meta;
-                color: root.playing ? Palette.accent : Palette.text;
-                font-size: Type.body;
-                font-weight: root.playing ? Type.semibold : Type.regular;
-                vertical-alignment: center;
-                overflow: elide;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.title;
+                    font-family: Fonts.meta;
+                    color: root.playing ? Palette.accent : Palette.text;
+                    font-size: Type.body;
+                    font-weight: root.playing ? Type.semibold : Type.regular;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.rating > 0 : Text {
+                    text: root.rating == 1 ? "★" : root.rating == 2 ? "★★" : root.rating == 3 ? "★★★" : root.rating == 4 ? "★★★★" : "★★★★★";
+                    color: Palette.accent;
+                    font-size: Type.cap;
+                    vertical-alignment: center;
+                    accessible-role: text;
+                    accessible-label: @tr("Оценка {} из 5", root.rating);
+                }
             }
             if root.mode == 0 : Text {
                 text: root.played-at == "" ? root.artist : "\{root.artist} · \{root.played-at}";
@@ -887,8 +928,8 @@ export component TrackRow inherits Rectangle {
                 alignment: start;
                 Badge {
                     // «Офлайн» — если файл закреплён или лежит в кеше; иначе бейдж источника
-                    text: root.offline ? "Офлайн" : root.source;
-                    kind: root.offline ? 1 : (root.source == "Локально" ? 0 : 2);
+                    text: root.offline ? @tr("Офлайн") : root.source == "Локально" ? @tr("Локально") : root.source;
+                    kind: root.offline ? 1 : ((root.source == "Локально" || root.source == @tr("Локально")) ? 0 : 2);
                 }
             }
         }
@@ -902,7 +943,7 @@ export component TrackRow inherits Rectangle {
                 icon-size: 16px;
                 icon: root.favorite ? Icons.heart-filled : Icons.heart;
                 active: root.favorite;
-                label: root.favorite ? "Убрать из избранного" : "В избранное";
+                label: root.favorite ? @tr("Убрать из избранного") : @tr("В избранное");
                 base: root.base;
                 clicked => {
                     root.favorite-clicked(root.recording-id);
@@ -919,7 +960,7 @@ export component TrackRow inherits Rectangle {
                 size: TrackCols.action;
                 icon-size: 16px;
                 icon: Icons.more-horizontal;
-                label: "Действия";
+                label: @tr("Действия");
                 base: root.base;
                 clicked => {
                     root.menu-requested(root.recording-id, menu.absolute-position.x, menu.absolute-position.y + menu.height);
@@ -1069,7 +1110,7 @@ export component CompactTrackRow inherits Rectangle {
                 size: TrackCols.action;
                 icon-size: 16px;
                 icon: Icons.more-horizontal;
-                label: "Действия";
+                label: @tr("Действия");
                 base: Palette.canvas;
                 clicked => {
                     root.menu-requested(root.recording-id, menu.absolute-position.x, menu.absolute-position.y + menu.height);
@@ -1441,7 +1482,7 @@ export component QueueItem inherits Rectangle {
     in property <image> cover;
     in property <bool> has-cover: false;
     in property <bool> current: false;
-    in property <string> source: "Локально";
+    in property <string> source: @tr("Локально");
     in property <bool> offline: false;
     // прозрачность 0..1: её ведёт панель очереди (появление со стаггером), здесь не анимируется
     in property <float> reveal: 1;
@@ -1517,9 +1558,9 @@ export component QueueItem inherits Rectangle {
             }
             Text {
                 // удалённая запись: подпись источника после исполнителя; «Офлайн» — если закреплено
-                text: root.source == "Локально" || root.source == ""
+                text: (root.source == "Локально" || root.source == @tr("Локально")) || root.source == ""
                     ? root.artist
-                    : "\{root.artist} · \{root.source}\{root.offline ? " · офлайн" : ""}";
+                    : "\{root.artist} · \{root.source}\{root.offline ? @tr(" · офлайн") : ""}";
                 font-family: Fonts.meta;
                 color: Palette.secondary;
                 font-size: Type.cap;
@@ -1549,7 +1590,7 @@ export component QueueItem inherits Rectangle {
                 size: 28px;
                 icon-size: 16px;
                 icon: Icons.x;
-                label: "Убрать из очереди";
+                label: @tr("Убрать из очереди");
                 base: root.current ? Palette.selected : Palette.surface;
                 opacity: (area.has-hover || rm.hovered) ? 1 : 0;
                 animate opacity { duration: Motion.hover; }
@@ -1752,7 +1793,7 @@ export component VolumePopButton inherits Rectangle {
         icon-size: root.icon-size;
         icon: root.muted || root.volume <= 0 ? Icons.volume-x : Icons.volume-2;
         active: root.vol-open;
-        label: root.muted ? "Включить звук" : "Выключить звук";
+        label: root.muted ? @tr("Включить звук") : @tr("Выключить звук");
         base: root.vol-open ? Palette.hover : root.base;
         border-radius: root.vol-open ? root.size / 2 : Layout.radius-s;
         clicked => { root.toggle-mute(); }

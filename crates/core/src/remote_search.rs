@@ -32,6 +32,7 @@
 //! Для временного кандидата сначала вызовите [`RemoteSearch::promote_candidate`] и используйте
 //! возвращённый постоянный `CandidateId`: загрузка должна писать строку кеша по постоянному id.
 
+use core_model::i18n::{tr, trf};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -59,8 +60,6 @@ pub const IA_SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
 const LOCAL_LIMIT: u32 = 200;
 /// Предел временных записей в памяти.
 const MAX_TRANSIENT_GROUPS: usize = 4000;
-/// Метка происхождения локальных записей в выдаче.
-const LOCAL_ORIGIN_LABEL: &str = "Теги файла";
 /// Для скольких первых записей ответа источника качаем обложки.
 const COVER_ROWS: usize = 30;
 /// Параллельных загрузок обложек на один ответ.
@@ -325,7 +324,7 @@ impl RemoteSearch {
             let rows = match db.search(query, LOCAL_LIMIT) {
                 Ok(rows) => self.local_rows(db, rows, &mut session),
                 Err(e) => {
-                    events.push(CoreEvent::Error { message: format!("Ошибка поиска: {e}") });
+                    events.push(CoreEvent::Error { message: trf("Ошибка поиска: {}", &[&e]) });
                     Vec::new()
                 }
             };
@@ -488,6 +487,13 @@ impl RemoteSearch {
         }
     }
 
+    /// Название и исполнитель записи из выдачи поиска (временной или сохранённой в этой сессии).
+    /// Нужны радио, когда затравка — трек без записи в фонотеке.
+    pub fn recording_title_artist(&self, id: RecordingId) -> Option<(String, String)> {
+        let rid = self.persistent_rec(id);
+        self.groups.get(&rid.0).map(|g| (g.title.clone(), g.artist.clone()))
+    }
+
     /// Возвращает запись для показа: `SearchRecordingRow` строится по текущему состоянию группы.
     /// Детали записи (`GetRecordingDetails`) для локальной, временной или сохранённой записи.
     pub fn recording_details(&self, db: &Db, id: RecordingId) -> CoreEvent {
@@ -534,9 +540,9 @@ impl RemoteSearch {
         if let Some(&persistent) = self.alias_rec.get(&id.0) {
             return Ok((persistent, Vec::new()));
         }
-        let group = self.groups.get(&id.0).ok_or_else(|| anyhow!("временная запись не найдена"))?;
+        let group = self.groups.get(&id.0).ok_or_else(|| anyhow!(tr("временная запись не найдена")))?;
         if group.remotes.is_empty() {
-            bail!("у временной записи нет источников");
+            bail!(tr("у временной записи нет источников"));
         }
         let recording = NewRemoteRecording {
             title: group.title.clone(),
@@ -604,21 +610,21 @@ impl RemoteSearch {
         id: CandidateId,
     ) -> anyhow::Result<(RecordingId, CandidateId, Vec<CoreEvent>)> {
         if id.0 > 0 {
-            let row = db.candidate_row(id)?.ok_or_else(|| anyhow!("кандидат не найден"))?;
+            let row = db.candidate_row(id)?.ok_or_else(|| anyhow!(tr("кандидат не найден")))?;
             return Ok((row.recording_id, id, Vec::new()));
         }
         if let Some(&persistent) = self.alias_cand.get(&id.0) {
-            let row = db.candidate_row(persistent)?.ok_or_else(|| anyhow!("кандидат не найден"))?;
+            let row = db.candidate_row(persistent)?.ok_or_else(|| anyhow!(tr("кандидат не найден")))?;
             return Ok((row.recording_id, persistent, Vec::new()));
         }
-        let owner = *self.cand_owner.get(&id.0).ok_or_else(|| anyhow!("кандидат не найден"))?;
+        let owner = *self.cand_owner.get(&id.0).ok_or_else(|| anyhow!(tr("кандидат не найден")))?;
         if owner < 0 {
             let (recording, events) = self.promote_recording(db, RecordingId(owner))?;
-            let candidate = *self.alias_cand.get(&id.0).ok_or_else(|| anyhow!("кандидат не сохранён"))?;
+            let candidate = *self.alias_cand.get(&id.0).ok_or_else(|| anyhow!(tr("кандидат не сохранён")))?;
             return Ok((recording, candidate, events));
         }
         // Локальная запись: в БД добавляется только этот удалённый кандидат.
-        let remote = self.find_remote(owner, id.0).ok_or_else(|| anyhow!("кандидат не найден"))?;
+        let remote = self.find_remote(owner, id.0).ok_or_else(|| anyhow!(tr("кандидат не найден")))?;
         let new = new_candidate(remote);
         let promoted = db.promote_remote(Some(RecordingId(owner)), None, std::slice::from_ref(&new))?;
         let candidate = promoted.candidates[0];
@@ -656,17 +662,17 @@ impl RemoteSearch {
     pub fn resolve_job(&self, db: &Db, candidate_id: CandidateId, for_download: bool) -> anyhow::Result<ResolveJob> {
         let (track, provider_id) = match self.persistent_cand(candidate_id) {
             Some(persistent) => {
-                let row = db.candidate_row(persistent)?.ok_or_else(|| anyhow!("кандидат не найден"))?;
+                let row = db.candidate_row(persistent)?.ok_or_else(|| anyhow!(tr("кандидат не найден")))?;
                 if row.provider_key == "local" {
-                    bail!("локальный файл не загружается из источника");
+                    bail!(tr("локальный файл не загружается из источника"));
                 }
                 let provider_id = parse_provider_key(&row.provider_key)
-                    .ok_or_else(|| anyhow!("неизвестный провайдер кандидата"))?;
+                    .ok_or_else(|| anyhow!(tr("неизвестный провайдер кандидата")))?;
                 (track_from_row(&row)?, provider_id)
             }
             None => {
-                let owner = *self.cand_owner.get(&candidate_id.0).ok_or_else(|| anyhow!("кандидат не найден"))?;
-                let remote = self.find_remote(owner, candidate_id.0).ok_or_else(|| anyhow!("кандидат не найден"))?;
+                let owner = *self.cand_owner.get(&candidate_id.0).ok_or_else(|| anyhow!(tr("кандидат не найден")))?;
+                let remote = self.find_remote(owner, candidate_id.0).ok_or_else(|| anyhow!(tr("кандидат не найден")))?;
                 (remote.track.clone(), remote.provider_id.clone())
             }
         };
@@ -674,7 +680,7 @@ impl RemoteSearch {
             .sources
             .iter()
             .find(|s| s.provider_id == provider_id)
-            .ok_or_else(|| anyhow!("источник выключен или не настроен"))?;
+            .ok_or_else(|| anyhow!(tr("источник выключен или не настроен")))?;
         Ok(ResolveJob { track, source: active.source.clone(), provider_id, for_download })
     }
 
@@ -699,7 +705,7 @@ impl RemoteSearch {
                 tags: penalised_tags(&t.title),
                 cover_key: t.cover_key.clone(),
                 is_favorite: t.is_favorite,
-                origin_label: LOCAL_ORIGIN_LABEL.to_owned(),
+                origin_label: tr("Теги файла"),
                 local: Some(t.candidate_id),
                 remotes: Vec::new(),
                 cached: false,
@@ -1098,7 +1104,7 @@ fn track_from_row(row: &CandidateRow) -> anyhow::Result<RemoteTrack> {
         Some(ProviderId::InternetArchive) => ProviderKind::InternetArchive,
         Some(ProviderId::Audius) => ProviderKind::Audius,
         Some(ProviderId::ExternalAdapter { .. }) => ProviderKind::External,
-        _ => bail!("провайдер кандидата не поддерживает удалённую загрузку"),
+        _ => bail!(tr("провайдер кандидата не поддерживает удалённую загрузку")),
     };
     Ok(RemoteTrack {
         provider,

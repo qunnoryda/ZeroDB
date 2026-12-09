@@ -3,7 +3,7 @@
 import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, AdapterData, AccountData, ServiceChipData, EqBandData } from "types.slint";
 import { Palette, Layout, Type, Fmt, TrackCols, Fonts, Motion, CoverSync } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, IconButton, SearchField, TrackRow, CompactTrackRow, AlbumTile, ArtistRow, CircleMask, Badge, Chip, Toggle, EmptyState, Cover, Icon, Slider, VSlider, VolumePopButton, DirectScrollView, WheelForward, Scroll, ChoiceMenu } from "components.slint";
+import { LibraryActions, LyricsActions, Button, IconButton, SearchField, TrackRow, CompactTrackRow, AlbumTile, ArtistRow, CircleMask, Badge, Chip, Toggle, EmptyState, Cover, Icon, Slider, VSlider, VolumePopButton, DirectScrollView, WheelForward, Scroll, ChoiceMenu } from "components.slint";
 import { PlayButton } from "shell.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
@@ -112,21 +112,62 @@ export component TrackMenu inherits PopupWindow {
     in property <bool> online-metadata: false;
     // история: «Убрать из истории»
     in property <bool> history-item: false;
+    // запись строки: для оценки и «Изменить теги…» (только треки фонотеки)
+    in property <int> track-id: -1;
     callback play-next();
     callback enqueue();
     callback playlist-requested();
     callback refresh-metadata();
     callback remove-history();
-    property <int> menu-rows: (root.queue-items ? 2 : 0) + (root.playlist-item ? 1 : 0) + (root.online-metadata ? 1 : 0) + (root.history-item ? 1 : 0);
+    // оценка на момент открытия меню; -1 — не трек фонотеки
+    property <int> rating: LibraryActions.rating-of(root.track-id);
+    property <bool> library-track: root.rating >= 0;
+    property <int> menu-rows: (root.queue-items ? 2 : 0) + (root.playlist-item ? 1 : 0) + (root.online-metadata ? 1 : 0) + (root.history-item ? 1 : 0)
+        + (root.library-track ? 2 : 0) + (root.track-id != -1 ? 1 : 0);
     width: 216px;
     height: root.menu-rows * 36px + 8px;
     box := MenuBox {
         VerticalLayout {
             padding: 4px;
+            // оценка: пять звёзд; щелчок по текущей снимает оценку
+            if root.library-track : Rectangle {
+                height: 36px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    spacing: 2px;
+                    Text {
+                        text: @tr("Оценка");
+                        color: Palette.text;
+                        font-size: Type.body;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    for n in 5 : Rectangle {
+                        width: 24px;
+                        accessible-role: button;
+                        accessible-label: @tr("{} из 5", n + 1);
+                        Text {
+                            text: n < root.rating || star-area.has-hover ? "★" : "☆";
+                            color: n < root.rating ? Palette.accent : (star-area.has-hover ? Palette.accent-hover : Palette.secondary);
+                            font-size: 18px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        star-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                LibraryActions.rate(root.track-id, n + 1 == root.rating ? 0 : n + 1);
+                                root.close();
+                            }
+                        }
+                    }
+                }
+            }
             if root.queue-items : MenuItem {
                 order: 0;
                 shown: box.shown;
-                text: "Играть следующим";
+                text: @tr("Играть следующим");
                 clicked => {
                     root.play-next();
                     root.close();
@@ -135,7 +176,7 @@ export component TrackMenu inherits PopupWindow {
             if root.queue-items : MenuItem {
                 order: 1;
                 shown: box.shown;
-                text: "В конец очереди";
+                text: @tr("В конец очереди");
                 clicked => {
                     root.enqueue();
                     root.close();
@@ -144,7 +185,7 @@ export component TrackMenu inherits PopupWindow {
             if root.playlist-item : MenuItem {
                 order: 2;
                 shown: box.shown;
-                text: "Добавить в плейлист…";
+                text: @tr("Добавить в плейлист…");
                 clicked => {
                     root.playlist-requested();
                     root.close();
@@ -153,18 +194,37 @@ export component TrackMenu inherits PopupWindow {
             if root.online-metadata : MenuItem {
                 order: 3;
                 shown: box.shown;
-                text: "Обновить обложку и текст";
+                text: @tr("Обновить обложку и текст");
                 clicked => {
                     root.refresh-metadata();
                     root.close();
                 }
             }
-            if root.history-item : MenuItem {
+            if root.library-track : MenuItem {
                 order: 4;
                 shown: box.shown;
-                text: "Убрать из истории";
+                text: @tr("Изменить теги…");
+                clicked => {
+                    LibraryActions.edit-tags(root.track-id);
+                    root.close();
+                }
+            }
+            if root.history-item : MenuItem {
+                order: 5;
+                shown: box.shown;
+                text: @tr("Убрать из истории");
                 clicked => {
                     root.remove-history();
+                    root.close();
+                }
+            }
+            // радио от этого трека: похожие треки ставятся в очередь (см. radio в ядре)
+            if root.track-id != -1 : MenuItem {
+                order: 6;
+                shown: box.shown;
+                text: @tr("Радио по треку");
+                clicked => {
+                    LibraryActions.start-radio(root.track-id);
                     root.close();
                 }
             }
@@ -176,7 +236,7 @@ export component TrackMenu inherits PopupWindow {
 // album-label — подпись колонки справа от исполнителя («Альбом» или «Когда» в истории).
 export component TrackTableHead inherits Rectangle {
     in property <int> mode: 2;
-    in property <string> album-label: "Альбом";
+    in property <string> album-label: @tr("Альбом");
     height: Layout.table-head-h;
     background: Palette.canvas;
     HorizontalLayout {
@@ -197,7 +257,7 @@ export component TrackTableHead inherits Rectangle {
         Rectangle { min-width: TrackCols.cover; max-width: TrackCols.cover; }
         Text {
             horizontal-stretch: 1;
-            text: "Название";
+            text: @tr("Название");
             color: Palette.secondary;
             font-size: Type.cap;
             font-weight: Type.semibold;
@@ -206,7 +266,7 @@ export component TrackTableHead inherits Rectangle {
         if root.mode >= 1 : Text {
             min-width: TrackCols.artist;
             max-width: TrackCols.artist;
-            text: "Исполнитель";
+            text: @tr("Исполнитель");
             color: Palette.secondary;
             font-size: Type.cap;
             font-weight: Type.semibold;
@@ -224,7 +284,7 @@ export component TrackTableHead inherits Rectangle {
         if root.mode == 2 : Text {
             min-width: TrackCols.source;
             max-width: TrackCols.source;
-            text: "Источник";
+            text: @tr("Источник");
             color: Palette.secondary;
             font-size: Type.cap;
             font-weight: Type.semibold;
@@ -235,7 +295,7 @@ export component TrackTableHead inherits Rectangle {
         Text {
             min-width: TrackCols.duration;
             max-width: TrackCols.duration;
-            text: "Время";
+            text: @tr("Время");
             color: Palette.secondary;
             font-size: Type.cap;
             font-weight: Type.semibold;
@@ -261,6 +321,10 @@ export component TracksScreen inherits Rectangle {
     callback request-track-cover(int);
     callback search-edited(string);
     callback navigate(int);
+    // порядок списка: подписи и выбранный
+    in property <[string]> sort-items;
+    in property <int> sort-index: 0;
+    callback sort-picked(int);
 
     background: Palette.canvas;
     clip: true;
@@ -290,6 +354,7 @@ export component TracksScreen inherits Rectangle {
     ctx-menu := TrackMenu {
         x: root.menu-x;
         y: root.menu-y;
+        track-id: root.menu-id;
         play-next => { root.play-next-track(root.menu-id); }
         enqueue => { root.enqueue-track(root.menu-id); }
         playlist-item: true;
@@ -302,13 +367,13 @@ export component TracksScreen inherits Rectangle {
 
     VerticalLayout {
         TopBar {
-            title: "Треки";
+            title: @tr("Треки");
             subtitle: root.scanning ? root.scan-status : Fmt.tracks-label(root.track-count);
             SearchField {
                 min-width: 280px;
                 max-width: 280px;
                 text: root.search-query;
-                placeholder: "Поиск по фонотеке";
+                placeholder: @tr("Поиск по фонотеке");
                 edited(t) => {
                     root.search-query = t;
                     root.search-edited(t);
@@ -327,7 +392,7 @@ export component TracksScreen inherits Rectangle {
                 spacing: 8px;
                 alignment: stretch;
                 Button {
-                    text: "Играть";
+                    text: @tr("Играть");
                     kind: 0;
                     has-icon: true;
                     icon: Icons.play;
@@ -336,7 +401,7 @@ export component TracksScreen inherits Rectangle {
                     clicked => { root.play-all(false); }
                 }
                 Button {
-                    text: "Перемешать";
+                    text: @tr("Перемешать");
                     kind: 1;
                     has-icon: true;
                     icon: Icons.shuffle;
@@ -345,6 +410,22 @@ export component TracksScreen inherits Rectangle {
                     clicked => { root.play-all(true); }
                 }
                 Rectangle { horizontal-stretch: 1; }
+                sort-btn := Button {
+                    text: @tr("Порядок: {}", (root.sort-items.length > root.sort-index ? root.sort-items[root.sort-index] : ""));
+                    kind: 2;
+                    base: Palette.canvas;
+                    has-icon: true;
+                    icon: Icons.chevron-down;
+                    clicked => { sort-menu.show(); }
+                }
+            }
+            sort-menu := ChoiceMenu {
+                x: parent.width - self.width - 24px;
+                y: parent.height - 4px;
+                menu-width: 240px;
+                items: root.sort-items;
+                current: root.sort-index;
+                picked(i) => { root.sort-picked(i); }
             }
         }
 
@@ -365,6 +446,7 @@ export component TracksScreen inherits Rectangle {
                 cover: track.cover;
                 has-cover: track.has-cover;
                 favorite: track.favorite;
+                rating: track.rating;
                 playing: track.playing;
                 want-cover: true;
                 base: Palette.canvas;
@@ -414,6 +496,7 @@ export component FavoritesScreen inherits Rectangle {
     ctx-menu := TrackMenu {
         x: root.menu-x;
         y: root.menu-y;
+        track-id: root.menu-id;
         play-next => { root.play-next-track(root.menu-id); }
         enqueue => { root.enqueue-track(root.menu-id); }
         playlist-item: true;
@@ -426,7 +509,7 @@ export component FavoritesScreen inherits Rectangle {
 
     VerticalLayout {
         TopBar {
-            title: "Избранное";
+            title: @tr("Избранное");
             subtitle: root.saved-albums.length > 0
                 ? Fmt.tracks-label(root.tracks.length) + " · " + Fmt.albums-label(root.saved-albums.length)
                 : Fmt.tracks-label(root.tracks.length);
@@ -439,7 +522,7 @@ export component FavoritesScreen inherits Rectangle {
                 x: 24px;
                 y: 4px;
                 height: 24px;
-                text: "Альбомы и релизы";
+                text: @tr("Альбомы и релизы");
                 color: Palette.secondary;
                 font-size: Type.cap;
                 font-weight: Type.semibold;
@@ -483,7 +566,7 @@ export component FavoritesScreen inherits Rectangle {
                 spacing: 8px;
                 alignment: stretch;
                 Button {
-                    text: "Играть";
+                    text: @tr("Играть");
                     kind: 0;
                     has-icon: true;
                     icon: Icons.play;
@@ -492,7 +575,7 @@ export component FavoritesScreen inherits Rectangle {
                     clicked => { root.play-all(false); }
                 }
                 Button {
-                    text: "Перемешать";
+                    text: @tr("Перемешать");
                     kind: 1;
                     has-icon: true;
                     icon: Icons.shuffle;
@@ -507,8 +590,8 @@ export component FavoritesScreen inherits Rectangle {
         if root.tracks.length == 0 && root.saved-albums.length == 0 : EmptyState {
             vertical-stretch: 1;
             icon: Icons.heart;
-            title: "Избранное пусто";
-            body: "Здесь появятся треки и альбомы, отмеченные сердечком";
+            title: @tr("Избранное пусто");
+            body: @tr("Здесь появятся треки и альбомы, отмеченные сердечком");
         }
         if root.tracks.length == 0 && root.saved-albums.length > 0 : Rectangle { vertical-stretch: 1; }
 
@@ -532,6 +615,7 @@ export component FavoritesScreen inherits Rectangle {
                 has-cover: track.has-cover;
                 source: track.source;
                 favorite: track.favorite;
+                rating: track.rating;
                 playing: track.playing;
                 want-cover: true;
                 base: Palette.canvas;
@@ -578,6 +662,7 @@ export component HistoryScreen inherits Rectangle {
     ctx-menu := TrackMenu {
         x: root.menu-x;
         y: root.menu-y;
+        track-id: root.menu-id;
         play-next => { root.play-next-track(root.menu-id); }
         enqueue => { root.enqueue-track(root.menu-id); }
         playlist-item: true;
@@ -592,8 +677,8 @@ export component HistoryScreen inherits Rectangle {
 
     VerticalLayout {
         TopBar {
-            title: "История";
-            subtitle: "\{root.history.length} \{Fmt.plural(root.history.length, "прослушивание", "прослушивания", "прослушиваний")}";
+            title: @tr("История");
+            subtitle: @tr("{n} прослушивание" | "{n} прослушиваний" % root.history.length);
         }
 
         // панель инструментов 52
@@ -606,7 +691,7 @@ export component HistoryScreen inherits Rectangle {
                 spacing: 8px;
                 alignment: stretch;
                 Button {
-                    text: "Очистить историю";
+                    text: @tr("Очистить историю");
                     kind: 1;
                     has-icon: true;
                     icon: Icons.trash;
@@ -621,13 +706,13 @@ export component HistoryScreen inherits Rectangle {
         if root.history.length == 0 : EmptyState {
             vertical-stretch: 1;
             icon: Icons.clock;
-            title: "История прослушиваний пока пуста";
-            body: "В историю попадают треки, прослушанные хотя бы наполовину (паузы не считаются)";
+            title: @tr("История прослушиваний пока пуста");
+            body: @tr("В историю попадают треки, прослушанные хотя бы наполовину (паузы не считаются)");
         }
 
         if root.history.length > 0 : TrackTableHead {
             mode: root.mode;
-            album-label: "Когда";
+            album-label: @tr("Когда");
         }
 
         if root.history.length > 0 : list := ListView {
@@ -704,7 +789,7 @@ export component AlbumsScreen inherits Rectangle {
 
     VerticalLayout {
         TopBar {
-            title: "Альбомы";
+            title: @tr("Альбомы");
             subtitle: root.scanning ? root.scan-status : Fmt.albums-label(root.albums.length);
         }
 
@@ -745,6 +830,7 @@ export component AlbumScreen inherits Rectangle {
     in property <bool> album-online: false;
     in property <bool> album-saved: false;
     callback toggle-album-saved();
+    callback edit-album-tags();
     // страница, куда вернуться кнопкой «назад» (1 — альбомы, 9 — исполнитель)
     in property <int> back-page: 1;
     in property <bool> online-metadata: false;
@@ -774,6 +860,7 @@ export component AlbumScreen inherits Rectangle {
     ctx-menu := TrackMenu {
         x: root.menu-x;
         y: root.menu-y;
+        track-id: root.menu-id;
         play-next => { root.play-next-track(root.menu-id); }
         enqueue => { root.enqueue-track(root.menu-id); }
         playlist-item: true;
@@ -793,7 +880,7 @@ export component AlbumScreen inherits Rectangle {
                 padding-left: 16px;
                 alignment: stretch;
                 Button {
-                    text: root.back-page == 9 ? "Исполнитель" : root.back-page == 3 ? "Поиск" : root.back-page == 6 ? "Избранное" : "Альбомы";
+                    text: root.back-page == 9 ? @tr("Исполнитель") : root.back-page == 3 ? @tr("Поиск") : root.back-page == 6 ? @tr("Избранное") : @tr("Альбомы");
                     kind: 2;
                     base: Palette.canvas;
                     has-icon: true;
@@ -839,7 +926,7 @@ export component AlbumScreen inherits Rectangle {
                     alignment: end;
                     spacing: 6px;
                     Text {
-                        text: "АЛЬБОМ";
+                        text: @tr("АЛЬБОМ");
                         color: Palette.secondary;
                         font-size: Type.cap;
                         font-weight: Type.semibold;
@@ -895,7 +982,7 @@ export component AlbumScreen inherits Rectangle {
                         alignment: start;
                         spacing: 8px;
                         Button {
-                            text: "Играть";
+                            text: @tr("Играть");
                             kind: 0;
                             has-icon: true;
                             icon: Icons.play;
@@ -906,7 +993,7 @@ export component AlbumScreen inherits Rectangle {
                             clicked => { root.play-album(false); }
                         }
                         Button {
-                            text: "Перемешать";
+                            text: @tr("Перемешать");
                             kind: 1;
                             has-icon: true;
                             icon: Icons.shuffle;
@@ -915,6 +1002,16 @@ export component AlbumScreen inherits Rectangle {
                             opacity: Motion.entering ? 0 : 1;
                             animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(6); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                             clicked => { root.play-album(true); }
+                        }
+                        // теги всех треков альбома (только альбом фонотеки)
+                        if !root.album-online : Button {
+                            text: @tr("Изменить теги");
+                            kind: 2;
+                            base: Palette.canvas;
+                            enabled: root.album-tracks.length > 0;
+                            opacity: Motion.entering ? 0 : 1;
+                            animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(7); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                            clicked => { root.edit-album-tags(); }
                         }
                         // сохранить релиз в «Избранное» (только онлайн-релизы)
                         if root.album-online : Rectangle {
@@ -928,7 +1025,7 @@ export component AlbumScreen inherits Rectangle {
                             animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(7); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                             animate background, border-color { duration: Motion.hover; }
                             accessible-role: button;
-                            accessible-label: root.album-saved ? "Убрать из избранного" : "Сохранить в избранное";
+                            accessible-label: root.album-saved ? @tr("Убрать из избранного") : @tr("Сохранить в избранное");
                             accessible-action-default => { root.toggle-album-saved(); }
                             // сердечко «подпрыгивает»: при сохранении иконка на миг больше
                             Icon {
@@ -984,7 +1081,7 @@ export component ArtistsScreen inherits Rectangle {
 
     VerticalLayout {
         TopBar {
-            title: "Исполнители";
+            title: @tr("Исполнители");
             subtitle: root.scanning ? root.scan-status : Fmt.artists-label(root.artists.length);
         }
 
@@ -1029,6 +1126,8 @@ export component ArtistScreen inherits Rectangle {
     in property <[AlbumData]> online-latest;
     in property <[AlbumData]> online-lp;
     callback play-online-top(int);
+    // «Радио» на странице исполнителя (локальной или онлайн): имя исполнителя
+    callback start-radio-artist(string);
     callback request-online-top-cover(int);
     callback request-online-release-cover(int, int);
     callback open-online-release(int, int);
@@ -1086,6 +1185,7 @@ export component ArtistScreen inherits Rectangle {
     ctx-menu := TrackMenu {
         x: root.menu-x;
         y: root.menu-y;
+        track-id: root.menu-id;
         play-next => { root.play-next-track(root.menu-id); }
         enqueue => { root.enqueue-track(root.menu-id); }
         playlist-item: true;
@@ -1119,14 +1219,14 @@ export component ArtistScreen inherits Rectangle {
                     padding-left: 16px;
                     alignment: stretch;
                     Button {
-                        text: root.back-page == 0 ? "Треки"
-                            : root.back-page == 1 ? "Альбомы"
-                            : root.back-page == 2 ? "Альбом"
-                            : root.back-page == 3 ? "Поиск"
-                            : root.back-page == 6 ? "Избранное"
-                            : root.back-page == 7 ? "История"
-                            : root.back-page == 8 ? "Исполнители"
-                            : "Назад";
+                        text: root.back-page == 0 ? @tr("Треки")
+                            : root.back-page == 1 ? @tr("Альбомы")
+                            : root.back-page == 2 ? @tr("Альбом")
+                            : root.back-page == 3 ? @tr("Поиск")
+                            : root.back-page == 6 ? @tr("Избранное")
+                            : root.back-page == 7 ? @tr("История")
+                            : root.back-page == 8 ? @tr("Исполнители")
+                            : @tr("Назад");
                         kind: 2;
                         base: Palette.canvas;
                         has-icon: true;
@@ -1185,7 +1285,7 @@ export component ArtistScreen inherits Rectangle {
                         alignment: end;
                         spacing: 6px;
                         Text {
-                            text: "ИСПОЛНИТЕЛЬ";
+                            text: @tr("ИСПОЛНИТЕЛЬ");
                             opacity: Motion.entering ? 0 : 1;
                             animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                             color: Palette.secondary;
@@ -1218,7 +1318,7 @@ export component ArtistScreen inherits Rectangle {
                             alignment: start;
                             spacing: 8px;
                             Button {
-                                text: "Играть";
+                                text: @tr("Играть");
                                 kind: 0;
                                 has-icon: true;
                                 icon: Icons.play;
@@ -1229,7 +1329,7 @@ export component ArtistScreen inherits Rectangle {
                                 clicked => { root.play-artist(false); }
                             }
                             Button {
-                                text: "Перемешать";
+                                text: @tr("Перемешать");
                                 kind: 1;
                                 has-icon: true;
                                 icon: Icons.shuffle;
@@ -1238,6 +1338,15 @@ export component ArtistScreen inherits Rectangle {
                                 opacity: Motion.entering ? 0 : 1;
                                 animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(5); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                                 clicked => { root.play-artist(true); }
+                            }
+                            Button {
+                                text: @tr("Радио");
+                                kind: 1;
+                                width: 120px;
+                                enabled: root.artist-name != "";
+                                opacity: Motion.entering ? 0 : 1;
+                                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(6); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                                clicked => { root.start-radio-artist(root.artist-name); }
                             }
                         }
                     }
@@ -1251,7 +1360,7 @@ export component ArtistScreen inherits Rectangle {
                     x: 24px;
                     width: root.width - 48px;
                     height: parent.height;
-                    text: root.online-state == 1 ? "Загружаем данные из сети…" : root.online-text;
+                    text: root.online-state == 1 ? @tr("Загружаем данные из сети…") : root.online-text;
                     opacity: Motion.entering ? 0 : 1;
                     animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(5); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                     color: Palette.secondary;
@@ -1269,7 +1378,7 @@ export component ArtistScreen inherits Rectangle {
                     y: 0;
                     width: root.width - 48px;
                     height: 48px;
-                    text: "Популярное";
+                    text: @tr("Популярное");
                     opacity: Motion.entering ? 0 : 1;
                     animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(6); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                     color: Palette.text;
@@ -1282,7 +1391,7 @@ export component ArtistScreen inherits Rectangle {
                     y: 44px;
                     width: root.width - 48px;
                     height: 24px;
-                    text: "Чтобы слушать, установите адаптер yt-dlp (галочка «YouTube и SoundCloud» в установщике).";
+                    text: @tr("Чтобы слушать, установите адаптер yt-dlp (галочка «YouTube и SoundCloud» в установщике).");
                     color: Palette.secondary;
                     font-size: Type.cap;
                     vertical-alignment: center;
@@ -1325,7 +1434,7 @@ export component ArtistScreen inherits Rectangle {
                     y: 0;
                     width: root.width - 48px;
                     height: 48px;
-                    text: "Последние релизы";
+                    text: @tr("Последние релизы");
                     opacity: Motion.entering ? 0 : 1;
                     animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(7); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                     color: Palette.text;
@@ -1358,7 +1467,7 @@ export component ArtistScreen inherits Rectangle {
                     y: 0;
                     width: root.width - 48px;
                     height: 48px;
-                    text: "Альбомы";
+                    text: @tr("Альбомы");
                     opacity: Motion.entering ? 0 : 1;
                     animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(8); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                     color: Palette.text;
@@ -1394,7 +1503,7 @@ export component ArtistScreen inherits Rectangle {
                         x: 24px;
                         width: root.width - 48px;
                         height: 48px;
-                        text: root.online-ready ? "Альбомы в фонотеке" : "Альбомы";
+                        text: root.online-ready ? @tr("Альбомы в фонотеке") : @tr("Альбомы");
                         opacity: Motion.entering ? 0 : 1;
                         animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(9); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                         color: Palette.text;
@@ -1433,7 +1542,7 @@ export component ArtistScreen inherits Rectangle {
                     x: 24px;
                     width: root.width - 48px;
                     height: 48px;
-                    text: root.online-ready ? "Треки в фонотеке" : "Треки";
+                    text: root.online-ready ? @tr("Треки в фонотеке") : @tr("Треки");
                     opacity: Motion.entering ? 0 : 1;
                     animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(10); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                     color: Palette.text;
@@ -1457,6 +1566,7 @@ export component ArtistScreen inherits Rectangle {
                 cover: track.cover;
                 has-cover: track.has-cover;
                 favorite: track.favorite;
+                rating: track.rating;
                 playing: track.playing;
                 want-cover: true;
                 base: Palette.canvas;
@@ -1602,8 +1712,8 @@ component SearchRecordRow inherits Rectangle {
             HorizontalLayout {
                 alignment: start;
                 Badge {
-                    text: root.offline ? "Офлайн" : root.source;
-                    kind: root.offline ? 1 : (root.source == "Локально" ? 0 : 2);
+                    text: root.offline ? @tr("Офлайн") : root.source == "Локально" ? @tr("Локально") : root.source;
+                    kind: root.offline ? 1 : ((root.source == "Локально" || root.source == @tr("Локально")) ? 0 : 2);
                 }
             }
         }
@@ -1611,7 +1721,7 @@ component SearchRecordRow inherits Rectangle {
         if root.expandable : VerticalLayout {
             alignment: center;
             Button {
-                text: "Копии (\{root.copies})";
+                text: @tr("Копии ({})", root.copies);
                 kind: 2;
                 base: root.base;
                 width: 112px;
@@ -1627,7 +1737,7 @@ component SearchRecordRow inherits Rectangle {
                 size: TrackCols.action;
                 icon-size: 16px;
                 icon: Icons.list-music;
-                label: "Добавить в плейлист";
+                label: @tr("Добавить в плейлист");
                 base: root.base;
                 clicked => {
                     root.playlist-clicked(pl-btn.absolute-position.x, pl-btn.absolute-position.y + pl-btn.height + 4px);
@@ -1643,7 +1753,7 @@ component SearchRecordRow inherits Rectangle {
                 icon-size: 16px;
                 icon: root.favorite ? Icons.heart-filled : Icons.heart;
                 active: root.favorite;
-                label: root.favorite ? "Убрать из избранного" : "В избранное";
+                label: root.favorite ? @tr("Убрать из избранного") : @tr("В избранное");
                 base: root.base;
                 clicked => { root.favorite-clicked(root.recording-id); }
             }
@@ -1712,7 +1822,7 @@ component SearchCopyRow inherits Rectangle {
         Text {
             min-width: 124px;
             max-width: 124px;
-            text: root.license == "" ? "Лицензия не указана" : root.license;
+            text: root.license == "" ? @tr("Лицензия не указана") : root.license;
             color: Palette.secondary;
             font-size: Type.cap;
             vertical-alignment: center;
@@ -1729,24 +1839,24 @@ component SearchCopyRow inherits Rectangle {
         }
         if root.can-play : VerticalLayout {
             alignment: center;
-            Button { text: "Играть"; kind: 1; base: root.base; min-width: 88px; max-width: 88px; clicked => { root.action(0); } }
+            Button { text: @tr("Играть"); kind: 1; base: root.base; min-width: 88px; max-width: 88px; clicked => { root.action(0); } }
         }
         if root.can-download : VerticalLayout {
             alignment: center;
-            Button { text: "Скачать"; kind: 1; base: root.base; min-width: 104px; max-width: 104px; clicked => { root.action(1); } }
+            Button { text: @tr("Скачать"); kind: 1; base: root.base; min-width: 104px; max-width: 104px; clicked => { root.action(1); } }
         }
         if root.can-pin : VerticalLayout {
             alignment: center;
-            Button { text: "В офлайн"; kind: 1; base: root.base; min-width: 112px; max-width: 112px; clicked => { root.action(2); } }
+            Button { text: @tr("В офлайн"); kind: 1; base: root.base; min-width: 112px; max-width: 112px; clicked => { root.action(2); } }
         }
         if root.can-unpin : VerticalLayout {
             alignment: center;
-            Button { text: "Убрать офлайн"; kind: 1; base: root.base; min-width: 140px; max-width: 140px; clicked => { root.action(4); } }
+            Button { text: @tr("Убрать офлайн"); kind: 1; base: root.base; min-width: 140px; max-width: 140px; clicked => { root.action(4); } }
         }
         VerticalLayout {
             alignment: center;
             pl-btn := Button {
-                text: "В плейлист";
+                text: @tr("В плейлист");
                 kind: 1;
                 base: root.base;
                 min-width: 112px;
@@ -1758,7 +1868,7 @@ component SearchCopyRow inherits Rectangle {
         }
         if root.can-open : VerticalLayout {
             alignment: center;
-            Button { text: "Открыть источник"; kind: 2; base: root.base; min-width: 188px; max-width: 188px; clicked => { root.action(3); } }
+            Button { text: @tr("Открыть источник"); kind: 2; base: root.base; min-width: 188px; max-width: 188px; clicked => { root.action(3); } }
         }
     }
 
@@ -1789,7 +1899,7 @@ component SearchArtistTile inherits Rectangle {
     opacity: Motion.entering ? 0 : 1;
     animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: button;
-    accessible-label: root.name + ", исполнитель";
+    accessible-label: @tr("{}, исполнитель", root.name);
     accessible-action-default => { root.clicked(); }
 
     area := TouchArea {
@@ -1963,7 +2073,7 @@ component SearchAlbumRow inherits Rectangle {
     background: root.selected ? Palette.selected : (area.has-hover ? Palette.hover : Palette.canvas);
     animate background { duration: Motion.hover; easing: linear; }
     accessible-role: button;
-    accessible-label: root.title + ", альбом, " + root.artist;
+    accessible-label: @tr("{}, альбом, {}", root.title, root.artist);
     accessible-action-default => { root.clicked(); }
     // строки выезжают лесенкой, когда открывается вкладка
     opacity: Motion.entering ? 0 : 1;
@@ -2170,12 +2280,12 @@ export component SearchScreen inherits Rectangle {
                         IconButton {
                             size: 36px;
                             icon: Icons.chevron-left;
-                            label: "Назад";
+                            label: @tr("Назад");
                             clicked => { root.back(); }
                         }
                     }
                     if root.width >= 800px : Text {
-                        text: "Поиск";
+                        text: @tr("Поиск");
                         color: Palette.text;
                         font-size: Type.h2;
                         font-weight: Type.semibold;
@@ -2190,7 +2300,7 @@ export component SearchScreen inherits Rectangle {
                     SearchField {
                         width: parent.width;
                         text <=> root.search-query;
-                        placeholder: "Треки, исполнители, альбомы";
+                        placeholder: @tr("Треки, исполнители, альбомы");
                         autofocus: true;
                         edited(t) => {
                             root.selected-index = -1;
@@ -2208,13 +2318,13 @@ export component SearchScreen inherits Rectangle {
                 spacing: 8px;
                 alignment: start;
                 Chip {
-                    text: "Все";
+                    text: @tr("Все");
                     width: 56px;
                     selected: root.search-filter == 0;
                     clicked => { root.search-filter = 0; root.search-filter-changed(0); }
                 }
                 Chip {
-                    text: "Локально";
+                    text: @tr("Локально");
                     width: 96px;
                     selected: root.search-filter == 1;
                     clicked => { root.search-filter = 1; root.search-filter-changed(1); }
@@ -2262,7 +2372,7 @@ export component SearchScreen inherits Rectangle {
                     spacing: 8px;
                     alignment: start;
                     Chip {
-                        text: "Всё";
+                        text: @tr("Всё");
                         width: 56px;
                         height: 28px;
                         border-radius: 14px;
@@ -2270,7 +2380,7 @@ export component SearchScreen inherits Rectangle {
                         clicked => { root.set-tab(0); }
                     }
                     Chip {
-                        text: "Треки";
+                        text: @tr("Треки");
                         width: 72px;
                         height: 28px;
                         border-radius: 14px;
@@ -2278,7 +2388,7 @@ export component SearchScreen inherits Rectangle {
                         clicked => { root.set-tab(1); }
                     }
                     Chip {
-                        text: "Исполнители";
+                        text: @tr("Исполнители");
                         width: 112px;
                         height: 28px;
                         border-radius: 14px;
@@ -2286,7 +2396,7 @@ export component SearchScreen inherits Rectangle {
                         clicked => { root.set-tab(2); }
                     }
                     Chip {
-                        text: "Альбомы";
+                        text: @tr("Альбомы");
                         width: 92px;
                         height: 28px;
                         border-radius: 14px;
@@ -2338,7 +2448,7 @@ export component SearchScreen inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         Button {
-                            text: "Повторить";
+                            text: @tr("Повторить");
                             kind: 1;
                             width: 120px;
                             clicked => { root.retry-source(); }
@@ -2353,7 +2463,7 @@ export component SearchScreen inherits Rectangle {
                 Text {
                     y: 48px;
                     width: root.width;
-                    text: "Введите название трека, исполнителя или альбома.";
+                    text: @tr("Введите название трека, исполнителя или альбома.");
                     color: Palette.secondary;
                     font-size: Type.body;
                     horizontal-alignment: center;
@@ -2365,7 +2475,7 @@ export component SearchScreen inherits Rectangle {
                 Text {
                     y: 48px;
                     width: root.width;
-                    text: "Введите не меньше 2 символов.";
+                    text: @tr("Введите не меньше 2 символов.");
                     color: Palette.secondary;
                     font-size: Type.body;
                     horizontal-alignment: center;
@@ -2377,7 +2487,7 @@ export component SearchScreen inherits Rectangle {
                 Text {
                     y: 48px;
                     width: root.width;
-                    text: "По запросу «\{root.search-query}» ничего не найдено.";
+                    text: @tr("По запросу «{}» ничего не найдено.", root.search-query);
                     color: Palette.secondary;
                     font-size: Type.body;
                     horizontal-alignment: center;
@@ -2785,7 +2895,7 @@ component WarningDialog inherits Rectangle {
                 spacing: 8px;
                 alignment: end;
                 Button {
-                    text: "Отмена";
+                    text: @tr("Отмена");
                     kind: 1;
                     base: Palette.surface;
                     width: 112px;
@@ -2797,6 +2907,114 @@ component WarningDialog inherits Rectangle {
                     enabled: !root.need-check || root.checked;
                     width: 160px;
                     clicked => { root.confirmed(); }
+                }
+            }
+        }
+    }
+}
+
+// Профиль SoundCloud перед входом (протокол 1.3): публичный профиль, без cookies и без риск-галочки
+component ScProfileDialog inherits Rectangle {
+    in property <string> title;
+    property <string> profile;
+    callback confirmed(string);
+    callback cancelled();
+    // при появлении: подложка проявляется, окно выезжает снизу
+    property <bool> appeared: false;
+    init => {
+        root.appeared = true;
+        profile-input.focus();
+    }
+
+    background: Palette.canvas;
+    opacity: root.appeared ? 1 : 0;
+    animate opacity { duration: Motion.enter; easing: ease-out-quad; }
+    TouchArea { }   // клики не проходят к экрану под окном
+    FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Rectangle {
+        width: Math.min(root.width - 48px, 520px);
+        height: col.preferred-height;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2 + (root.appeared ? 0px : Motion.enter-offset);
+        animate y { duration: Motion.enter; easing: ease-out-quint; }
+        background: Palette.surface;
+        border-width: 1px;
+        border-color: Palette.outline;
+        border-radius: Layout.radius-m;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        col := VerticalLayout {
+            padding: 24px;
+            spacing: 16px;
+            Text {
+                text: root.title;
+                color: Palette.text;
+                font-size: Type.h3;
+                font-weight: Type.semibold;
+                wrap: word-wrap;
+            }
+            Text {
+                text: @tr("ZeroDB прочитает открытые лайки и плейлисты профиля. Вход и пароль не нужны: адаптер не получает доступ к вашему аккаунту.");
+                color: Palette.text;
+                font-size: Type.body;
+                wrap: word-wrap;
+            }
+            Text {
+                text: @tr("Профиль SoundCloud (ссылка или имя)");
+                color: Palette.secondary;
+                font-size: Type.cap;
+            }
+            Rectangle {
+                height: 36px;
+                border-radius: Layout.radius-s;
+                border-width: 1px;
+                border-color: profile-input.has-focus ? Palette.accent : Palette.outline;
+                background: Palette.canvas;
+                profile-input := TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text <=> root.profile;
+                    color: Palette.text;
+                    font-size: Type.body;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accessible-label: @tr("Профиль SoundCloud (ссылка или имя)");
+                    accepted => { if (root.profile != "") { root.confirmed(root.profile); } }
+                }
+                if root.profile == "" : Text {
+                    x: 10px;
+                    height: parent.height;
+                    text: "soundcloud.com/…";
+                    color: Palette.disabled-fg;
+                    font-size: Type.body;
+                    vertical-alignment: center;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Button {
+                    text: @tr("Отмена");
+                    kind: 1;
+                    base: Palette.surface;
+                    width: 112px;
+                    clicked => { root.cancelled(); }
+                }
+                Button {
+                    text: @tr("Подключить");
+                    kind: 0;
+                    enabled: root.profile != "";
+                    width: 160px;
+                    clicked => { root.confirmed(root.profile); }
                 }
             }
         }
@@ -2818,6 +3036,8 @@ export component SettingsScreen inherits Rectangle {
     in property <bool> scanning: false;
     in property <string> scan-status;
     in-out property <int> theme-mode: 0;
+    in-out property <int> language-index: 0;
+    callback language-changed(int);
     in-out property <bool> reduce-motion: false;
     // ReplayGain: 0 выкл, 1 по треку, 2 по альбому; преамп −12…+12 дБ
     in-out property <int> replay-gain-mode: 1;
@@ -2828,6 +3048,13 @@ export component SettingsScreen inherits Rectangle {
     callback add-folder();
     callback remove-folder(string);
     callback rescan();
+    // ----- Фонотека 1.4
+    in-out property <bool> watch-folders: true;
+    in property <string> backup-status;
+    callback watch-folders-changed(bool);
+    callback check-library();
+    callback backup-export();
+    callback backup-import();
     callback theme-changed(int);
     callback reduce-motion-changed(bool);
     callback replay-gain-changed(int, float);
@@ -2843,6 +3070,14 @@ export component SettingsScreen inherits Rectangle {
     in property <string> update-status;
     callback discord-presence-changed(bool);
     callback check-updates-changed(bool);
+    // ----- ListenBrainz (1.5): скробблинг
+    in property <string> lb-status-text;
+    in property <bool> lb-connected: false;
+    in property <bool> lb-enabled: true;
+    in property <bool> lb-busy: false;
+    callback lb-connect(string);
+    callback lb-enabled-changed(bool);
+    callback lb-disconnect();
     callback update-check();
     callback update-install();
     callback update-notes();
@@ -2871,7 +3106,7 @@ export component SettingsScreen inherits Rectangle {
         v > 0 ? "+" + v : (v < 0 ? "−" + (-v) : "0")
     }
     // ----- Источники: статусы и форма Navidrome/OpenSubsonic (пароль — только в поле ввода)
-    in property <string> sub-status-text: "Не настроен";
+    in property <string> sub-status-text: @tr("Не настроен");
     in property <int> sub-status-kind: 0;
     in property <bool> sub-enabled: false;
     in-out property <string> sub-name;
@@ -2882,17 +3117,17 @@ export component SettingsScreen inherits Rectangle {
     callback sub-remove();
     callback sub-enabled-changed(bool);
     // Jamendo: ключ клиента (поле не показывает сохранённый ключ)
-    in property <string> jam-status-text: "Не настроен";
+    in property <string> jam-status-text: @tr("Не настроен");
     in property <int> jam-status-kind: 0;
     in property <bool> jam-enabled: false;
     in-out property <string> jam-client-id;
     callback jam-save(string);
     callback jam-enabled-changed(bool);
-    in property <string> ia-status-text: "Выключен";
+    in property <string> ia-status-text: @tr("Выключен");
     in property <int> ia-status-kind: 1;
     in property <bool> ia-enabled: false;
     callback ia-enabled-changed(bool);
-    in property <string> au-status-text: "Выключен";
+    in property <string> au-status-text: @tr("Выключен");
     in property <int> au-status-kind: 1;
     in property <bool> au-enabled: false;
     callback au-enabled-changed(bool);
@@ -2915,10 +3150,12 @@ export component SettingsScreen inherits Rectangle {
     callback adapter-remove(string);
     callback adapter-refresh(string);
     callback account-connect(string, string); // adapter-id, service (после предупреждения о рисках)
+    callback account-connect-profile(string, string, string); // adapter-id, service, профиль SoundCloud (протокол 1.3)
     callback account-cancel(string, string);
     callback account-disconnect(string, string);
     property <bool> install-warning-open: false;
     property <bool> connect-warning-open: false;
+    property <bool> sc-profile-open: false;
     property <bool> connect-risks-ok: false;
     property <string> connect-adapter;
     property <string> connect-service;
@@ -2928,7 +3165,7 @@ export component SettingsScreen inherits Rectangle {
     clip: true;
 
     VerticalLayout {
-        TopBar { title: "Настройки"; subtitle: "Папки, внешний вид, доступность"; }
+        TopBar { title: @tr("Настройки"); subtitle: @tr("Папки, внешний вид, доступность"); }
 
         DirectScrollView {
             changed content-y => { Motion.scroll-tick += 1; }
@@ -2947,9 +3184,9 @@ export component SettingsScreen inherits Rectangle {
                 spacing: 8px;
 
                 // ----- Папки
-                SectionTitle { text: "Папки"; }
+                SectionTitle { text: @tr("Папки"); }
                 Text {
-                    text: "Папки, в которых приложение ищет музыку.";
+                    text: @tr("Папки, в которых приложение ищет музыку.");
                     color: Palette.secondary;
                     font-size: Type.cap;
                 }
@@ -2980,14 +3217,14 @@ export component SettingsScreen inherits Rectangle {
                             size: 28px;
                             icon-size: 16px;
                             icon: Icons.x;
-                            label: "Удалить папку";
+                            label: @tr("Удалить папку");
                             base: Palette.surface;
                             clicked => { root.remove-folder(folder); }
                         }
                     }
                 }
                 if root.roots.length == 0 : Text {
-                    text: "Папки не добавлены.";
+                    text: @tr("Папки не добавлены.");
                     color: Palette.secondary;
                     font-size: Type.body;
                 }
@@ -2995,7 +3232,7 @@ export component SettingsScreen inherits Rectangle {
                     spacing: 8px;
                     alignment: start;
                     Button {
-                        text: "Добавить папку";
+                        text: @tr("Добавить папку");
                         kind: 0;
                         has-icon: true;
                         icon: Icons.folder-plus;
@@ -3003,7 +3240,7 @@ export component SettingsScreen inherits Rectangle {
                         clicked => { root.add-folder(); }
                     }
                     Button {
-                        text: "Пересканировать";
+                        text: @tr("Пересканировать");
                         kind: 1;
                         has-icon: true;
                         icon: Icons.refresh;
@@ -3018,16 +3255,53 @@ export component SettingsScreen inherits Rectangle {
                     font-size: Type.cap;
                     wrap: word-wrap;
                 }
+                SettingsRow {
+                    title: @tr("Следить за папками");
+                    description: @tr("Новые и удалённые файлы попадают в фонотеку сами, без пересканирования");
+                    Toggle {
+                        checked <=> root.watch-folders;
+                        toggled(on) => { root.watch-folders-changed(on); }
+                    }
+                }
+                SettingsRow {
+                    title: @tr("Проверка фонотеки");
+                    description: @tr("Дубликаты песен и файлы, которые не удалось прочитать");
+                    Button {
+                        text: @tr("Проверить");
+                        kind: 1;
+                        clicked => { root.check-library(); }
+                    }
+                }
+
+                Rectangle { height: 16px; }
+
+                // ----- Резервная копия
+                SectionTitle { text: @tr("Резервная копия"); }
+                SettingsRow {
+                    title: @tr("Избранное, плейлисты, история, оценки и настройки");
+                    description: root.backup-status != "" ? root.backup-status
+                        : @tr("Одним файлом. При восстановлении данные дополняются, ничего не стирается");
+                    Button {
+                        text: @tr("Сохранить…");
+                        kind: 1;
+                        clicked => { root.backup-export(); }
+                    }
+                    Button {
+                        text: @tr("Восстановить…");
+                        kind: 1;
+                        clicked => { root.backup-import(); }
+                    }
+                }
 
                 Rectangle { height: 16px; }
 
                 // ----- Внешний вид
-                SectionTitle { text: "Внешний вид"; }
+                SectionTitle { text: @tr("Внешний вид"); }
                 HorizontalLayout {
                     spacing: 16px;
                     alignment: start;
                     ThemeCard {
-                        label: "Светлая";
+                        label: @tr("Светлая");
                         value: 1;
                         current: root.theme-mode;
                         clicked => {
@@ -3036,7 +3310,7 @@ export component SettingsScreen inherits Rectangle {
                         }
                     }
                     ThemeCard {
-                        label: "Тёмная";
+                        label: @tr("Тёмная");
                         value: 2;
                         current: root.theme-mode;
                         clicked => {
@@ -3045,7 +3319,7 @@ export component SettingsScreen inherits Rectangle {
                         }
                     }
                     ThemeCard {
-                        label: "Как в системе";
+                        label: @tr("Как в системе");
                         value: 0;
                         current: root.theme-mode;
                         clicked => {
@@ -3055,8 +3329,37 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
                 SettingsRow {
-                    title: "Уменьшить движение";
-                    description: "Отключает анимации панелей и наведения.";
+                    title: @tr("Язык");
+                    description: @tr("Language");
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            Chip {
+                                text: @tr("Как в системе");
+                                width: 128px;
+                                selected: root.language-index == 0;
+                                clicked => { root.language-index = 0; root.language-changed(0); }
+                            }
+                            Chip {
+                                text: @tr("Русский");
+                                width: 96px;
+                                selected: root.language-index == 1;
+                                clicked => { root.language-index = 1; root.language-changed(1); }
+                            }
+                            Chip {
+                                text: "English";
+                                width: 96px;
+                                selected: root.language-index == 2;
+                                clicked => { root.language-index = 2; root.language-changed(2); }
+                            }
+                        }
+                    }
+                }
+                SettingsRow {
+                    title: @tr("Уменьшить движение");
+                    description: @tr("Отключает анимации панелей и наведения.");
                     Toggle {
                         checked <=> root.reduce-motion;
                         toggled(on) => { root.reduce-motion-changed(on); }
@@ -3066,17 +3369,17 @@ export component SettingsScreen inherits Rectangle {
                 Rectangle { height: 16px; }
 
                 // ----- Звук и кеш
-                SectionTitle { text: "Звук и кеш"; }
+                SectionTitle { text: @tr("Звук и кеш"); }
                 SettingsRow {
                     title: "ReplayGain";
-                    description: "Выравнивание громкости по тегам";
+                    description: @tr("Выравнивание громкости по тегам");
                     VerticalLayout {
                         alignment: center;
                         HorizontalLayout {
                             spacing: 8px;
                             alignment: end;
                             Chip {
-                                text: "Выкл";
+                                text: @tr("Выкл");
                                 width: 72px;
                                 selected: root.replay-gain-mode == 0;
                                 clicked => {
@@ -3085,7 +3388,7 @@ export component SettingsScreen inherits Rectangle {
                                 }
                             }
                             Chip {
-                                text: "По треку";
+                                text: @tr("По треку");
                                 width: 96px;
                                 selected: root.replay-gain-mode == 1;
                                 clicked => {
@@ -3094,7 +3397,7 @@ export component SettingsScreen inherits Rectangle {
                                 }
                             }
                             Chip {
-                                text: "По альбому";
+                                text: @tr("По альбому");
                                 width: 112px;
                                 selected: root.replay-gain-mode == 2;
                                 clicked => {
@@ -3106,8 +3409,8 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
                 SettingsRow {
-                    title: "Предусилитель";
-                    description: "Поправка к уровню из тега, от −12 до +12 дБ";
+                    title: @tr("Предусилитель");
+                    description: @tr("Поправка к уровню из тега, от −12 до +12 дБ");
                     VerticalLayout {
                         alignment: center;
                         HorizontalLayout {
@@ -3136,8 +3439,8 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 SettingsRow {
-                    title: "Устройство вывода";
-                    description: "Куда идёт звук; если устройство отключат, играет системное";
+                    title: @tr("Устройство вывода");
+                    description: @tr("Куда идёт звук; если устройство отключат, играет системное");
                     VerticalLayout {
                         alignment: center;
                         device-btn := Rectangle {
@@ -3148,7 +3451,7 @@ export component SettingsScreen inherits Rectangle {
                             border-color: Palette.rule;
                             background: device-ta.has-hover ? Palette.hover : Palette.surface;
                             accessible-role: combobox;
-                            accessible-label: "Устройство вывода";
+                            accessible-label: @tr("Устройство вывода");
                             accessible-value: root.output-devices[root.output-device-index];
                             HorizontalLayout {
                                 padding-left: 12px;
@@ -3186,8 +3489,8 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
                 SettingsRow {
-                    title: "Кроссфейд";
-                    description: "Плавный переход между треками (кроме треков одного альбома)";
+                    title: @tr("Кроссфейд");
+                    description: @tr("Плавный переход между треками (кроме треков одного альбома)");
                     VerticalLayout {
                         alignment: center;
                         HorizontalLayout {
@@ -3203,7 +3506,7 @@ export component SettingsScreen inherits Rectangle {
                             }
                             Text {
                                 width: 72px;
-                                text: root.crossfade-s == 0 ? "Выкл" : root.crossfade-s + " с";
+                                text: root.crossfade-s == 0 ? @tr("Выкл") : @tr("{} с", root.crossfade-s);
                                 color: root.crossfade-s == 0 ? Palette.secondary : Palette.text;
                                 font-size: Type.body;
                                 horizontal-alignment: right;
@@ -3214,8 +3517,8 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 SettingsRow {
-                    title: "Эквалайзер";
-                    description: root.eq-preset < 0 ? "10 полос, свои настройки" : "10 полос, пресет «" + root.eq-presets[root.eq-preset] + "»";
+                    title: @tr("Эквалайзер");
+                    description: root.eq-preset < 0 ? @tr("10 полос, свои настройки") : @tr("10 полос, пресет «{}»", root.eq-presets[root.eq-preset]);
                     Toggle {
                         checked: root.eq-enabled;
                         toggled(on) => { root.eq-enabled-changed(on); }
@@ -3250,7 +3553,7 @@ export component SettingsScreen inherits Rectangle {
                             padding-bottom: 18px;
                             Text { height: 16px; text: "+12"; color: Palette.secondary; font-size: Type.cap; horizontal-alignment: right; vertical-alignment: center; }
                             Rectangle { vertical-stretch: 1; }
-                            Text { height: 16px; text: "0 дБ"; color: Palette.secondary; font-size: Type.cap; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { height: 16px; text: @tr("0 дБ"); color: Palette.secondary; font-size: Type.cap; horizontal-alignment: right; vertical-alignment: center; }
                             Rectangle { vertical-stretch: 1; }
                             Text { height: 16px; text: "−12"; color: Palette.secondary; font-size: Type.cap; horizontal-alignment: right; vertical-alignment: center; }
                         }
@@ -3270,13 +3573,13 @@ export component SettingsScreen inherits Rectangle {
                             HorizontalLayout {
                                 alignment: center;
                                 pre := VSlider {
-                                    label: "Преамп";
+                                    label: @tr("Преамп");
                                     enabled: root.eq-enabled;
                                     value: (root.eq-preamp + 12) / 24;
                                     committed(v) => { root.eq-band-changed(-1, Math.round((v * 24 - 12) * 2) / 2); }
                                 }
                             }
-                            Text { height: 16px; text: "Преамп"; color: Palette.secondary; font-size: Type.cap; horizontal-alignment: center; }
+                            Text { height: 16px; text: @tr("Преамп"); color: Palette.secondary; font-size: Type.cap; horizontal-alignment: center; }
                         }
                         Rectangle {
                             width: 17px;
@@ -3296,7 +3599,7 @@ export component SettingsScreen inherits Rectangle {
                             HorizontalLayout {
                                 alignment: center;
                                 s := VSlider {
-                                    label: band.label + " Гц";
+                                    label: @tr("{} Гц", band.label);
                                     enabled: root.eq-enabled;
                                     value: (band.db + 12) / 24;
                                     committed(v) => { root.eq-band-changed(i, Math.round((v * 24 - 12) * 2) / 2); }
@@ -3308,7 +3611,7 @@ export component SettingsScreen inherits Rectangle {
                         VerticalLayout {
                             alignment: end;
                             Button {
-                                text: "Сбросить";
+                                text: @tr("Сбросить");
                                 kind: 2;
                                 base: Palette.surface;
                                 width: 104px;
@@ -3322,26 +3625,26 @@ export component SettingsScreen inherits Rectangle {
                 Rectangle { height: 16px; }
 
                 // ----- Интернет
-                SectionTitle { text: "Интернет"; }
+                SectionTitle { text: @tr("Интернет"); }
                 SettingsRow {
-                    title: "Загружать обложки и тексты из интернета";
-                    description: "Названия треков отправляются в MusicBrainz, Cover Art Archive, Deezer, iTunes и LRCLIB";
+                    title: @tr("Загружать обложки и тексты из интернета");
+                    description: @tr("Названия треков отправляются в MusicBrainz, Cover Art Archive, Deezer, iTunes и LRCLIB");
                     Toggle {
                         checked <=> root.online-metadata;
                         toggled(on) => { root.online-metadata-changed(on); }
                     }
                 }
                 if root.discord-available : SettingsRow {
-                    title: "Показывать в Discord, что играет";
-                    description: "Статус «Слушает»: название трека и исполнитель. Работает, если Discord запущен на этом компьютере";
+                    title: @tr("Показывать в Discord, что играет");
+                    description: @tr("Статус «Слушает»: название трека и исполнитель. Работает, если Discord запущен на этом компьютере");
                     Toggle {
                         checked <=> root.discord-presence;
                         toggled(on) => { root.discord-presence-changed(on); }
                     }
                 }
                 SettingsRow {
-                    title: "Проверять обновления при запуске";
-                    description: "Раз за запуск ZeroDB спрашивает GitHub, вышла ли новая версия";
+                    title: @tr("Проверять обновления при запуске");
+                    description: @tr("Раз за запуск ZeroDB спрашивает GitHub, вышла ли новая версия");
                     Toggle {
                         checked <=> root.check-updates;
                         toggled(on) => { root.check-updates-changed(on); }
@@ -3350,21 +3653,21 @@ export component SettingsScreen inherits Rectangle {
                 SettingsRow {
                     title: "ZeroDB " + root.app-version;
                     description: root.update-progress >= 0
-                        ? "Загрузка версии " + root.update-version + " · " + Math.round(root.update-progress * 100) + "%"
-                        : (root.update-status != "" ? root.update-status : "Установленная версия");
+                        ? @tr("Загрузка версии {} · {}%", root.update-version, Math.round(root.update-progress * 100))
+                        : (root.update-status != "" ? root.update-status : @tr("Установленная версия"));
                     VerticalLayout {
                         alignment: center;
                         HorizontalLayout {
                             spacing: 8px;
                             alignment: end;
                             if root.update-version != "" : Button {
-                                text: "Что нового";
+                                text: @tr("Что нового");
                                 kind: 2;
                                 width: 112px;
                                 clicked => { root.update-notes(); }
                             }
                             Button {
-                                text: root.update-version != "" ? "Обновить до " + root.update-version : "Проверить обновления";
+                                text: root.update-version != "" ? @tr("Обновить до {}", root.update-version) : @tr("Проверить обновления");
                                 kind: root.update-version != "" ? 0 : 1;
                                 enabled: !root.update-busy;
                                 width: 192px;
@@ -3382,10 +3685,69 @@ export component SettingsScreen inherits Rectangle {
 
                 Rectangle { height: 16px; }
 
-                // ----- Источники
-                SectionTitle { text: "Источники"; }
+                // ----- ListenBrainz (скробблинг, 1.5)
+                SectionTitle { text: "ListenBrainz"; }
                 Text {
-                    text: "Сетевые библиотеки подключаются здесь. Пароли хранятся в Диспетчере учётных данных Windows, а не в базе.";
+                    text: @tr("Скробблинг: прослушанные треки отправляются в ваш профиль ListenBrainz. Токен — на listenbrainz.org/settings");
+                    color: Palette.secondary;
+                    font-size: Type.cap;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: stretch;
+                    lb-token := FormField {
+                        horizontal-stretch: 1;
+                        secret: true;
+                        placeholder: @tr("Токен ListenBrainz (не показывается)");
+                    }
+                    Button {
+                        text: @tr("Подключить");
+                        kind: 0;
+                        width: 128px;
+                        enabled: !root.lb-busy;
+                        clicked => {
+                            root.lb-connect(lb-token.text);
+                            // токен не остаётся в интерфейсе
+                            lb-token.text = "";
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: stretch;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.lb-status-text;
+                        color: root.lb-connected ? Palette.text : Palette.secondary;
+                        font-size: Type.body;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: @tr("Отправлять прослушивания");
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                        vertical-alignment: center;
+                    }
+                    Toggle {
+                        checked: root.lb-enabled;
+                        enabled: root.lb-connected;
+                        toggled(on) => { root.lb-enabled-changed(on); }
+                    }
+                    Button {
+                        text: @tr("Отключить");
+                        kind: 2;
+                        width: 128px;
+                        enabled: root.lb-connected;
+                        clicked => { root.lb-disconnect(); }
+                    }
+                }
+
+                // ----- Источники
+                SectionTitle { text: @tr("Источники"); }
+                Text {
+                    text: @tr("Сетевые библиотеки подключаются здесь. Пароли хранятся в Диспетчере учётных данных Windows, а не в базе.");
                     color: Palette.secondary;
                     font-size: Type.cap;
                     wrap: word-wrap;
@@ -3416,12 +3778,12 @@ export component SettingsScreen inherits Rectangle {
                     FormField {
                         horizontal-stretch: 2;
                         text <=> root.sub-name;
-                        placeholder: "Название";
+                        placeholder: @tr("Название");
                     }
                     FormField {
                         horizontal-stretch: 4;
                         text <=> root.sub-address;
-                        placeholder: "Адрес: https://music.example.org";
+                        placeholder: @tr("Адрес: https://music.example.org");
                     }
                 }
                 HorizontalLayout {
@@ -3430,25 +3792,25 @@ export component SettingsScreen inherits Rectangle {
                     FormField {
                         horizontal-stretch: 2;
                         text <=> root.sub-login;
-                        placeholder: "Логин";
+                        placeholder: @tr("Логин");
                     }
                     sub-password := FormField {
                         horizontal-stretch: 2;
                         secret: true;
-                        placeholder: "Пароль (не показывается)";
+                        placeholder: @tr("Пароль (не показывается)");
                     }
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
                     Button {
-                        text: "Проверить";
+                        text: @tr("Проверить");
                         kind: 1;
                         width: 128px;
                         clicked => { root.sub-test(root.sub-address, root.sub-login, sub-password.text); }
                     }
                     Button {
-                        text: "Сохранить";
+                        text: @tr("Сохранить");
                         kind: 0;
                         width: 128px;
                         clicked => {
@@ -3458,7 +3820,7 @@ export component SettingsScreen inherits Rectangle {
                         }
                     }
                     Button {
-                        text: "Удалить";
+                        text: @tr("Удалить");
                         kind: 1;
                         width: 128px;
                         clicked => { root.sub-remove(); }
@@ -3483,7 +3845,7 @@ export component SettingsScreen inherits Rectangle {
                             vertical-alignment: center;
                         }
                         Text {
-                            text: "Получить ключ: developer.jamendo.com";
+                            text: @tr("Получить ключ: developer.jamendo.com");
                             color: Palette.accent;
                             font-size: Type.cap;
                             vertical-alignment: center;
@@ -3507,10 +3869,10 @@ export component SettingsScreen inherits Rectangle {
                         horizontal-stretch: 1;
                         text <=> root.jam-client-id;
                         secret: true;
-                        placeholder: "Client ID (пусто — отключено)";
+                        placeholder: @tr("Client ID (пусто — отключено)");
                     }
                     Button {
-                        text: "Сохранить";
+                        text: @tr("Сохранить");
                         kind: 0;
                         width: 128px;
                         clicked => { root.jam-save(root.jam-client-id); }
@@ -3535,7 +3897,7 @@ export component SettingsScreen inherits Rectangle {
                             vertical-alignment: center;
                         }
                         Text {
-                            text: "Скачивание только для треков с открытой лицензией";
+                            text: @tr("Скачивание только для треков с открытой лицензией");
                             color: Palette.secondary;
                             font-size: Type.cap;
                             wrap: word-wrap;
@@ -3562,7 +3924,7 @@ export component SettingsScreen inherits Rectangle {
                             vertical-alignment: center;
                         }
                         Text {
-                            text: "Скачивание только для треков с открытой лицензией";
+                            text: @tr("Скачивание только для треков с открытой лицензией");
                             color: Palette.secondary;
                             font-size: Type.cap;
                             wrap: word-wrap;
@@ -3578,9 +3940,9 @@ export component SettingsScreen inherits Rectangle {
                 Rectangle { height: 16px; }
 
                 // ----- Адаптеры: сторонние программы пользователя
-                SectionTitle { text: "Адаптеры"; }
+                SectionTitle { text: @tr("Адаптеры"); }
                 Text {
-                    text: "Сторонние программы, через которые можно искать и слушать музыку из других сервисов (например, YouTube, SoundCloud или Deezer). Адаптер вы ставите сами — ZeroDB их не поставляет.";
+                    text: @tr("Сторонние программы, через которые можно искать и слушать музыку из других сервисов (например, YouTube, SoundCloud или Deezer). Адаптер вы ставите сами — ZeroDB их не поставляет.");
                     color: Palette.secondary;
                     font-size: Type.cap;
                     wrap: word-wrap;
@@ -3621,7 +3983,7 @@ export component SettingsScreen inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             Button {
-                                text: "Проверить";
+                                text: @tr("Проверить");
                                 kind: 2;
                                 base: Palette.surface;
                                 width: 128px;
@@ -3631,7 +3993,7 @@ export component SettingsScreen inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             Button {
-                                text: "Удалить";
+                                text: @tr("Удалить");
                                 kind: 2;
                                 base: Palette.surface;
                                 width: 96px;
@@ -3643,7 +4005,7 @@ export component SettingsScreen inherits Rectangle {
                 HorizontalLayout {
                     alignment: start;
                     Button {
-                        text: "Установить адаптер…";
+                        text: @tr("Установить адаптер…");
                         kind: 1;
                         has-icon: true;
                         icon: Icons.folder-plus;
@@ -3655,11 +4017,11 @@ export component SettingsScreen inherits Rectangle {
                 Rectangle { height: 16px; }
 
                 // ----- Аккаунты: вход хранит адаптер, ZeroDB данные входа не видит
-                SectionTitle { text: "Аккаунты"; }
+                SectionTitle { text: @tr("Аккаунты"); }
                 Text {
                     text: root.accounts.length == 0
-                        ? "Здесь появятся аккаунты сервисов, когда вы установите адаптер, который умеет входить в аккаунт."
-                        : "Вход выполняет и хранит адаптер — ZeroDB не видит ваш пароль и данные входа.";
+                        ? @tr("Здесь появятся аккаунты сервисов, когда вы установите адаптер, который умеет входить в аккаунт.")
+                        : @tr("Вход выполняет и хранит адаптер — ZeroDB не видит ваш пароль и данные входа.");
                     color: Palette.secondary;
                     font-size: Type.cap;
                     wrap: word-wrap;
@@ -3687,7 +4049,7 @@ export component SettingsScreen inherits Rectangle {
                                 overflow: elide;
                             }
                             Text {
-                                text: acc.state == 2 ? "Войдите в открывшемся окне браузера или адаптера. Ждём до 5 минут." : acc.via;
+                                text: acc.state == 2 ? @tr("Войдите в открывшемся окне браузера или адаптера. Ждём до 5 минут.") : acc.via;
                                 color: Palette.secondary;
                                 font-size: Type.cap;
                                 overflow: elide;
@@ -3709,7 +4071,7 @@ export component SettingsScreen inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             Button {
-                                text: acc.state == 3 ? "Отключить" : (acc.state == 2 ? "Отмена" : (acc.state == 4 ? "Войти снова" : "Подключить"));
+                                text: acc.state == 3 ? @tr("Отключить") : (acc.state == 2 ? @tr("Отмена") : (acc.state == 4 ? @tr("Войти снова") : @tr("Подключить")));
                                 kind: acc.state == 1 || acc.state == 4 || acc.state == 5 ? 0 : 1;
                                 enabled: acc.state != 0;
                                 width: 136px;
@@ -3718,6 +4080,12 @@ export component SettingsScreen inherits Rectangle {
                                         root.account-disconnect(acc.adapter-id, acc.service);
                                     } else if (acc.state == 2) {
                                         root.account-cancel(acc.adapter-id, acc.service);
+                                    } else if (acc.service == "soundcloud") {
+                                        // SoundCloud: публичный профиль, без предупреждения о cookies
+                                        root.connect-adapter = acc.adapter-id;
+                                        root.connect-service = acc.service;
+                                        root.connect-title = acc.title;
+                                        root.sc-profile-open = true;
                                     } else if (acc.state == 4) {
                                         // «Войти снова» — без повторного предупреждения
                                         root.account-connect(acc.adapter-id, acc.service);
@@ -3737,7 +4105,7 @@ export component SettingsScreen inherits Rectangle {
                 Rectangle { height: 16px; }
 
                 // ----- Кеш
-                SectionTitle { text: "Кеш"; }
+                SectionTitle { text: @tr("Кеш"); }
                 Rectangle {
                     height: 36px;
                     background: Palette.canvas;
@@ -3746,7 +4114,7 @@ export component SettingsScreen inherits Rectangle {
                         y: 0;
                         width: parent.width;
                         height: 20px;
-                        text: "Временный: \{root.cache-used-mb} МБ · закреплено офлайн: \{root.cache-pinned-mb} МБ · лимит: \{root.cache-limit-mb / 1024} ГБ";
+                        text: @tr("Временный: {} МБ · закреплено офлайн: {} МБ · лимит: {} ГБ", root.cache-used-mb, root.cache-pinned-mb, root.cache-limit-mb / 1024);
                         color: Palette.secondary;
                         font-size: Type.cap;
                         vertical-alignment: center;
@@ -3773,8 +4141,8 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 SettingsRow {
-                    title: "Лимит временного кеша";
-                    description: "Старые временные файлы удаляются, закреплённые остаются";
+                    title: @tr("Лимит временного кеша");
+                    description: @tr("Старые временные файлы удаляются, закреплённые остаются");
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: end;
@@ -3785,25 +4153,25 @@ export component SettingsScreen inherits Rectangle {
                             clicked => { root.cache-limit-changed(0); }
                         }
                         Chip {
-                            text: "1 ГБ";
+                            text: @tr("1 ГБ");
                             width: 64px;
                             selected: root.cache-limit-mb == 1024;
                             clicked => { root.cache-limit-changed(1); }
                         }
                         Chip {
-                            text: "2 ГБ";
+                            text: @tr("2 ГБ");
                             width: 64px;
                             selected: root.cache-limit-mb == 2048;
                             clicked => { root.cache-limit-changed(2); }
                         }
                         Chip {
-                            text: "5 ГБ";
+                            text: @tr("5 ГБ");
                             width: 64px;
                             selected: root.cache-limit-mb == 5120;
                             clicked => { root.cache-limit-changed(5); }
                         }
                         Chip {
-                            text: "10 ГБ";
+                            text: @tr("10 ГБ");
                             width: 72px;
                             selected: root.cache-limit-mb == 10240;
                             clicked => { root.cache-limit-changed(10); }
@@ -3811,8 +4179,8 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
                 SettingsRow {
-                    title: "Путь к кешу";
-                    description: "Папка аудиокеша внутри данных приложения";
+                    title: @tr("Путь к кешу");
+                    description: @tr("Папка аудиокеша внутри данных приложения");
                     Text {
                         width: 360px;
                         text: root.cache-path;
@@ -3824,35 +4192,35 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
                 SettingsRow {
-                    title: "Сохранено офлайн";
-                    description: "Копии, закреплённые вручную; их не удаляет очистка кеша";
+                    title: @tr("Сохранено офлайн");
+                    description: @tr("Копии, закреплённые вручную; их не удаляет очистка кеша");
                     Text {
-                        text: "\{root.cache-pinned-mb} МБ";
+                        text: @tr("{} МБ", root.cache-pinned-mb);
                         color: Palette.text;
                         font-size: Type.body;
                         vertical-alignment: center;
                     }
                 }
                 SettingsRow {
-                    title: "Очистить временный кеш";
-                    description: root.clear-confirm ? "Удалить временные файлы? Закреплённые копии останутся." : "Освобождает место, файлы скачаются заново при необходимости";
+                    title: @tr("Очистить временный кеш");
+                    description: root.clear-confirm ? @tr("Удалить временные файлы? Закреплённые копии останутся.") : @tr("Освобождает место, файлы скачаются заново при необходимости");
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: end;
                         if !root.clear-confirm : Button {
-                            text: "Очистить временный кеш";
+                            text: @tr("Очистить временный кеш");
                             kind: 1;
                             width: 250px;
                             clicked => { root.clear-confirm = true; }
                         }
                         if root.clear-confirm : Button {
-                            text: "Отмена";
+                            text: @tr("Отмена");
                             kind: 1;
                             width: 112px;
                             clicked => { root.clear-confirm = false; }
                         }
                         if root.clear-confirm : Button {
-                            text: "Удалить";
+                            text: @tr("Удалить");
                             kind: 0;
                             width: 112px;
                             clicked => {
@@ -3870,9 +4238,9 @@ export component SettingsScreen inherits Rectangle {
     if root.install-warning-open : WarningDialog {
         width: root.width;
         height: root.height;
-        title: "Установить сторонний адаптер?";
-        body: "Адаптер — стороннее ПО. Он получает доступ к сети и файлам от вашего имени; соблюдение условий сервиса — ваша ответственность.\n\nZeroDB ограничивает адаптеру память и завершает его при выходе, но не изолирует от ваших файлов и сети. Ставьте только адаптеры, которым доверяете.";
-        confirm-text: "Выбрать файл…";
+        title: @tr("Установить сторонний адаптер?");
+        body: @tr("Адаптер — стороннее ПО. Он получает доступ к сети и файлам от вашего имени; соблюдение условий сервиса — ваша ответственность.\n\nZeroDB ограничивает адаптеру память и завершает его при выходе, но не изолирует от ваших файлов и сети. Ставьте только адаптеры, которым доверяете.");
+        confirm-text: @tr("Выбрать файл…");
         need-check: false;
         cancelled => { root.install-warning-open = false; }
         confirmed => {
@@ -3885,15 +4253,27 @@ export component SettingsScreen inherits Rectangle {
     if root.connect-warning-open : WarningDialog {
         width: root.width;
         height: root.height;
-        title: "Подключить " + root.connect-title + " через адаптер?";
-        body: "Скачивание и прослушивание через сторонний адаптер нарушает условия " + root.connect-title + ". Сервис может заблокировать аккаунт.\n\nЛучше подключить отдельный аккаунт, а не основной. Вход выполняет и хранит адаптер — ZeroDB не видит данные входа.";
-        confirm-text: "Подключить";
+        title: @tr("Подключить {} через адаптер?", root.connect-title);
+        body: @tr("Скачивание и прослушивание через сторонний адаптер нарушает условия {}. Сервис может заблокировать аккаунт.\n\nЛучше подключить отдельный аккаунт, а не основной. Вход выполняет и хранит адаптер — ZeroDB не видит данные входа.", root.connect-title);
+        confirm-text: @tr("Подключить");
         need-check: true;
-        check-text: "Понимаю риски";
+        check-text: @tr("Понимаю риски");
         cancelled => { root.connect-warning-open = false; }
         confirmed => {
             root.connect-warning-open = false;
             root.account-connect(root.connect-adapter, root.connect-service);
+        }
+    }
+
+    // ----- Профиль SoundCloud (протокол 1.3)
+    if root.sc-profile-open : ScProfileDialog {
+        width: root.width;
+        height: root.height;
+        title: @tr("Подключить {}", root.connect-title);
+        cancelled => { root.sc-profile-open = false; }
+        confirmed(profile) => {
+            root.sc-profile-open = false;
+            root.account-connect-profile(root.connect-adapter, root.connect-service, profile);
         }
     }
 }
@@ -3905,11 +4285,11 @@ export component EmptyLibrary inherits EmptyState {
 
     background: Palette.canvas;
     icon: Icons.music;
-    title: "В фонотеке пока пусто";
-    body: "Добавьте папку с музыкой: приложение найдёт треки и альбомы и покажет их здесь. Поддерживаются MP3, FLAC, OGG и WAV.";
+    title: @tr("В фонотеке пока пусто");
+    body: @tr("Добавьте папку с музыкой: приложение найдёт треки и альбомы и покажет их здесь. Поддерживаются MP3, FLAC, OGG и WAV.");
 
     Button {
-        text: "Добавить папку с музыкой";
+        text: @tr("Добавить папку с музыкой");
         kind: 0;
         has-icon: true;
         icon: Icons.folder-plus;
@@ -4000,6 +4380,32 @@ component LyricLine inherits Rectangle {
     }
 }
 
+// Маленькая кнопка под текстом: «−0,5 с», «+0,5 с», сброс смещения.
+component LyricsChip inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 24px;
+    min-width: 48px;
+    border-radius: Layout.radius-s;
+    background: area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : transparent);
+    accessible-role: button;
+    accessible-label: root.text;
+    Text {
+        x: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: Palette.secondary;
+        font-size: Type.cap;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component LyricsPane inherits Rectangle {
     in property <int> lyrics-state: 0;
     in property <[string]> lyrics-lines;
@@ -4012,6 +4418,9 @@ component LyricsPane inherits Rectangle {
         ? Math.clamp((root.position-ms - root.line-start) / (root.line-end - root.line-start), 0, 1) : 0;
     in property <string> lyrics-plain;
     in property <string> lyrics-caption;
+    // меню «⋯» и строка под текстом: у текста, который звучит или не найден (не при загрузке и пустом экране)
+    property <bool> show-menu: root.lyrics-state == 1 || root.lyrics-state == 2 || root.lyrics-state == 3 || root.lyrics-state == 4;
+    property <bool> show-bar: root.show-menu || root.lyrics-caption != "";
     // компактный вид (боковая панель): строки ниже, шрифт мельче, выравнивание влево
     in property <bool> compact: false;
 
@@ -4081,7 +4490,7 @@ component LyricsPane inherits Rectangle {
                 y: 0;
                 width: parent.width;
                 height: parent.height;
-                text: root.lyrics-state == 3 ? "Инструментальная композиция" : root.lyrics-state == 5 ? "Загрузка текста…" : "Текст не найден";
+                text: root.lyrics-state == 3 ? @tr("Инструментальная композиция") : root.lyrics-state == 5 ? @tr("Загрузка текста…") : @tr("Текст не найден");
                 font-family: Fonts.meta;
                 color: Palette.secondary;
                 font-size: Type.body;
@@ -4090,15 +4499,51 @@ component LyricsPane inherits Rectangle {
             }
         }
 
-        if root.lyrics-caption != "" : Text {
-            height: 16px;
-            text: root.lyrics-caption;
-            color: Palette.secondary;
-            font-size: Type.cap;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+        // строка под текстом: смещение синхронизации (только для синхронного текста), подпись и меню «⋯»
+        if root.show-bar : HorizontalLayout {
+            height: 28px;
+            spacing: 4px;
+            if root.lyrics-state == 1 : LyricsChip {
+                text: @tr("−0,5 с");
+                clicked => { LyricsActions.offset-step(-500); }
+            }
+            if root.lyrics-state == 1 : LyricsChip {
+                text: @tr("+0,5 с");
+                clicked => { LyricsActions.offset-step(500); }
+            }
+            if root.lyrics-state == 1 && LyricsActions.offset-text != "" : LyricsChip {
+                text: LyricsActions.offset-text;
+                clicked => { LyricsActions.offset-reset(); }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.lyrics-caption;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.show-menu : IconButton {
+                size: 28px;
+                icon-size: 16px;
+                icon: Icons.more-horizontal;
+                label: @tr("Ещё: текст песни");
+                clicked => {
+                    LyricsActions.menu-open();
+                    lyrics-menu.show();
+                }
+            }
         }
-        if root.lyrics-caption != "" : Rectangle { height: 8px; }
+    }
+
+    // меню «⋯» открывается над строкой под текстом
+    lyrics-menu := ChoiceMenu {
+        x: root.width - self.width - 8px;
+        y: root.height - (LyricsActions.menu-items.length * 36px + 8px) - 32px;
+        menu-width: 240px;
+        items: LyricsActions.menu-items;
+        picked(i) => { LyricsActions.menu-picked(i); }
     }
 }
 
@@ -4178,8 +4623,8 @@ component NowTrackInfo inherits VerticalLayout {
         height: 22px;
         alignment: center;
         if root.has-track && root.source != "" : Badge {
-            text: root.source;
-            kind: root.source == "Локально" ? 0 : (root.source == "Офлайн" ? 1 : 2);
+            text: root.source == "Локально" ? @tr("Локально") : root.source == "Офлайн" ? @tr("Офлайн") : root.source;
+            kind: (root.source == "Локально" || root.source == @tr("Локально")) ? 0 : ((root.source == "Офлайн" || root.source == @tr("Офлайн")) ? 1 : 2);
         }
     }
 
@@ -4361,7 +4806,7 @@ export component NowPlayingScreen inherits Rectangle {
                     alignment: center;
                     IconButton {
                         icon: Icons.chevron-down;
-                        label: "Свернуть";
+                        label: @tr("Свернуть");
                         base: transparent;
                         clicked => { root.collapse(); }
                     }
@@ -4370,7 +4815,7 @@ export component NowPlayingScreen inherits Rectangle {
                     horizontal-stretch: 1;
                     alignment: center;
                     Text {
-                        text: "Сейчас играет";
+                        text: @tr("Сейчас играет");
                         color: Palette.text;
                         font-size: Type.h2;
                         font-weight: Type.semibold;
@@ -4384,7 +4829,7 @@ export component NowPlayingScreen inherits Rectangle {
                     IconButton {
                         icon: Icons.list-music;
                         active: root.queue-open;
-                        label: "Очередь";
+                        label: @tr("Очередь");
                         base: transparent;
                         clicked => { root.queue-open = !root.queue-open; }
                     }
@@ -4394,7 +4839,7 @@ export component NowPlayingScreen inherits Rectangle {
                     IconButton {
                         icon: Icons.more-horizontal;
                         enabled: root.has-track && root.online-metadata;
-                        label: "Меню";
+                        label: @tr("Меню");
                         base: transparent;
                         clicked => { now-menu.show(); }
                     }
@@ -4565,7 +5010,7 @@ export component NowPlayingScreen inherits Rectangle {
                         icon-size: 24px;
                         active: root.shuffle;
                         enabled: root.has-track;
-                        label: "Перемешать";
+                        label: @tr("Перемешать");
                         base: transparent;
                         clicked => { root.toggle-shuffle(); }
                     }
@@ -4577,7 +5022,7 @@ export component NowPlayingScreen inherits Rectangle {
                         size: 44px;
                         icon-size: 24px;
                         enabled: root.has-track;
-                        label: "Предыдущий трек";
+                        label: @tr("Предыдущий трек");
                         base: transparent;
                         press-dx: -3px;
                         clicked => { root.previous(); }
@@ -4597,7 +5042,7 @@ export component NowPlayingScreen inherits Rectangle {
                         size: 44px;
                         icon-size: 24px;
                         enabled: root.has-track;
-                        label: "Следующий трек";
+                        label: @tr("Следующий трек");
                         base: transparent;
                         press-dx: 3px;
                         clicked => { root.next(); }
@@ -4611,7 +5056,7 @@ export component NowPlayingScreen inherits Rectangle {
                         icon-size: 24px;
                         active: root.repeat-mode != 0;
                         enabled: root.has-track;
-                        label: "Повтор";
+                        label: @tr("Повтор");
                         base: transparent;
                         clicked => { root.cycle-repeat(); }
                     }
@@ -4716,7 +5161,7 @@ export component NowPanel inherits Rectangle {
             spacing: 4px;
             Text {
                 horizontal-stretch: 1;
-                text: "Сейчас играет";
+                text: @tr("Сейчас играет");
                 color: Palette.text;
                 font-size: Type.h3;
                 font-weight: Type.semibold;
@@ -4730,7 +5175,7 @@ export component NowPanel inherits Rectangle {
                     icon-size: 18px;
                     icon: Icons.maximize;
                     enabled: root.has-track;
-                    label: "Открыть «Сейчас играет»";
+                    label: @tr("Открыть «Сейчас играет»");
                     clicked => { root.expand(); }
                 }
             }
@@ -4740,7 +5185,7 @@ export component NowPanel inherits Rectangle {
                     size: 32px;
                     icon-size: 18px;
                     icon: Icons.x;
-                    label: "Скрыть панель";
+                    label: @tr("Скрыть панель");
                     clicked => { root.close(); }
                 }
             }
@@ -4816,7 +5261,7 @@ export component NowPanel inherits Rectangle {
                     icon: root.favorite ? Icons.heart-filled : Icons.heart;
                     active: root.favorite;
                     enabled: root.has-track;
-                    label: root.favorite ? "Убрать из избранного" : "В избранное";
+                    label: root.favorite ? @tr("Убрать из избранного") : @tr("В избранное");
                     clicked => { root.toggle-favorite(); }
                 }
             }
@@ -4834,7 +5279,7 @@ export component NowPanel inherits Rectangle {
                 spacing: 8px;
                 Text {
                     height: 20px;
-                    text: "Текст песни";
+                    text: @tr("Текст песни");
                     color: Palette.text;
                     font-size: Type.body;
                     font-weight: Type.semibold;

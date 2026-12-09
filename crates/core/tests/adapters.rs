@@ -96,7 +96,7 @@ fn install_search_by_chip_and_connect() {
     assert_eq!(warning.map(|w| w.reason_code), Some(ReasonCode::AuthRequired));
 
     // Вход → «Подключён» с именем.
-    h.core.send(UiCommand::Adapters(AdapterCommand::Connect { adapter_id: row.adapter_id.clone(), service: "soundcloud".into() }));
+    h.core.send(UiCommand::Adapters(AdapterCommand::Connect { adapter_id: row.adapter_id.clone(), service: "soundcloud".into(), profile: Some("stub_user".into()) }));
     wait_for(&h.rx, |e| {
         adapters(e).is_some_and(|a| {
             a[0].services

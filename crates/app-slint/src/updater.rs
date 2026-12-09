@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use core_model::i18n::{tr, trf};
 use sha2::{Digest, Sha256};
 
 /// Последний выпуск в публичном репозитории.
@@ -46,15 +47,20 @@ fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
-/// Версия `a.b.c` числами; лишние части (`-beta`) отбрасываются.
-fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
+/// Версия `a.b.c` числами и признак выпуска: пробная (`-rc.1`, `-beta`) младше выпуска той же
+/// версии, поэтому с 1.4.0-rc.1 предлагается обновиться до 1.4.0.
+fn parse_version(v: &str) -> Option<(u32, u32, u32, bool)> {
     let v = v.trim().trim_start_matches(['v', 'V']);
-    let core = v.split(['-', '+']).next()?;
+    let v = v.split('+').next()?;
+    let (core, pre) = match v.split_once('-') {
+        Some((c, _)) => (c, true),
+        None => (v, false),
+    };
     let mut it = core.split('.').map(|p| p.parse::<u32>().ok());
     let major = it.next()??;
     let minor = it.next().unwrap_or(Some(0))?;
     let patch = it.next().unwrap_or(Some(0))?;
-    Some((major, minor, patch))
+    Some((major, minor, patch, !pre))
 }
 
 /// `candidate` новее `current`.
@@ -105,12 +111,12 @@ pub fn check() -> Result<Option<Release>, String> {
         .get(LATEST_URL)
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| format!("GitHub не ответил: {e}"))?
+        .map_err(|e| trf("GitHub не ответил: {}", &[&e]))?
         .into_body()
         .read_to_string()
-        .map_err(|e| format!("GitHub: {e}"))?;
-    let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| format!("GitHub: {e}"))?;
-    let release = parse_release(&json).ok_or("GitHub вернул непонятный ответ")?;
+        .map_err(|e| trf("GitHub: {}", &[&e]))?;
+    let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| trf("GitHub: {}", &[&e]))?;
+    let release = parse_release(&json).ok_or_else(|| tr("GitHub вернул непонятный ответ"))?;
     Ok(is_newer(&release.version, CURRENT).then_some(release))
 }
 
@@ -130,7 +136,7 @@ pub fn download(asset: &Asset, progress: &dyn Fn(f32)) -> Result<PathBuf, String
     let safe: String =
         asset.name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')).collect();
     let dest = dir.join(if safe.is_empty() { "ZeroDB-Setup.exe".to_owned() } else { safe });
-    let resp = agent().get(&asset.url).call().map_err(|e| format!("загрузка: {e}"))?;
+    let resp = agent().get(&asset.url).call().map_err(|e| trf("загрузка: {}", &[&e]))?;
     let total = if asset.size > 0 {
         asset.size
     } else {
@@ -143,7 +149,7 @@ pub fn download(asset: &Asset, progress: &dyn Fn(f32)) -> Result<PathBuf, String
     let mut buf = vec![0u8; 256 * 1024];
     let mut got = 0u64;
     loop {
-        let n = reader.read(&mut buf).map_err(|e| format!("загрузка прервана: {e}"))?;
+        let n = reader.read(&mut buf).map_err(|e| trf("загрузка прервана: {}", &[&e]))?;
         if n == 0 {
             break;
         }
@@ -160,12 +166,12 @@ pub fn download(asset: &Asset, progress: &dyn Fn(f32)) -> Result<PathBuf, String
         Err(msg.to_owned())
     };
     if asset.size > 0 && got != asset.size {
-        return fail("файл скачался не полностью");
+        return fail(&tr("файл скачался не полностью"));
     }
     if let Some(expected) = &asset.sha256
         && !format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(expected)
     {
-        return fail("контрольная сумма не совпала");
+        return fail(&tr("контрольная сумма не совпала"));
     }
     std::fs::rename(&part, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     Ok(dest)
@@ -203,6 +209,9 @@ mod tests {
         assert!(!is_newer("1.2.2", "1.2.3"));
         assert!(!is_newer("garbage", "1.2.3"));
         assert!(is_newer("2.0.0-beta", "1.9.0"));
+        assert!(is_newer("1.4.0", "1.4.0-rc.1"));
+        assert!(!is_newer("1.4.0-rc.1", "1.4.0"));
+        assert!(is_newer("1.4.0-rc.1", "1.3.0"));
     }
 
     #[test]

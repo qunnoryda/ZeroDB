@@ -43,7 +43,7 @@ component TrayMenuItem inherits Rectangle {
 }
 
 export component TrayPlayer inherits Window {
-    title: "ZeroDB — плеер";
+    title: @tr("ZeroDB — плеер");
     default-font-family: "Inter";
     icon: @image-url("../assets/app-icon/icon-256.png");
     no-frame: true;
@@ -146,7 +146,7 @@ export component TrayPlayer inherits Window {
         opacity: root.shown ? 1 : 0;
         animate opacity { delay: root.shown ? Motion.stagger(1) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quad; }
         Text {
-            text: root.has-track ? root.now-title : "Ничего не играет";
+            text: root.has-track ? root.now-title : @tr("Ничего не играет");
             font-family: Fonts.meta;
             color: root.has-track ? Palette.text : Palette.secondary;
             font-size: Type.body;
@@ -172,7 +172,7 @@ export component TrayPlayer inherits Window {
         icon-size: 18px;
         icon: Icons.more-horizontal;
         active: root.menu-open;
-        label: "Ещё";
+        label: @tr("Ещё");
         base: Palette.surface;
         clicked => { root.menu-open = !root.menu-open; }
         opacity: root.shown ? 1 : 0;
@@ -197,7 +197,7 @@ export component TrayPlayer inherits Window {
                 icon-size: 18px;
                 icon: Icons.shuffle;
                 active: root.shuffle;
-                label: root.shuffle ? "Перемешивание включено" : "Перемешать";
+                label: root.shuffle ? @tr("Перемешивание включено") : @tr("Перемешать");
                 base: Palette.surface;
                 clicked => { root.toggle-shuffle(); }
             }
@@ -209,7 +209,7 @@ export component TrayPlayer inherits Window {
                 icon-size: 18px;
                 icon: Icons.skip-back;
                 enabled: root.has-track;
-                label: "Предыдущий трек";
+                label: @tr("Предыдущий трек");
                 base: Palette.surface;
                 clicked => { root.previous(); }
             }
@@ -228,7 +228,7 @@ export component TrayPlayer inherits Window {
                 icon-size: 18px;
                 icon: Icons.skip-forward;
                 enabled: root.has-track;
-                label: "Следующий трек";
+                label: @tr("Следующий трек");
                 base: Palette.surface;
                 clicked => { root.next(); }
             }
@@ -240,7 +240,7 @@ export component TrayPlayer inherits Window {
                 icon-size: 18px;
                 icon: root.repeat-mode == 2 ? Icons.repeat-1 : Icons.repeat;
                 active: root.repeat-mode != 0;
-                label: root.repeat-mode == 0 ? "Повтор выключен" : (root.repeat-mode == 1 ? "Повтор всего" : "Повтор трека");
+                label: root.repeat-mode == 0 ? @tr("Повтор выключен") : (root.repeat-mode == 1 ? @tr("Повтор всего") : @tr("Повтор трека"));
                 base: Palette.surface;
                 clicked => { root.cycle-repeat(); }
             }
@@ -394,7 +394,7 @@ export component TrayPlayer inherits Window {
         icon-size: 18px;
         icon: root.muted || root.volume <= 0 ? Icons.volume-x : Icons.volume-2;
         active: root.vol-open;
-        label: root.muted ? "Включить звук" : "Выключить звук";
+        label: root.muted ? @tr("Включить звук") : @tr("Выключить звук");
         base: root.vol-open ? Palette.hover : Palette.surface;
         clicked => { root.toggle-mute(); }
         opacity: root.shown ? 1 : 0;
@@ -433,7 +433,7 @@ export component TrayPlayer inherits Window {
             padding: 4px;
             TrayMenuItem {
                 icon: Icons.app-window;
-                text: "Открыть ZeroDB";
+                text: @tr("Открыть ZeroDB");
                 clicked => {
                     root.menu-open = false;
                     root.open-main();
@@ -441,7 +441,7 @@ export component TrayPlayer inherits Window {
             }
             TrayMenuItem {
                 icon: root.muted ? Icons.volume-2 : Icons.volume-x;
-                text: root.muted ? "Включить звук" : "Выкл. звук";
+                text: root.muted ? @tr("Включить звук") : @tr("Выкл. звук");
                 clicked => {
                     root.menu-open = false;
                     root.toggle-mute();
@@ -449,7 +449,7 @@ export component TrayPlayer inherits Window {
             }
             TrayMenuItem {
                 icon: Icons.log-out;
-                text: "Выйти";
+                text: @tr("Выйти");
                 clicked => { root.quit(); }
             }
         }

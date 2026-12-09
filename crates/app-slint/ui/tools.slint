@@ -1,0 +1,454 @@
+// Фонотека 1.4: редактор тегов, экран «Проверка фонотеки», окно для перетащенных файлов.
+
+import { ProblemRowData } from "types.slint";
+import { Palette, Layout, Type, Motion } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, IconButton, Icon } from "components.slint";
+import { TopBar } from "screens.slint";
+import { ListView, TextEdit } from "std-widgets.slint";
+
+// Рамка диалога поверх окна: проявляется и выезжает снизу, Esc — отмена.
+export component DialogFrame inherits Rectangle {
+    callback cancel();
+    property <bool> shown: false;
+    enter-timer := Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.shown = true;
+        }
+    }
+    background: Palette.surface;
+    border-width: 1px;
+    border-color: Palette.outline;
+    border-radius: Layout.radius-m;
+    clip: true;
+    opacity: root.shown ? 1 : 0;
+    animate opacity { duration: Motion.enter; easing: ease-out-quad; }
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: #00000040;
+
+    init => { keys.focus(); }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Rectangle {
+        y: root.shown ? 0px : Motion.enter-offset;
+        animate y { duration: Motion.enter; easing: ease-out-quint; }
+        @children
+    }
+}
+
+// Строка формы: подпись слева, поле справа.
+export component TagField inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> placeholder;
+    in-out property <string> text;
+    in property <length> label-width: 176px;
+    spacing: 12px;
+    height: Layout.control-h;
+    Text {
+        width: root.label-width;
+        text: root.label;
+        color: Palette.secondary;
+        font-size: Type.body;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+        border-radius: Layout.radius-s;
+        background: Palette.surface;
+        border-width: input.has-focus ? 2px : 1px;
+        border-color: input.has-focus ? Palette.accent : Palette.outline;
+        input := TextInput {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            font-size: Type.body;
+            color: Palette.text;
+            vertical-alignment: center;
+            single-line: true;
+            text <=> root.text;
+            accessible-role: text-input;
+            accessible-label: root.label;
+        }
+        Text {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            text: root.placeholder;
+            color: Palette.secondary;
+            font-size: Type.body;
+            vertical-alignment: center;
+            overflow: elide;
+            visible: root.text == "" && !input.has-focus;
+        }
+    }
+}
+
+// ---------- Редактор тегов: один трек или несколько (альбом)
+export component TagEditorDialog inherits DialogFrame {
+    // несколько треков: без названия и номера; пустое поле — «не менять»
+    in property <bool> multi: false;
+    in property <int> count: 1;
+    in property <string> cover-file;
+    in property <string> error-text;
+    in property <bool> busy: false;
+    in-out property <string> t-title;
+    in-out property <string> t-artist;
+    in-out property <string> t-album;
+    in-out property <string> t-album-artist;
+    in-out property <string> t-year;
+    in-out property <string> t-track;
+    in-out property <string> t-genre;
+    callback choose-cover();
+    callback save();
+
+    property <string> keep: root.multi ? @tr("Не менять") : "";
+    width: 560px;
+    height: body.preferred-height;
+
+    body := VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        Text {
+            text: root.multi ? @tr("Теги: {n} трек" | "Теги: {n} треков" % root.count) : @tr("Теги трека");
+            color: Palette.text;
+            font-size: Type.h3;
+            font-weight: Type.semibold;
+        }
+        Text {
+            text: root.multi
+                ? @tr("Поля, которые совпадают у всех треков, заполнены. Пустое поле не меняется.")
+                : @tr("Изменения записываются в сам файл.");
+            color: Palette.secondary;
+            font-size: Type.cap;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 4px; }
+        if !root.multi : TagField { label: @tr("Название"); text <=> root.t-title; }
+        TagField { label: @tr("Исполнитель"); placeholder: root.keep; text <=> root.t-artist; }
+        TagField { label: @tr("Альбом"); placeholder: root.keep; text <=> root.t-album; }
+        TagField { label: @tr("Исполнитель альбома"); placeholder: root.keep; text <=> root.t-album-artist; }
+        HorizontalLayout {
+            spacing: 24px;
+            TagField { label: @tr("Год"); placeholder: root.keep; text <=> root.t-year; }
+            if !root.multi : TagField { label: @tr("Номер"); label-width: 56px; text <=> root.t-track; }
+        }
+        TagField { label: @tr("Жанр"); placeholder: root.keep; text <=> root.t-genre; }
+        HorizontalLayout {
+            spacing: 12px;
+            height: Layout.control-h;
+            Text {
+                width: 176px;
+                text: @tr("Обложка");
+                color: Palette.secondary;
+                font-size: Type.body;
+                vertical-alignment: center;
+            }
+            Button {
+                text: root.cover-file == "" ? @tr("Выбрать картинку…") : @tr("Другая картинка…");
+                kind: 1;
+                base: Palette.surface;
+                clicked => { root.choose-cover(); }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.cover-file == "" ? @tr("не меняется") : root.cover-file;
+                color: root.cover-file == "" ? Palette.secondary : Palette.text;
+                font-size: Type.cap;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        if root.error-text != "" : Text {
+            text: root.error-text;
+            color: Palette.error;
+            font-size: Type.cap;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 4px; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button {
+                text: @tr("Отмена");
+                kind: 1;
+                base: Palette.surface;
+                clicked => { root.cancel(); }
+            }
+            Button {
+                text: root.busy ? @tr("Сохраняем…") : @tr("Сохранить");
+                kind: 0;
+                enabled: !root.busy;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
+
+// ---------- Свой текст песни: обычный текст или LRC с метками времени [мм:сс.сс]
+export component LyricsPasteDialog inherits DialogFrame {
+    callback save(string);
+    in-out property <string> text;
+
+    width: 560px;
+    height: body.preferred-height;
+
+    body := VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        Text {
+            text: @tr("Свой текст песни");
+            color: Palette.text;
+            font-size: Type.h3;
+            font-weight: Type.semibold;
+        }
+        Text {
+            text: @tr("Строки с метками времени вида [01:23.45] станут синхронными. Остальной текст показывается как есть.");
+            color: Palette.secondary;
+            font-size: Type.cap;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 4px; }
+        TextEdit {
+            height: 300px;
+            text <=> root.text;
+            font-size: Type.body;
+            placeholder-text: @tr("Вставьте текст песни");
+            wrap: word-wrap;
+        }
+        Rectangle { height: 4px; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button {
+                text: @tr("Отмена");
+                kind: 1;
+                base: Palette.surface;
+                clicked => { root.cancel(); }
+            }
+            Button {
+                text: @tr("Сохранить");
+                kind: 0;
+                enabled: root.text != "";
+                clicked => { root.save(root.text); }
+            }
+        }
+    }
+}
+
+// ---------- Окно для перетащенных файлов и папок
+export component DropDialog inherits DialogFrame {
+    in property <string> summary;
+    in property <bool> has-folders: false;
+    callback play();
+    callback enqueue();
+    callback add-library();
+
+    width: 480px;
+    height: body.preferred-height;
+
+    body := VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        Text {
+            text: root.summary;
+            color: Palette.text;
+            font-size: Type.h3;
+            font-weight: Type.semibold;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.has-folders
+                ? @tr("Можно сразу послушать или добавить папки в фонотеку — тогда за ними будет следить ZeroDB.")
+                : @tr("Файлы вне фонотеки играют без добавления в неё.");
+            color: Palette.secondary;
+            font-size: Type.cap;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 8px; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button {
+                text: @tr("Отмена");
+                kind: 2;
+                base: Palette.surface;
+                clicked => { root.cancel(); }
+            }
+            if root.has-folders : Button {
+                text: @tr("В фонотеку");
+                kind: 1;
+                base: Palette.surface;
+                clicked => { root.add-library(); }
+            }
+            Button {
+                text: @tr("В очередь");
+                kind: 1;
+                base: Palette.surface;
+                clicked => { root.enqueue(); }
+            }
+            Button {
+                text: @tr("Играть");
+                kind: 0;
+                clicked => { root.play(); }
+            }
+        }
+    }
+}
+
+// ---------- 14: Проверка фонотеки
+export component ProblemsScreen inherits Rectangle {
+    in property <[ProblemRowData]> rows;
+    in property <string> summary;
+    in property <bool> loading: false;
+    callback refresh();
+    callback reveal(string);
+    callback trash(string);
+    callback navigate(int);
+
+    // путь, который ждёт подтверждения «В корзину»
+    property <string> confirm-path;
+
+    background: Palette.canvas;
+    clip: true;
+
+    VerticalLayout {
+        TopBar {
+            title: @tr("Проверка фонотеки");
+            subtitle: root.loading ? @tr("Проверяем…") : root.summary;
+            Button {
+                text: @tr("Настройки");
+                kind: 2;
+                base: Palette.canvas;
+                has-icon: true;
+                icon: Icons.chevron-left;
+                clicked => { root.navigate(4); }
+            }
+            Button {
+                text: @tr("Проверить заново");
+                kind: 1;
+                has-icon: true;
+                icon: Icons.refresh;
+                enabled: !root.loading;
+                clicked => { root.refresh(); }
+            }
+        }
+
+        if root.rows.length == 0 && !root.loading : Rectangle {
+            vertical-stretch: 1;
+            Text {
+                text: @tr("Дубликатов и нечитаемых файлов не найдено.");
+                color: Palette.secondary;
+                font-size: Type.body;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.rows.length > 0 : list := ListView {
+            vertical-stretch: 1;
+            for row in root.rows : Rectangle {
+                height: row.kind == 0 ? 52px : row.kind == 1 ? 36px : 52px;
+                background: row.kind == 2 && area.has-hover ? Palette.hover : Palette.canvas;
+                area := TouchArea { }
+                if row.kind == 0 : Text {
+                    x: 24px;
+                    y: 20px;
+                    width: parent.width - 48px;
+                    text: row.title;
+                    color: Palette.text;
+                    font-size: Type.h3;
+                    font-weight: Type.semibold;
+                }
+                if row.kind == 1 : Text {
+                    x: 24px;
+                    width: parent.width - 48px;
+                    height: parent.height;
+                    text: row.title;
+                    color: Palette.text;
+                    font-size: Type.body;
+                    font-weight: Type.semibold;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if row.kind == 2 : HorizontalLayout {
+                    padding-left: 40px;
+                    padding-right: 24px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: row.path;
+                            color: Palette.text;
+                            font-size: Type.cap;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: row.detail;
+                            color: Palette.secondary;
+                            font-size: Type.cap;
+                            overflow: elide;
+                        }
+                    }
+                    if root.confirm-path != row.path : VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            size: 32px;
+                            icon-size: 16px;
+                            icon: Icons.folder;
+                            label: @tr("Показать в папке");
+                            clicked => { root.reveal(row.path); }
+                        }
+                    }
+                    if root.confirm-path != row.path : VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            size: 32px;
+                            icon-size: 16px;
+                            icon: Icons.trash;
+                            label: @tr("В корзину");
+                            clicked => { root.confirm-path = row.path; }
+                        }
+                    }
+                    if root.confirm-path == row.path : VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: @tr("Отправить файл в корзину?");
+                                color: Palette.text;
+                                font-size: Type.cap;
+                                vertical-alignment: center;
+                            }
+                            Button {
+                                text: @tr("Отмена");
+                                kind: 2;
+                                clicked => { root.confirm-path = ""; }
+                            }
+                            Button {
+                                text: @tr("В корзину");
+                                kind: 0;
+                                clicked => {
+                                    root.trash(row.path);
+                                    root.confirm-path = "";
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -767,3 +767,97 @@ fn crossfade_preload_and_sleep_after_track() {
     let sleep_set = log.iter().rposition(|c| c == "clear").expect("предзагрузка снята");
     assert!(sleep_set > log.iter().position(|c| c == "preload b.wav").unwrap(), "{log:?}");
 }
+
+// ---------------------------------------------------------------- 1.4: фонотека
+
+fn start_library(tmp: &Path) -> (CoreHandle, JoinHandle<()>, mpsc::Receiver<CoreEvent>, std::path::PathBuf) {
+    let music = tmp.join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    write_wav(&music.join("a.wav"));
+    let (tx, rx) = mpsc::channel();
+    let config = CoreConfig { db_path: tmp.join("library.db"), covers_dir: tmp.join("covers") };
+    let (core, join) = spawn_with_source(config, Box::new(FakePlayer::default()), Box::new(move |e| {
+        let _ = tx.send(e);
+    }), Box::new(NullSource))
+    .unwrap();
+    wait_for(&rx, |e| matches!(e, CoreEvent::FullSnapshot { .. }));
+    core.send(UiCommand::Library(LibraryCommand::AddRoot { path: music.to_string_lossy().into_owned() }));
+    wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::ScanProgress { done: true, .. })));
+    (core, join, rx, music)
+}
+
+#[test]
+fn watched_folder_picks_up_new_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, join, rx, music) = start_library(tmp.path());
+    write_wav(&music.join("b.wav"));
+    // Без Rescan: наблюдатель замечает файл и после паузы пересканирует папку.
+    wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::Tracks { total: 2, .. })));
+    core.send(UiCommand::Shutdown);
+    join.join().unwrap();
+}
+
+#[test]
+fn edit_tags_writes_file_and_updates_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, join, rx, _music) = start_library(tmp.path());
+    let CoreEvent::Library(LibraryEvent::Tracks { rows, .. }) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::Tracks { total: 1, .. })))
+    else {
+        unreachable!()
+    };
+    let id = rows[0].recording_id;
+    let edit = TagEdit { title: Some("Новое".into()), artist: Some("Кто-то".into()), year: Some("2001".into()), ..TagEdit::default() };
+    core.send(UiCommand::Library(LibraryCommand::EditTags { recording_ids: vec![id], edit }));
+    let CoreEvent::Library(LibraryEvent::TagsWritten { written, errors }) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::TagsWritten { .. })))
+    else {
+        unreachable!()
+    };
+    assert_eq!((written, errors), (1, Vec::<String>::new()));
+    wait_for(&rx, |e| {
+        matches!(e, CoreEvent::Library(LibraryEvent::Tracks { rows, .. }) if rows.iter().any(|r| r.title == "Новое" && r.artist == "Кто-то"))
+    });
+    core.send(UiCommand::Library(LibraryCommand::GetTags { recording_ids: vec![id] }));
+    let CoreEvent::Library(LibraryEvent::TagInfo { fields, editable, .. }) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::TagInfo { .. })))
+    else {
+        unreachable!()
+    };
+    assert_eq!(editable, 1);
+    assert_eq!((fields.title.as_str(), fields.year.as_str()), ("Новое", "2001"));
+    core.send(UiCommand::Shutdown);
+    join.join().unwrap();
+}
+
+#[test]
+fn backup_roundtrip_restores_favorites_and_playlists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (core, join, rx, _music) = start_library(tmp.path());
+    let CoreEvent::Library(LibraryEvent::Tracks { rows, .. }) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::Tracks { total: 1, .. })))
+    else {
+        unreachable!()
+    };
+    let id = rows[0].recording_id;
+    core.send(UiCommand::Library(LibraryCommand::SetFavorite { recording_id: id, favorite: true }));
+    core.send(UiCommand::Library(LibraryCommand::SetRating { recording_id: id, rating: 3 }));
+    let file = tmp.path().join("backup.json");
+    core.send(UiCommand::Library(LibraryCommand::ExportBackup { path: file.to_string_lossy().into_owned() }));
+    wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::BackupDone { .. })));
+    core.send(UiCommand::Library(LibraryCommand::SetFavorite { recording_id: id, favorite: false }));
+    core.send(UiCommand::Library(LibraryCommand::SetRating { recording_id: id, rating: 0 }));
+    core.send(UiCommand::Library(LibraryCommand::ImportBackup { path: file.to_string_lossy().into_owned() }));
+    // Списки приходят раньше сообщения об итоге.
+    wait_for(&rx, |e| {
+        matches!(e, CoreEvent::Library(LibraryEvent::Favorites { rows }) if rows.len() == 1 && rows[0].rating == 3)
+    });
+    let CoreEvent::Library(LibraryEvent::BackupDone { message }) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::BackupDone { .. })))
+    else {
+        unreachable!()
+    };
+    assert!(message.starts_with("Восстановлено"), "{message}");
+    core.send(UiCommand::Shutdown);
+    join.join().unwrap();
+}

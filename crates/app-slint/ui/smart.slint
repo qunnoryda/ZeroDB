@@ -1,0 +1,509 @@
+// ---------- 2.0: умные плейлисты по правилам
+// Раздел над сеткой «Плейлисты», экран плейлиста (страница 16) и редактор правил.
+// Состояние и обработчики — в Rust (presenter/smart.rs); глобальный объект, как LibraryActions.
+
+import { TrackRowData } from "types.slint";
+import { Palette, Layout, Type, Fmt, TrackCols } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, IconButton, ChoiceMenu, TrackRow } from "components.slint";
+import { TopBar, TrackTableHead } from "screens.slint";
+import { DialogFrame, TagField } from "tools.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+
+// Строка раздела: название, краткое описание правил и число треков.
+export struct SmartRowData {
+    uid: string,
+    name: string,
+    meta: string,
+    count: int,
+}
+
+// Правило в редакторе: вид (индекс в rule-kinds) и одно-два значения текстом.
+export struct SmartRuleData {
+    kind: int,
+    value: string,
+    value2: string,
+}
+
+export global SmartActions {
+    // список умных плейлистов (раздел «Умные плейлисты» на экране «Плейлисты»)
+    in-out property <[SmartRowData]> rows;
+    // открытый умный плейлист (страница 16)
+    in-out property <string> detail-uid;
+    in-out property <string> detail-name;
+    in-out property <string> detail-meta;
+    in-out property <int> detail-count;
+    in-out property <[TrackRowData]> detail-tracks;
+    // редактор правил
+    in-out property <bool> editor-open: false;
+    in-out property <string> ed-title;
+    in-out property <string> ed-name;
+    in-out property <bool> ed-match-all: true;
+    in-out property <int> ed-sort;
+    in-out property <string> ed-limit;
+    in-out property <[SmartRuleData]> ed-rules;
+    in-out property <string> ed-error;
+    // подписи видов правил и порядков (собирает Rust)
+    in-out property <[string]> rule-kinds;
+    in-out property <[string]> sort-labels;
+
+    callback open(string);
+    callback create();
+    callback edit(string);
+    callback delete(string);
+    callback back();
+    callback play-track(int);
+    callback play-all(bool);
+    callback toggle-favorite(int);
+    callback ed-add-rule();
+    callback ed-remove-rule(int);
+    callback ed-set-kind(int, int);
+    // строка правила, поле (0 — значение, 1 — «до»), текст
+    callback ed-set-value(int, int, string);
+    callback ed-save();
+    callback ed-cancel();
+}
+
+// Плитка умного плейлиста в разделе.
+component SmartTile inherits Rectangle {
+    in property <SmartRowData> data;
+    callback clicked();
+
+    border-radius: Layout.radius-s;
+    background: ta.has-hover ? Palette.hover : Palette.surface;
+    border-width: 1px;
+    border-color: Palette.rule;
+    accessible-role: button;
+    accessible-label: root.data.name;
+
+    VerticalLayout {
+        padding: 10px;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 2px;
+        alignment: center;
+        Text {
+            text: root.data.name;
+            color: Palette.text;
+            font-size: Type.body;
+            font-weight: Type.semibold;
+            overflow: elide;
+        }
+        Text {
+            text: root.data.meta;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            overflow: elide;
+        }
+        Text {
+            text: @tr("{n} трек" | "{n} треков" % root.data.count);
+            color: Palette.secondary;
+            font-size: Type.cap;
+        }
+    }
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// Раздел «Умные плейлисты» над сеткой плейлистов: плитки и кнопка «Создать».
+export component SmartStrip inherits Rectangle {
+    background: Palette.canvas;
+    height: 152px;
+
+    VerticalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        padding-top: 8px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: stretch;
+            Text {
+                text: @tr("Умные плейлисты");
+                color: Palette.text;
+                font-size: Type.h3;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+            Text {
+                text: @tr("треки подбираются по правилам и обновляются при каждом открытии");
+                color: Palette.secondary;
+                font-size: Type.cap;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: @tr("Создать умный плейлист");
+                kind: 1;
+                width: 224px;
+                clicked => { SmartActions.create(); }
+            }
+        }
+        ScrollView {
+            horizontal-scrollbar-policy: as-needed;
+            vertical-scrollbar-policy: always-off;
+            height: 80px;
+            content-width: Math.max(root.width - 48px, SmartActions.rows.length * 212px);
+            content-height: 80px;
+            for item[i] in SmartActions.rows : SmartTile {
+                x: i * 212px;
+                y: 0px;
+                width: 200px;
+                height: 80px;
+                data: item;
+                clicked => { SmartActions.open(item.uid); }
+            }
+        }
+    }
+}
+
+// Экран умного плейлиста: треки на момент открытия, Играть / Перемешать / Изменить / Удалить.
+export component SmartScreen inherits Rectangle {
+    // подтверждение удаления: плейлист пропадает безвозвратно
+    property <bool> confirm-delete: false;
+    property <int> mode: TrackCols.mode-for(root.width);
+
+    background: Palette.canvas;
+    clip: true;
+
+    VerticalLayout {
+        TopBar {
+            title: SmartActions.detail-name;
+            subtitle: @tr("{n} трек" | "{n} треков" % SmartActions.detail-count) + " · " + SmartActions.detail-meta;
+        }
+
+        // панель инструментов 52
+        Rectangle {
+            height: Layout.toolbar-h;
+            background: Palette.canvas;
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                spacing: 8px;
+                alignment: stretch;
+                Button {
+                    text: @tr("Назад");
+                    kind: 2;
+                    base: Palette.canvas;
+                    has-icon: true;
+                    icon: Icons.chevron-left;
+                    width: 104px;
+                    clicked => { SmartActions.back(); }
+                }
+                Button {
+                    text: @tr("Играть");
+                    kind: 0;
+                    has-icon: true;
+                    icon: Icons.play;
+                    width: 120px;
+                    enabled: SmartActions.detail-count > 0;
+                    clicked => { SmartActions.play-all(false); }
+                }
+                Button {
+                    text: @tr("Перемешать");
+                    kind: 1;
+                    has-icon: true;
+                    icon: Icons.shuffle;
+                    width: 172px;
+                    enabled: SmartActions.detail-count > 0;
+                    clicked => { SmartActions.play-all(true); }
+                }
+                Button {
+                    text: @tr("Изменить");
+                    kind: 1;
+                    base: Palette.canvas;
+                    width: 120px;
+                    clicked => { SmartActions.edit(SmartActions.detail-uid); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if !root.confirm-delete : Button {
+                    text: @tr("Удалить");
+                    kind: 2;
+                    base: Palette.canvas;
+                    width: 104px;
+                    clicked => { root.confirm-delete = true; }
+                }
+                if root.confirm-delete : Text {
+                    text: @tr("Удалить плейлист? Правила пропадут.");
+                    color: Palette.secondary;
+                    font-size: Type.cap;
+                    vertical-alignment: center;
+                }
+                if root.confirm-delete : Button {
+                    text: @tr("Удалить");
+                    kind: 0;
+                    width: 104px;
+                    clicked => {
+                        root.confirm-delete = false;
+                        SmartActions.delete(SmartActions.detail-uid);
+                    }
+                }
+                if root.confirm-delete : Button {
+                    text: @tr("Отмена");
+                    kind: 1;
+                    base: Palette.canvas;
+                    width: 104px;
+                    clicked => { root.confirm-delete = false; }
+                }
+            }
+        }
+
+        TrackTableHead { mode: root.mode; }
+
+        if SmartActions.detail-tracks.length == 0 : Rectangle {
+            vertical-stretch: 1;
+            background: Palette.canvas;
+            Text {
+                text: @tr("Пока нет треков, подходящих под правила");
+                color: Palette.secondary;
+                font-size: Type.body;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        if SmartActions.detail-tracks.length > 0 : ListView {
+            vertical-stretch: 1;
+            for track[i] in SmartActions.detail-tracks : TrackRow {
+                width: parent.width;
+                mode: root.mode;
+                index: i;
+                recording-id: track.recording-id;
+                title: track.title;
+                artist: track.artist;
+                album: track.album;
+                duration: track.duration;
+                cover: track.cover;
+                has-cover: false;
+                favorite: track.favorite;
+                rating: track.rating;
+                playing: track.playing;
+                source: track.source;
+                offline: track.offline;
+                want-cover: false;
+                show-menu: false;
+                base: Palette.canvas;
+                play => { SmartActions.play-track(i); }
+                favorite-clicked(id) => { SmartActions.toggle-favorite(id); }
+            }
+        }
+    }
+}
+
+// Редактор умного плейлиста: название, «все/любое правило», строки правил, порядок и лимит.
+export component SmartEditorDialog inherits DialogFrame {
+    width: 640px;
+    height: body.preferred-height;
+
+    // строка правила, для которой открыто меню видов, и позиция меню в окне диалога
+    property <int> kind-target: -1;
+    property <length> kind-x;
+    property <length> kind-y;
+    kind-menu := ChoiceMenu {
+        x: root.kind-x;
+        y: root.kind-y;
+        menu-width: 240px;
+        items: SmartActions.rule-kinds;
+        current: root.kind-target >= 0 && root.kind-target < SmartActions.ed-rules.length
+            ? SmartActions.ed-rules[root.kind-target].kind : -1;
+        picked(k) => {
+            if (root.kind-target >= 0) {
+                SmartActions.ed-set-kind(root.kind-target, k);
+            }
+        }
+    }
+
+    body := VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        Text {
+            text: SmartActions.ed-title;
+            color: Palette.text;
+            font-size: Type.h3;
+            font-weight: Type.semibold;
+        }
+        Text {
+            text: @tr("Треки подбираются заново при каждом открытии плейлиста.");
+            color: Palette.secondary;
+            font-size: Type.cap;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 4px; }
+        TagField {
+            label: @tr("Название");
+            text <=> SmartActions.ed-name;
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            height: Layout.control-h;
+            Text {
+                width: 176px;
+                text: @tr("Совпадение");
+                color: Palette.secondary;
+                font-size: Type.body;
+                vertical-alignment: center;
+            }
+            Button {
+                text: @tr("Все правила");
+                kind: SmartActions.ed-match-all ? 0 : 1;
+                base: Palette.surface;
+                width: 140px;
+                clicked => { SmartActions.ed-match-all = true; }
+            }
+            Button {
+                text: @tr("Любое правило");
+                kind: SmartActions.ed-match-all ? 1 : 0;
+                base: Palette.surface;
+                width: 150px;
+                clicked => { SmartActions.ed-match-all = false; }
+            }
+        }
+
+        Text {
+            text: @tr("Правила");
+            color: Palette.secondary;
+            font-size: Type.body;
+        }
+        // одно меню видов на всё окно: PopupWindow нельзя вкладывать в повторяемые строки
+        for rule[i] in SmartActions.ed-rules : Rectangle {
+            height: Layout.control-h;
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: SmartActions.rule-kinds[rule.kind];
+                    kind: 1;
+                    base: Palette.surface;
+                    width: 200px;
+                    clicked => {
+                        root.kind-target = i;
+                        root.kind-x = self.absolute-position.x - root.absolute-position.x;
+                        root.kind-y = self.absolute-position.y - root.absolute-position.y + self.height + 4px;
+                        kind-menu.show();
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: Layout.radius-s;
+                    background: Palette.surface;
+                    border-width: value-input.has-focus ? 2px : 1px;
+                    border-color: value-input.has-focus ? Palette.accent : Palette.outline;
+                    value-input := TextInput {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height;
+                        font-size: Type.body;
+                        color: Palette.text;
+                        vertical-alignment: center;
+                        single-line: true;
+                        text: rule.value;
+                        accessible-role: text-input;
+                        accessible-label: @tr("Значение правила");
+                        edited => { SmartActions.ed-set-value(i, 0, value-input.text); }
+                    }
+                }
+                if rule.kind == 1 : Text {
+                    width: 24px;
+                    text: @tr("до");
+                    color: Palette.secondary;
+                    font-size: Type.body;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if rule.kind == 1 : Rectangle {
+                    width: 120px;
+                    border-radius: Layout.radius-s;
+                    background: Palette.surface;
+                    border-width: value2-input.has-focus ? 2px : 1px;
+                    border-color: value2-input.has-focus ? Palette.accent : Palette.outline;
+                    value2-input := TextInput {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height;
+                        font-size: Type.body;
+                        color: Palette.text;
+                        vertical-alignment: center;
+                        single-line: true;
+                        text: rule.value2;
+                        accessible-role: text-input;
+                        accessible-label: @tr("Конец диапазона");
+                        edited => { SmartActions.ed-set-value(i, 1, value2-input.text); }
+                    }
+                }
+                IconButton {
+                    icon: Icons.x;
+                    label: @tr("Убрать правило");
+                    size: Layout.control-h;
+                    clicked => { SmartActions.ed-remove-rule(i); }
+                }
+            }
+        }
+        Button {
+            text: @tr("+ Правило");
+            kind: 1;
+            base: Palette.surface;
+            width: 128px;
+            clicked => { SmartActions.ed-add-rule(); }
+        }
+
+        Rectangle {
+            height: Layout.control-h;
+            sort-menu := ChoiceMenu {
+                x: 188px;
+                y: parent.height - 4px;
+                menu-width: 240px;
+                items: SmartActions.sort-labels;
+                current: SmartActions.ed-sort;
+                picked(i) => { SmartActions.ed-sort = i; }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    width: 176px;
+                    text: @tr("Порядок");
+                    color: Palette.secondary;
+                    font-size: Type.body;
+                    vertical-alignment: center;
+                }
+                Button {
+                    text: SmartActions.sort-labels[SmartActions.ed-sort];
+                    kind: 1;
+                    base: Palette.surface;
+                    width: 240px;
+                    has-icon: true;
+                    icon: Icons.chevron-down;
+                    clicked => { sort-menu.show(); }
+                }
+            }
+        }
+        TagField {
+            label: @tr("Ограничение");
+            placeholder: @tr("без ограничения");
+            text <=> SmartActions.ed-limit;
+        }
+        if SmartActions.ed-error != "" : Text {
+            text: SmartActions.ed-error;
+            color: Palette.error;
+            font-size: Type.cap;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 4px; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button {
+                text: @tr("Отмена");
+                kind: 1;
+                base: Palette.surface;
+                clicked => { SmartActions.ed-cancel(); }
+            }
+            Button {
+                text: @tr("Сохранить");
+                kind: 0;
+                clicked => { SmartActions.ed-save(); }
+            }
+        }
+    }
+}

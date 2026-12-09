@@ -5,6 +5,7 @@
 
 use std::rc::Rc;
 
+use core_model::i18n::{tr, trf};
 use core_model::*;
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
@@ -69,10 +70,10 @@ impl SearchUi {
             return String::new();
         }
         if self.pending.is_empty() {
-            return "Ищем…".to_owned();
+            return tr("Ищем…");
         }
         let names: Vec<String> = self.pending.iter().map(provider_label).collect();
-        format!("Ищем в: {}…", names.join(", "))
+        trf("Ищем в: {}…", &[&names.join(", ")])
     }
 }
 

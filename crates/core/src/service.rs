@@ -2,6 +2,7 @@
 //! Один поток владеет базой, очередью и плеером. UI шлёт `UiCommand`, получает `CoreEvent`.
 //! Сканирование папок идёт в отдельном потоке и присылает треки пачками.
 
+use core_model::i18n::{tr, trf};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,8 +19,8 @@ use providers::local::UNKNOWN_ARTIST;
 use storage::{Db, LyricsRow, RecordingMeta};
 
 use crate::enrich::{
-    CoverFound, EnrichResult, Enricher, HttpSource, Job, JobKind, LyricsQuery, LyricsSummary, MetadataSource, Want,
-    SOURCE_LRCLIB, Snapshot, caa_cache_keys, cover_cache_keys, is_fresh, lyrics_cache_keys, title_artist_variants,
+    CoverFound, EnrichResult, Enricher, HttpSource, Job, JobKind, LyricsKind, LyricsQuery, LyricsSummary, MetadataSource,
+    Want, SOURCE_LRCLIB, SOURCE_MANUAL, Snapshot, caa_cache_keys, cover_cache_keys, is_fresh, lyrics_cache_keys, title_artist_variants,
 };
 use crate::downloads::{
     DownloadDeps, Downloads, EPHEMERAL_LIMIT_KEY, FetchSpec, PendingPlay, TRANSFER_EMIT_INTERVAL, audio_cache_dir,
@@ -31,10 +32,19 @@ use crate::remote_search::{RemoteOutcome, RemoteSearch, SEARCH_TIMEOUT};
 use crate::sources_cfg::{ConfigSourceBuilder, CredentialStore, KeyringStore, SourceBuilder, SourcesRuntime, TestOutcome};
 use transfer::{DbCacheIndex, TransferEvent};
 use crate::replaygain::{parse_preamp_db, replay_gain_factor, sanitize_preamp_db};
+use crate::scrobble::{ScrobbleMsg, ScrobbleRuntime};
 
+mod library;
+mod lyrics;
 mod online;
 mod playlists;
+mod radio;
+mod smart;
+mod stats;
+mod home;
+use library::LibraryState;
 use online::OnlineMsg;
+use radio::{RadioMsg, RadioState};
 use playlists::{ImportMsg, PlaylistState};
 
 /// Порт плеера: ядро не знает о конкретном аудиодвижке (его подключает app).
@@ -81,7 +91,7 @@ pub trait PlayerPort: Send {
     /// Открывает ещё скачиваемый файл (`.part`): чтение ждёт данные через `feed`.
     /// Адаптер без поддержки возвращает ошибку — тогда ядро ждёт полной загрузки.
     fn open_live(&mut self, _path: &Path, _feed: Arc<LiveFile>) -> anyhow::Result<u64> {
-        Err(anyhow::anyhow!("воспроизведение по мере загрузки не поддерживается"))
+        Err(anyhow::anyhow!(tr("воспроизведение по мере загрузки не поддерживается")))
     }
 }
 
@@ -161,7 +171,9 @@ enum Msg {
     Player(PlayerEvent),
     ScanBatch { root: String, tracks: Vec<ScannedTrack> },
     ScanRootDone { root: String, seen: HashSet<String>, scanned: u32 },
-    ScanFinished { failed_roots: Vec<(String, String)> },
+    ScanFinished { failed_roots: Vec<(String, String)>, broken: Vec<(String, String)> },
+    /// Изменились файлы в папках фонотеки (наблюдатель `notify`).
+    FsChanged,
     /// Результат выделенного потока обогащения.
     Enrich(EnrichResult),
     /// Событие менеджера загрузок (пересылает отдельный поток).
@@ -180,6 +192,12 @@ enum Msg {
     Resolved { purpose: ResolvePurpose, candidate: CandidateId, result: Result<FetchSpec, String> },
     /// Онлайн-данные исполнителя или релиза (`service/online.rs`).
     Online(OnlineMsg),
+    /// Новые релизы для «Главной» (`service/home.rs`).
+    Home(home::HomeMsg),
+    /// Ответ рабочих потоков скробблинга (`scrobble.rs`).
+    Scrobble(ScrobbleMsg),
+    /// Ответ рабочего потока радио (`service/radio.rs`).
+    Radio(RadioMsg),
 }
 
 /// Зачем запрашивали ссылку у источника.
@@ -432,6 +450,14 @@ struct Core {
     /// Онлайн-страница исполнителя: HTTP (с ограничением частоты) и уже скачанные обложки.
     online_http: metadata::Http,
     online_memo: crate::online::CoverMemo,
+    /// Фонотека 1.4: слежение за папками, нечитаемые файлы.
+    library: LibraryState,
+    /// Скробблинг в ListenBrainz (1.5).
+    scrobble: ScrobbleRuntime,
+    /// Радио 2.0: сессия бесконечной очереди (service/radio.rs).
+    radio: RadioState,
+    /// «Главная» 2.0: состояние загрузки новых релизов (service/home.rs).
+    home: home::HomeRuntime,
 }
 
 impl Core {
@@ -508,6 +534,13 @@ impl Core {
         let crossfade_ms =
             setting("playback.crossfade_ms").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0).min(CROSSFADE_MAX_MS);
         let output_device = setting("playback.output_device").filter(|v| !v.is_empty());
+        let scrobble_tx = self_tx.clone();
+        let scrobble = ScrobbleRuntime::new(
+            &db,
+            Arc::new(move |msg: ScrobbleMsg| {
+                let _ = scrobble_tx.send(Msg::Scrobble(msg));
+            }),
+        );
         Self {
             db,
             cover_store: CoverStore::new(&covers_dir).ok(),
@@ -566,6 +599,10 @@ impl Core {
             adapters,
             online_http: metadata::Http::new(),
             online_memo: crate::online::CoverMemo::default(),
+            library: LibraryState::default(),
+            scrobble,
+            radio: RadioState::default(),
+            home: home::HomeRuntime::default(),
         }
     }
 
@@ -590,6 +627,11 @@ impl Core {
         self.emit(states);
         let adapters = self.adapters.state_event();
         self.emit(adapters);
+        let scrobble = self.scrobble.state_event();
+        self.emit(scrobble);
+        // Неотправленная очередь скробблинга с прошлого запуска уходит сразу.
+        self.scrobble.flush();
+        self.library_init();
         // Инкрементальная проверка папок при запуске: неизменённые файлы не читаются.
         if self.db.list_roots().is_ok_and(|r| !r.is_empty()) {
             self.start_scan();
@@ -601,17 +643,26 @@ impl Core {
                 // Тишина: отдаём накопленные изменения загрузок (рассылка не чаще 4 Гц).
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     self.flush_transfers(false);
+                    self.library_tick();
+                    self.scrobble.flush();
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
+            // Поток событий может не давать тайм-аута (идёт воспроизведение): проверяем и здесь.
+            self.library_tick();
+            self.scrobble.flush();
             match msg {
                 Msg::Ui(UiCommand::Shutdown) => break,
                 Msg::Ui(cmd) => self.handle_ui(cmd),
                 Msg::Player(e) => self.handle_player(e),
                 Msg::ScanBatch { root, tracks } => self.handle_scan_batch(&root, &tracks),
                 Msg::ScanRootDone { root, seen, scanned } => self.handle_scan_root_done(&root, &seen, scanned),
-                Msg::ScanFinished { failed_roots } => self.handle_scan_finished(failed_roots),
+                Msg::ScanFinished { failed_roots, broken } => {
+                    self.library.broken = broken;
+                    self.handle_scan_finished(failed_roots);
+                }
+                Msg::FsChanged => self.on_fs_changed(),
                 Msg::Enrich(result) => self.handle_enrich(result),
                 Msg::Transfer(ev) => self.handle_transfer(ev),
                 Msg::CacheReconciled => self.enforce_cache(),
@@ -634,6 +685,12 @@ impl Core {
                     self.finish_adapter_import(adapter_id, service, result);
                 }
                 Msg::Online(msg) => self.finish_online(msg),
+                Msg::Radio(msg) => self.finish_radio(msg),
+                Msg::Home(msg) => self.finish_home(msg),
+                Msg::Scrobble(msg) => {
+                    let events = self.scrobble.on_msg(&self.db, msg);
+                    self.emit_all(events);
+                }
                 Msg::Adapter(msg) => {
                     let (events, changed) = self.adapters.on_msg(msg);
                     if changed {
@@ -754,7 +811,7 @@ impl Core {
                 m.duration_ms.and_then(|d| u32::try_from(d).ok()),
                 m.cover_key.clone().map(CoverKey),
             ),
-            (None, None) => ("Трек недоступен".into(), String::new(), None, None),
+            (None, None) => (tr("Трек недоступен"), String::new(), None, None),
         };
         QueueRow {
             entry_id: e.entry_id,
@@ -772,9 +829,9 @@ impl Core {
                     .and_then(|c| self.db.candidate_row(c).ok().flatten())
                     .map(|r| r.provider_name)
                     .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| "Удалённо".into())
+                    .unwrap_or_else(|| tr("Удалённо"))
             } else {
-                "Локально".into()
+                tr("Локально")
             },
             badge,
             transfer_phase: transfer.map(|t| t.phase),
@@ -800,6 +857,7 @@ impl Core {
         };
         self.emit(e);
         self.emit_saved_releases();
+        self.emit_lyrics_prefs();
     }
 
     fn queue_reset(&mut self) {
@@ -828,7 +886,7 @@ impl Core {
     fn send_roots(&self) {
         match self.db.list_roots() {
             Ok(r) => self.emit(CoreEvent::Library(LibraryEvent::Roots(r))),
-            Err(e) => self.error(format!("Не удалось прочитать список папок: {e}")),
+            Err(e) => self.error(trf("Не удалось прочитать список папок: {}", &[&e])),
         }
     }
 
@@ -865,7 +923,7 @@ impl Core {
             }
             C::Pause => {
                 if let Err(e) = self.player.pause() {
-                    self.error(format!("Пауза не удалась: {e}"));
+                    self.error(trf("Пауза не удалась: {}", &[&e]));
                 }
             }
             C::Resume if self.status == PlaybackStatus::PreparingPending => {
@@ -880,7 +938,7 @@ impl Core {
             C::Resume => match self.queue.active_id() {
                 Some(_) if self.status == PlaybackStatus::Paused => {
                     if let Err(e) = self.player.play() {
-                        self.error(format!("Не удалось продолжить: {e}"));
+                        self.error(trf("Не удалось продолжить: {}", &[&e]));
                     }
                 }
                 Some(id) if self.status == PlaybackStatus::Stopped || self.status == PlaybackStatus::Error => {
@@ -909,11 +967,11 @@ impl Core {
             }
             C::Seek { position_ms } if !self.live_seek_allowed(position_ms) => {
                 // Дальше скачанного декодер ждал бы сеть; в пределах скачанного перемотка разрешена.
-                self.error("Эта часть трека ещё загружается");
+                self.error(tr("Эта часть трека ещё загружается"));
             }
             C::Seek { position_ms } => {
                 if let Err(e) = self.player.seek(position_ms) {
-                    self.error(format!("Перемотка не удалась: {e}"));
+                    self.error(trf("Перемотка не удалась: {}", &[&e]));
                 } else {
                     // Перемотка сбрасывает подготовленный переход в плеере — восстанавливаем его.
                     self.preloaded = None;
@@ -960,7 +1018,7 @@ impl Core {
                 self.output_device = device.clone();
                 self.save_setting("playback.output_device", device.as_deref().unwrap_or(""));
                 if let Err(e) = self.player.set_output_device(device) {
-                    self.error(format!("Не удалось переключить устройство вывода: {e}"));
+                    self.error(trf("Не удалось переключить устройство вывода: {}", &[&e]));
                 }
                 self.send_output_devices();
             }
@@ -1014,6 +1072,10 @@ impl Core {
                 self.save_setting("ui.discord", if prefs.discord_presence { "1" } else { "0" });
                 self.save_setting("ui.check_updates", if prefs.check_updates { "1" } else { "0" });
             }
+            C::Scrobble(cmd) => {
+                let events = self.scrobble.handle(&self.db, cmd);
+                self.emit_all(events);
+            }
             C::SetRepeatMode { mode } => {
                 self.queue.set_repeat(mode);
                 self.refresh_preload();
@@ -1040,6 +1102,7 @@ impl Core {
                     self.queue_reset();
                 }
             }
+            C::StartRadio { seed } => self.start_radio(seed),
             C::SelectEntryCandidate { entry_id, candidate_id } => {
                 let Some((_, candidate_id)) = self.promote_candidate_now(candidate_id) else { return };
                 if self.queue.set_candidate(entry_id, candidate_id) {
@@ -1047,6 +1110,8 @@ impl Core {
                 }
             }
             C::ClearQueue { keep_active } => {
+                // Очередь заменили другим способом: сессия радио заканчивается.
+                self.radio_stop();
                 self.abandon_pending();
                 if !keep_active {
                     self.handle_ui(C::Stop);
@@ -1066,7 +1131,7 @@ impl Core {
             }
             C::GetCandidateDetails { candidate_id } => match self.remote.candidate_details(&self.db, candidate_id) {
                 Some(details) => self.emit(CoreEvent::CandidateDetailsLoaded { details }),
-                None => self.error("Источник не найден: сведения недоступны"),
+                None => self.error(tr("Источник не найден: сведения недоступны")),
             },
             C::Sources(cmd) => {
                 let events = self.sources.handle(&self.db, cmd);
@@ -1106,7 +1171,7 @@ impl Core {
             C::StartCandidateDownload { candidate_id, pin_offline } => self.start_download(candidate_id, pin_offline),
             C::CancelTransfer { transfer_id } => {
                 if let Err(e) = self.downloads.cancel(transfer_id) {
-                    self.error(format!("Загрузка не отменена: {e}"));
+                    self.error(trf("Загрузка не отменена: {}", &[&e]));
                 }
             }
             C::PinCandidateOffline { candidate_id } => self.pin_candidate(candidate_id, true),
@@ -1119,12 +1184,14 @@ impl Core {
             C::ClearEphemeralAudioCache => {
                 let protected = self.protected_candidates();
                 if let Err(e) = self.downloads.clear_ephemeral(&protected) {
-                    self.error(format!("Очистка кеша не выполнена: {e}"));
+                    self.error(trf("Очистка кеша не выполнена: {}", &[&e]));
                 }
                 self.emit_cache_stats();
             }
             C::Library(cmd) => self.handle_library(cmd),
+            C::Home(cmd) => self.handle_home(cmd),
             C::Playlist(cmd) => self.handle_playlist(cmd),
+            C::Smart(cmd) => self.handle_smart(cmd),
             C::SetOnlineMetadata { enabled } => self.set_online_metadata(enabled),
             C::RefreshMetadata { recording_id } => self.refresh_metadata(recording_id),
             C::Shutdown => {}
@@ -1335,7 +1402,7 @@ impl Core {
         // Длительность из метаданных записи, пока плеер не сообщит свою (по `.part` он может её не знать).
         self.duration_ms = self.db.recording_meta(entry.recording_id).ok().flatten().and_then(|m| m.duration_ms);
         let result = match target {
-            None => Err(anyhow::anyhow!("файл трека не найден")),
+            None => Err(anyhow::anyhow!(tr("файл трека не найден"))),
             Some(target) => {
                 self.apply_replay_gain(&entry);
                 // Пока `open` не ответил, события прежнего трека не относятся к текущему.
@@ -1361,16 +1428,19 @@ impl Core {
                 // Статус Playing придёт событием плеера; до этого показываем «готовится».
                 self.status = PlaybackStatus::PreparingPending;
                 self.on_track_started(entry.recording_id);
+                self.scrobble.now_playing(&self.db, entry.recording_id);
             }
             Err(e) => {
                 self.status = PlaybackStatus::Error;
                 self.error_reason = Some(ReasonCode::MissingLocalFile);
-                self.error(format!("Не удалось воспроизвести: {e}"));
+                self.error(trf("Не удалось воспроизвести: {}", &[&e]));
             }
         }
         self.persist_queue();
         self.playback_changed();
         self.refresh_preload();
+        // Радио: когда впереди мало треков, дополнить очередь.
+        self.radio_refill_check();
     }
 
     fn advance(&mut self, auto: bool) {
@@ -1399,6 +1469,15 @@ impl Core {
         let Some(mut session) = self.listen.take() else { return };
         session.pause(unix_ms());
         let duration = self.duration_ms.filter(|d| *d > 0);
+        // Скробблинг в ListenBrainz: свой порог (scrobble::is_eligible), независим от истории.
+        let events = self.scrobble.listened(
+            &self.db,
+            session.recording_id,
+            session.started_at_ms / 1000,
+            duration,
+            session.listened_ms.max(0) as u64,
+        );
+        self.emit_all(events);
         if !session.counts(duration, reached_end) {
             return;
         }
@@ -1424,7 +1503,7 @@ impl Core {
                 Some((recording, candidate))
             }
             Err(e) => {
-                self.error(format!("Источник не сохранён в фонотеку: {e}"));
+                self.error(trf("Источник не сохранён в фонотеку: {}", &[&e]));
                 None
             }
         }
@@ -1441,7 +1520,7 @@ impl Core {
                 Some(persistent)
             }
             Err(e) => {
-                self.error(format!("Запись не сохранена в фонотеку: {e}"));
+                self.error(trf("Запись не сохранена в фонотеку: {}", &[&e]));
                 None
             }
         }
@@ -1593,11 +1672,11 @@ impl Core {
         let recording = match self.db.recording_for_candidate(candidate) {
             Ok(Some(id)) => id,
             Ok(None) => {
-                self.error("Источник записи не найден: загрузка не запущена");
+                self.error(tr("Источник записи не найден: загрузка не запущена"));
                 return;
             }
             Err(e) => {
-                self.error(format!("Источник записи не прочитан: {e}"));
+                self.error(trf("Источник записи не прочитан: {}", &[&e]));
                 return;
             }
         };
@@ -1606,7 +1685,7 @@ impl Core {
             .and_then(|spec| self.downloads.enqueue(candidate, recording, spec, pin_offline));
         match started {
             Ok(id) => self.downloads.mark_explicit(id),
-            Err(e) => self.error(format!("Загрузка не запущена: {e}")),
+            Err(e) => self.error(trf("Загрузка не запущена: {}", &[&e])),
         }
     }
 
@@ -1617,7 +1696,7 @@ impl Core {
             // Файла ещё нет: закрепление означает загрузку с закреплением.
             Err(transfer::TransferError::NotCached(_)) if pinned => self.start_download(candidate, true),
             Err(transfer::TransferError::NotCached(_)) => {}
-            Err(e) => self.error(format!("Закрепление не выполнено: {e}")),
+            Err(e) => self.error(trf("Закрепление не выполнено: {}", &[&e])),
         }
         self.emit_cache_stats();
     }
@@ -1656,7 +1735,7 @@ impl Core {
                     self.error_reason = None;
                     self.playback_changed();
                 }
-                Err(e) => self.fail_playback(ReasonCode::MetadataOnlyNoAudio, format!("Трек не загружается: {e}")),
+                Err(e) => self.fail_playback(ReasonCode::MetadataOnlyNoAudio, trf("Трек не загружается: {}", &[&e])),
             }
             return;
         }
@@ -1686,7 +1765,7 @@ impl Core {
                 // Файл мог быть готов уже сейчас (гонка с событием).
                 self.check_pending();
             }
-            Err(e) => self.fail_playback(ReasonCode::MetadataOnlyNoAudio, format!("Трек не загружается: {e}")),
+            Err(e) => self.fail_playback(ReasonCode::MetadataOnlyNoAudio, trf("Трек не загружается: {}", &[&e])),
         }
     }
 
@@ -1739,7 +1818,7 @@ impl Core {
             TransferPhase::Failed => {
                 self.pending = None;
                 self.emit_rows_for(&[p.candidate_id]);
-                self.fail_playback(item.reason_code, format!("Не удалось загрузить трек: {:?}", item.reason_code));
+                self.fail_playback(item.reason_code, trf("Не удалось загрузить трек: {}", &[&format!("{:?}", item.reason_code)]));
             }
             TransferPhase::Cancelled => {
                 self.pending = None;
@@ -1832,7 +1911,7 @@ impl Core {
         let state = match result {
             Err(message) => AdapterImportState::Failed { message },
             Ok(dump) if dump.tracks.is_empty() => {
-                AdapterImportState::Failed { message: "В плейлисте нет доступных треков".to_owned() }
+                AdapterImportState::Failed { message: tr("В плейлисте нет доступных треков").to_owned() }
             }
             Ok(dump) => {
                 let mut items = Vec::with_capacity(dump.tracks.len());
@@ -1868,9 +1947,9 @@ impl Core {
                             self.send_playlists();
                             AdapterImportState::Done { playlist_id: id, title: name, count: items.len() as u32 }
                         }
-                        Err(e) => AdapterImportState::Failed { message: format!("Треки не добавлены: {e}") },
+                        Err(e) => AdapterImportState::Failed { message: trf("Треки не добавлены: {}", &[&e]) },
                     },
-                    Err(e) => AdapterImportState::Failed { message: format!("Плейлист не создан: {e}") },
+                    Err(e) => AdapterImportState::Failed { message: trf("Плейлист не создан: {}", &[&e]) },
                 }
             }
         };
@@ -2046,7 +2125,7 @@ impl Core {
                 self.position_ms = position_ms;
                 self.position_at_ms = self.now_ms();
                 if no_device {
-                    self.error("Устройство вывода звука отключено. Подключите его и нажмите «Играть».");
+                    self.error(tr("Устройство вывода звука отключено. Подключите его и нажмите «Играть»."));
                 }
                 self.playback_changed();
             }
@@ -2112,7 +2191,7 @@ impl Core {
             PlayerEvent::Error { message, .. } => {
                 self.status = PlaybackStatus::Error;
                 self.error_reason = Some(ReasonCode::CorruptedAudio);
-                self.error(format!("Ошибка воспроизведения: {message}"));
+                self.error(trf("Ошибка воспроизведения: {}", &[&message]));
                 self.playback_changed();
             }
         }
@@ -2124,17 +2203,19 @@ impl Core {
         match cmd {
             LibraryCommand::AddRoot { path } => {
                 if let Err(e) = self.db.add_root(&path) {
-                    self.error(format!("Не удалось добавить папку: {e}"));
+                    self.error(trf("Не удалось добавить папку: {}", &[&e]));
                     return;
                 }
                 self.send_roots();
+                self.update_watcher();
                 self.start_scan();
             }
             LibraryCommand::RemoveRoot { path } => {
                 if let Err(e) = self.db.remove_root(&path) {
-                    self.error(format!("Не удалось убрать папку: {e}"));
+                    self.error(trf("Не удалось убрать папку: {}", &[&e]));
                 }
                 self.send_roots();
+                self.update_watcher();
                 self.send_tracks(0, PAGE_LIMIT_MAX);
                 self.send_favorites();
                 self.send_history(HISTORY_LIMIT);
@@ -2151,7 +2232,7 @@ impl Core {
                     recording_id
                 };
                 if let Err(e) = self.db.set_favorite(recording_id, favorite) {
-                    self.error(format!("Не удалось изменить избранное: {e}"));
+                    self.error(trf("Не удалось изменить избранное: {}", &[&e]));
                 }
                 self.send_favorites();
             }
@@ -2160,24 +2241,31 @@ impl Core {
             LibraryCommand::RemoveHistoryEntry { recording_id, played_at_ms } => {
                 match self.db.remove_history_entry(recording_id, played_at_ms) {
                     Ok(()) => self.send_history(HISTORY_LIMIT),
-                    Err(e) => self.error(format!("Запись истории не удалена: {e}")),
+                    Err(e) => self.error(trf("Запись истории не удалена: {}", &[&e])),
                 }
             }
             LibraryCommand::ClearHistory => {
                 if let Err(e) = self.db.clear_history() {
-                    self.error(format!("Не удалось очистить историю: {e}"));
+                    self.error(trf("Не удалось очистить историю: {}", &[&e]));
                 }
                 self.send_history(HISTORY_LIMIT);
             }
             LibraryCommand::ListArtists => self.send_artists(),
             LibraryCommand::OpenArtist { name } => self.send_artist_detail(&name),
+            LibraryCommand::GetStats { period, tz_offset_min } => self.send_stats(period, tz_offset_min),
+            LibraryCommand::SearchLyrics { recording_id, provider } => self.search_lyrics(recording_id, provider),
+            LibraryCommand::SetLyricsManual { recording_id, text } => self.set_lyrics_manual(recording_id, text),
+            LibraryCommand::ResetLyrics { recording_id } => self.reset_lyrics(recording_id),
+            LibraryCommand::SetLyricsOffset { recording_id, offset_ms } => self.set_lyrics_offset(recording_id, offset_ms),
+            LibraryCommand::SetLyricsTransliterate { enabled } => self.set_lyrics_transliterate(enabled),
+            other => self.handle_library_extra(other),
         }
     }
 
     fn send_artists(&self) {
         match self.db.list_artists() {
             Ok(rows) => self.emit(CoreEvent::Library(LibraryEvent::Artists { rows })),
-            Err(e) => self.error(format!("Не удалось прочитать исполнителей: {e}")),
+            Err(e) => self.error(trf("Не удалось прочитать исполнителей: {}", &[&e])),
         }
     }
 
@@ -2188,7 +2276,7 @@ impl Core {
                 albums: page.albums,
                 tracks: page.tracks,
             })),
-            Err(e) => self.error(format!("Не удалось открыть исполнителя: {e}")),
+            Err(e) => self.error(trf("Не удалось открыть исполнителя: {}", &[&e])),
         }
     }
 
@@ -2196,14 +2284,14 @@ impl Core {
         let total = self.db.count_tracks().unwrap_or(0);
         match self.db.list_tracks(offset, limit) {
             Ok(rows) => self.emit(CoreEvent::Library(LibraryEvent::Tracks { offset, total, rows })),
-            Err(e) => self.error(format!("Не удалось прочитать фонотеку: {e}")),
+            Err(e) => self.error(trf("Не удалось прочитать фонотеку: {}", &[&e])),
         }
     }
 
     fn send_favorites(&self) {
         match self.db.list_favorites() {
             Ok(rows) => self.emit(CoreEvent::Library(LibraryEvent::Favorites { rows })),
-            Err(e) => self.error(format!("Не удалось прочитать избранное: {e}")),
+            Err(e) => self.error(trf("Не удалось прочитать избранное: {}", &[&e])),
         }
     }
 
@@ -2221,7 +2309,7 @@ impl Core {
                     .collect();
                 self.emit(CoreEvent::Library(LibraryEvent::History { rows }));
             }
-            Err(e) => self.error(format!("Не удалось прочитать историю: {e}")),
+            Err(e) => self.error(trf("Не удалось прочитать историю: {}", &[&e])),
         }
     }
 
@@ -2231,7 +2319,7 @@ impl Core {
         }
         let roots = match self.db.list_roots() {
             Ok(r) => r,
-            Err(e) => return self.error(format!("Не удалось прочитать список папок: {e}")),
+            Err(e) => return self.error(trf("Не удалось прочитать список папок: {}", &[&e])),
         };
         let known: Vec<_> =
             roots.iter().map(|r| (r.clone(), self.db.known_local_files(r).unwrap_or_default())).collect();
@@ -2244,14 +2332,14 @@ impl Core {
             scan_worker(known, covers_dir, cancel, tx);
         });
         if let Err(e) = spawned {
-            self.error(format!("Не удалось запустить сканирование: {e}"));
+            self.error(trf("Не удалось запустить сканирование: {}", &[&e]));
         }
     }
 
     fn handle_scan_batch(&mut self, root: &str, tracks: &[ScannedTrack]) {
         match self.db.upsert_local_tracks(root, tracks) {
             Ok(ids) => self.scan_totals.1 += ids.len() as u32,
-            Err(e) => self.error(format!("Ошибка записи в фонотеку: {e}")),
+            Err(e) => self.error(trf("Ошибка записи в фонотеку: {}", &[&e])),
         }
         let (scanned, added, updated, removed) = self.scan_totals;
         self.emit(CoreEvent::Library(LibraryEvent::ScanProgress { scanned, added, updated, removed, done: false }));
@@ -2261,14 +2349,14 @@ impl Core {
         self.scan_totals.0 += scanned;
         match self.db.remove_local_files_not_in(root, seen) {
             Ok(n) => self.scan_totals.3 += n,
-            Err(e) => self.error(format!("Ошибка очистки фонотеки: {e}")),
+            Err(e) => self.error(trf("Ошибка очистки фонотеки: {}", &[&e])),
         }
     }
 
     fn handle_scan_finished(&mut self, failed_roots: Vec<(String, String)>) {
         self.scan_cancel = None;
         for (root, err) in failed_roots {
-            self.error(format!("Папка «{root}» не просканирована: {err}"));
+            self.error(trf("Папка «{}» не просканирована: {}", &[&root, &err]));
         }
         let (scanned, added, updated, removed) = self.scan_totals;
         self.emit(CoreEvent::Library(LibraryEvent::ScanProgress { scanned, added, updated, removed, done: true }));
@@ -2293,12 +2381,14 @@ impl Core {
                 None
             }
         };
-        let fresh = cached.as_ref().is_some_and(|r| is_fresh(r.fetched_at_ms, unix_ms()));
+        // Свой текст не заменяем автопоиском никогда (только «Обновить» или «Сбросить»).
+        let fresh = cached.as_ref().is_some_and(|r| r.source == SOURCE_MANUAL || is_fresh(r.fetched_at_ms, unix_ms()));
         // Текст из кеша (в том числе негативный результат) сразу. Без кеша событие о тексте придёт
         // только с результатом запроса: UI показывает «Загрузка…». Если сеть выключена, текста не будет.
         let cache_hit = cached.is_some();
         if let Some(row) = &cached {
-            self.emit(CoreEvent::Library(LibraryEvent::Lyrics { recording_id, lyrics: lyrics_data(row) }));
+            let lyrics = lyrics_data(row, self.lyrics_offset(recording_id));
+            self.emit(CoreEvent::Library(LibraryEvent::Lyrics { recording_id, lyrics }));
         }
         if !self.online_metadata {
             if !cache_hit {
@@ -2410,6 +2500,11 @@ impl Core {
     }
 
     fn lyrics_job(&self, meta: &RecordingMeta, force: bool) -> Job {
+        self.lyrics_job_for(meta, force, None)
+    }
+
+    /// Задание текста; `only` — один источник (ручной поиск), None — все.
+    fn lyrics_job_for(&self, meta: &RecordingMeta, force: bool, only: Option<LyricsKind>) -> Job {
         let queries: Vec<LyricsQuery> = title_artist_variants(&meta.title, &meta.artist)
             .into_iter()
             .map(|(title, artist)| LyricsQuery {
@@ -2421,7 +2516,7 @@ impl Core {
             .collect();
         let keys: Vec<_> = queries.iter().flat_map(lyrics_cache_keys).collect();
         let snapshot = if force { Snapshot::new() } else { self.snapshot_for(&keys) };
-        Job { epoch: self.enrich_epoch, kind: JobKind::Lyrics { recording_id: meta.recording_id, queries, snapshot } }
+        Job { epoch: self.enrich_epoch, kind: JobKind::Lyrics { recording_id: meta.recording_id, queries, snapshot, only } }
     }
 
     /// `background` — номер прохода для фонового задания; None — срочное (текущий трек).
@@ -2532,7 +2627,7 @@ impl Core {
                             log::warn!("текст не сохранён: {e}");
                         }
                         if current {
-                            let lyrics = lyrics_data(&row);
+                            let lyrics = lyrics_data(&row, self.lyrics_offset(recording_id));
                             self.emit(CoreEvent::Library(LibraryEvent::Lyrics { recording_id, lyrics }));
                         }
                     }
@@ -2637,7 +2732,7 @@ fn lyrics_row(summary: Option<LyricsSummary>, now_ms: i64) -> LyricsRow {
 }
 
 /// Текст для события UI: синхронизированные строки разобраны по LRC. None — текста нет.
-fn lyrics_data(row: &LyricsRow) -> Option<LyricsData> {
+fn lyrics_data(row: &LyricsRow, offset_ms: i64) -> Option<LyricsData> {
     if row.plain.is_none() && row.synced.is_none() && !row.instrumental {
         return None;
     }
@@ -2656,6 +2751,7 @@ fn lyrics_data(row: &LyricsRow) -> Option<LyricsData> {
         synced,
         instrumental: row.instrumental,
         source: row.source.clone(),
+        offset_ms,
     })
 }
 
@@ -2672,10 +2768,14 @@ fn scan_worker(
     let covers = match CoverStore::new(&covers_dir) {
         Ok(c) => c,
         Err(e) => {
-            let _ = tx.send(Msg::ScanFinished { failed_roots: vec![("обложки".into(), e.to_string())] });
+            let _ = tx.send(Msg::ScanFinished {
+                failed_roots: vec![(tr("обложки"), e.to_string())],
+                broken: Vec::new(),
+            });
             return;
         }
     };
+    let mut broken = Vec::new();
     for (root, known) in roots {
         let mut batch = Vec::with_capacity(SCAN_BATCH);
         let mut on_track = |t: ScannedTrack| {
@@ -2684,7 +2784,15 @@ fn scan_worker(
                 let _ = tx.send(Msg::ScanBatch { root: root.clone(), tracks: std::mem::take(&mut batch) });
             }
         };
-        let result = providers::local::scan_root(Path::new(&root), &known, &covers, &mut on_track, &cancel);
+        let mut on_failed = |path: &str, reason: &str| broken.push((path.to_owned(), reason.to_owned()));
+        let result = providers::local::scan_root_reporting(
+            Path::new(&root),
+            &known,
+            &covers,
+            &mut on_track,
+            &mut on_failed,
+            &cancel,
+        );
         if !batch.is_empty() {
             let _ = tx.send(Msg::ScanBatch { root: root.clone(), tracks: std::mem::take(&mut batch) });
         }
@@ -2701,7 +2809,7 @@ fn scan_worker(
             }
         }
     }
-    let _ = tx.send(Msg::ScanFinished { failed_roots });
+    let _ = tx.send(Msg::ScanFinished { failed_roots, broken });
 }
 
 /// Логический флаг из `kv_settings`: «1»/«0» (как пишет ядро), допускаются «true»/«false».

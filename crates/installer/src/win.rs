@@ -95,6 +95,57 @@ pub fn remove_uninstall_entry(dir: &Path) {
     }
 }
 
+/// Тип файла ZeroDB для «Открыть с помощью» (HKCU\Software\Classes).
+const PROG_ID: &str = "ZeroDB.Audio";
+const AUDIO_EXTS: &[&str] = &[
+    "mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "aif", "aiff", "alac",
+];
+
+/// Добавляет ZeroDB в «Открыть с помощью» для аудиофайлов. Программу по умолчанию не меняет:
+/// это решает пользователь в Параметрах Windows.
+pub fn register_file_types(exe: &Path) -> io::Result<()> {
+    let classes = RegKey::predef(HKEY_CURRENT_USER).create_subkey(r"Software\Classes")?.0;
+    let command = format!("\"{}\" \"%1\"", exe.display());
+    let icon = format!("\"{}\",0", exe.display());
+
+    let (prog, _) = classes.create_subkey(PROG_ID)?;
+    prog.set_value("", &"Аудиофайл")?;
+    prog.create_subkey("DefaultIcon")?.0.set_value("", &icon)?;
+    prog.create_subkey(r"shell\open\command")?.0.set_value("", &command)?;
+
+    let (app, _) = classes.create_subkey(format!(r"Applications\{EXE_NAME}"))?;
+    app.set_value("FriendlyAppName", &"ZeroDB")?;
+    app.create_subkey(r"shell\open\command")?.0.set_value("", &command)?;
+    let (types, _) = app.create_subkey("SupportedTypes")?;
+    for ext in AUDIO_EXTS {
+        types.set_value(format!(".{ext}"), &"")?;
+        classes.create_subkey(format!(r".{ext}\OpenWithProgids"))?.0.set_value(PROG_ID, &"")?;
+    }
+    notify_assoc_changed();
+    Ok(())
+}
+
+/// Убирает то, что записал `register_file_types`.
+pub fn unregister_file_types() {
+    let Ok(classes) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(r"Software\Classes", winreg::enums::KEY_ALL_ACCESS)
+    else {
+        return;
+    };
+    let _ = classes.delete_subkey_all(PROG_ID);
+    let _ = classes.delete_subkey_all(format!(r"Applications\{EXE_NAME}"));
+    for ext in AUDIO_EXTS {
+        if let Ok(k) = classes.open_subkey_with_flags(format!(r".{ext}\OpenWithProgids"), winreg::enums::KEY_ALL_ACCESS) {
+            let _ = k.delete_value(PROG_ID);
+        }
+    }
+    notify_assoc_changed();
+}
+
+fn notify_assoc_changed() {
+    use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+}
+
 /// Папка из записи в «Приложениях» (прежняя установка), если есть.
 pub fn installed_dir() -> Option<PathBuf> {
     RegKey::predef(HKEY_CURRENT_USER)

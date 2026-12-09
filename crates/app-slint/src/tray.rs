@@ -18,8 +18,9 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, GetCursorPos, PostMessageW, GetSystemMetrics, IMAGE_ICON, LR_DEFAULTCOLOR,
     LoadImageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, WM_APP,
-    WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_USER, WNDCLASSW, WS_OVERLAPPED,
+    WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_USER, WNDCLASSW, WS_OVERLAPPED, SendMessageW, WM_COPYDATA,
 };
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 
 /// Сообщение значка окну-приёмнику.
 const WM_TRAY: u32 = WM_APP + 1;
@@ -31,6 +32,8 @@ const RECEIVER_CLASS: &str = "ZeroDBTrayReceiver";
 const NIN_SELECT: u32 = WM_USER;
 /// Enter / пробел на значке, выбранном с клавиатуры.
 const NIN_KEYSELECT: u32 = WM_USER + 1;
+/// Метка WM_COPYDATA со списком путей от второго запуска («ZD»).
+const COPYDATA_PATHS: usize = 0x5A44;
 /// Номер значка приложения в ресурсах exe (assets/app-icon/app.rc).
 const ICON_RESOURCE: u16 = 1;
 
@@ -44,8 +47,12 @@ pub enum TrayEvent {
 }
 
 type Handler = Box<dyn Fn(TrayEvent)>;
+/// Получатель путей от второго запуска.
+type OpenHandler = fn(Vec<String>);
 
 thread_local! {
+    /// Пути, которые второй запуск передал этой копии (Проводник → «Открыть с помощью»).
+    static OPEN_HANDLER: Cell<Option<OpenHandler>> = const { Cell::new(None) };
     static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
     /// Данные значка — чтобы вернуть его после перезапуска Проводника («TaskbarCreated»).
     static ICON_DATA: Cell<Option<NOTIFYICONDATAW>> = const { Cell::new(None) };
@@ -172,7 +179,25 @@ unsafe fn add_icon(data: &NOTIFYICONDATAW) -> bool {
     unsafe { Shell_NotifyIconW(NIM_ADD, data) != 0 && Shell_NotifyIconW(NIM_SETVERSION, data) != 0 }
 }
 
+/// Кто получает пути от второго запуска.
+pub fn set_open_handler(f: OpenHandler) {
+    OPEN_HANDLER.with(|h| h.set(Some(f)));
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_COPYDATA {
+        let data = unsafe { &*(lparam as *const COPYDATASTRUCT) };
+        if data.dwData != COPYDATA_PATHS || data.lpData.is_null() {
+            return 0;
+        }
+        let units = unsafe { std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2) };
+        let paths: Vec<String> =
+            String::from_utf16_lossy(units).split('\n').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+        if let Some(f) = OPEN_HANDLER.with(Cell::get) {
+            let _ = slint::invoke_from_event_loop(move || f(paths));
+        }
+        return 1;
+    }
     if msg == WM_SHOW_MAIN {
         let _ = slint::invoke_from_event_loop(|| {
             HANDLER.with(|h| {
@@ -218,14 +243,24 @@ fn receiver_title(instance_key: &str) -> String {
 }
 
 /// Если копия с той же папкой данных уже работает (возможно, свёрнута в трей), просит её
-/// показать окно и возвращает `true` — тогда второй запуск должен завершиться.
-pub fn signal_running_instance(instance_key: &str) -> bool {
+/// показать окно (и открыть `paths`) и возвращает `true` — тогда второй запуск должен завершиться.
+pub fn signal_running_instance(instance_key: &str, paths: &[String]) -> bool {
     let class = wide(RECEIVER_CLASS);
     let title = wide(&receiver_title(instance_key));
     unsafe {
         let hwnd = FindWindowW(class.as_ptr(), title.as_ptr());
         if hwnd.is_null() {
             return false;
+        }
+        // Файлы из Проводника: передаём пути той копии (SendMessage ждёт, пока она их примет).
+        if !paths.is_empty() {
+            let mut units: Vec<u16> = paths.join("\n").encode_utf16().collect();
+            let data = COPYDATASTRUCT {
+                dwData: COPYDATA_PATHS,
+                cbData: (units.len() * 2) as u32,
+                lpData: units.as_mut_ptr().cast(),
+            };
+            SendMessageW(hwnd, WM_COPYDATA, 0, &data as *const COPYDATASTRUCT as LPARAM);
         }
         // Разрешаем той копии вывести окно на передний план (запуск ярлыком даёт это право нам).
         AllowSetForegroundWindow(ASFW_ANY);

@@ -25,12 +25,13 @@ impl ReleaseKind {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
+        use crate::i18n::tr;
         match self {
-            Self::Album => "Альбом",
-            Self::Single => "Сингл",
-            Self::Ep => "EP",
-            Self::Compilation => "Сборник",
+            Self::Album => tr("Альбом"),
+            Self::Single => tr("Сингл"),
+            Self::Ep => "EP".to_string(),
+            Self::Compilation => tr("Сборник"),
         }
     }
 }

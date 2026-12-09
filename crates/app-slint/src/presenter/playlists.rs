@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
+use core_model::i18n::{tr, trf};
 use core_model::*;
 use std::time::Duration;
 
@@ -179,17 +180,17 @@ impl Presenter {
             PlaylistEvent::ReportRowUpdated { playlist_id, row } => self.report_row_updated(ui, playlist_id, *row),
             PlaylistEvent::Exported { path, written, skipped, .. } => {
                 let file = Path::new(&path).file_name().map_or(path.clone(), |f| f.to_string_lossy().into_owned());
-                let mut text = format!("Сохранено в {file}: {}", tracks_word(written as usize));
+                let mut text = trf("Сохранено в {}: {}", &[&file, &tracks_word(written as usize)]);
                 if skipped > 0 {
-                    text.push_str(&format!(", без локального файла пропущено: {skipped}"));
+                    text.push_str(&trf(", без локального файла пропущено: {}", &[&skipped]));
                 }
                 self.show_playlist_notice(ui, text);
             }
             PlaylistEvent::DownloadAllQueued { queued, already, .. } => {
                 // Ход загрузки виден на кнопке; сообщение — только если качать нечего.
                 let text = match (queued, already) {
-                    (0, 0) => Some("Нечего скачивать".to_string()),
-                    (0, _) => Some("Все треки уже сохранены".to_string()),
+                    (0, 0) => Some(tr("Нечего скачивать")),
+                    (0, _) => Some(tr("Все треки уже сохранены")),
                     _ => None,
                 };
                 if let Some(text) = text {
@@ -204,9 +205,9 @@ impl Presenter {
                     ui.set_playlist_download_total(total as i32);
                     self.mark_downloaded(&downloaded);
                     if !running && total > 0 && done == total {
-                        let mut text = format!("Скачано: {}", tracks_word((done - failed) as usize));
+                        let mut text = trf("Скачано: {}", &[&tracks_word((done - failed) as usize)]);
                         if failed > 0 {
-                            text.push_str(&format!(" · не удалось: {failed}"));
+                            text.push_str(&trf(" · не удалось: {}", &[&failed]));
                         }
                         self.show_playlist_notice(ui, text);
                     }
@@ -220,7 +221,7 @@ impl Presenter {
                     ui.set_playlist_refresh_done(done as i32);
                     ui.set_playlist_refresh_total(total as i32);
                     if !running && !cancelled && total > 0 {
-                        self.show_playlist_notice(ui, format!("Информация обновлена: {}", tracks_word(total as usize)));
+                        self.show_playlist_notice(ui, trf("Информация обновлена: {}", &[&tracks_word(total as usize)]));
                     }
                 }
             }
@@ -660,7 +661,7 @@ impl Presenter {
         let Some(pid) = self.playlists.opened else { return };
         let manual = self.playlists.detail.as_ref().is_some_and(|d| d.kind == PlaylistKind::Manual);
         if manual {
-            ui.set_error_text("Для этой строки нет отчёта импорта".into());
+            ui.set_error_text(tr("Для этой строки нет отчёта импорта").into());
             return;
         }
         self.playlists.pending_find = Some(item_id);
@@ -929,7 +930,7 @@ fn report_row_data(r: &ImportReportRow, expanded: bool) -> MatchRowData {
             let source = match &m.source {
                 Some(s) => s.clone(),
                 None if m.candidate_id.is_some() => "Локально".to_string(),
-                None => "Только метаданные".to_string(),
+                None => tr("Только метаданные"),
             };
             (m.title.clone(), m.artist.clone(), source)
         }
@@ -940,11 +941,11 @@ fn report_row_data(r: &ImportReportRow, expanded: bool) -> MatchRowData {
         _ => format!("{:.2}", r.confidence).replace('.', ","),
     };
     let method = match r.method {
-        MatchMethod::LocalPath => "Путь",
-        MatchMethod::Isrc => "ISRC",
-        MatchMethod::FuzzyLocal | MatchMethod::FuzzyRemote => "Совпадение",
-        MatchMethod::Manual => "Выбрано вами",
-        MatchMethod::None => "",
+        MatchMethod::LocalPath => tr("Путь"),
+        MatchMethod::Isrc => "ISRC".to_string(),
+        MatchMethod::FuzzyLocal | MatchMethod::FuzzyRemote => tr("Совпадение"),
+        MatchMethod::Manual => tr("Выбрано вами"),
+        MatchMethod::None => String::new(),
     };
     let status = row_tab(r.status);
     MatchRowData {
@@ -999,7 +1000,7 @@ fn playlist_tile(row: &PlaylistRow) -> PlaylistTileData {
 fn playlist_meta(row: &PlaylistRow) -> String {
     let base = format!("{} · {}", tracks_word(row.track_count as usize), duration_text(row.duration_ms));
     match (row.kind, row.import_format) {
-        (PlaylistKind::Imported, Some(format)) => format!("Импорт из {} · {base}", format_label(format)),
+        (PlaylistKind::Imported, Some(format)) => trf("Импорт из {} · {}", &[&format_label(format), &base]),
         _ => base,
     }
 }
@@ -1018,9 +1019,9 @@ fn duration_text(ms: u64) -> String {
     let minutes = ms / 60_000;
     let (hours, minutes) = (minutes / 60, minutes % 60);
     match (hours, minutes) {
-        (0, m) => format!("{m} мин"),
-        (h, 0) => format!("{h} ч"),
-        (h, m) => format!("{h} ч {m} мин"),
+        (0, m) => trf("{} мин", &[&m]),
+        (h, 0) => trf("{} ч", &[&h]),
+        (h, m) => trf("{} ч {} мин", &[&h, &m]),
     }
 }
 

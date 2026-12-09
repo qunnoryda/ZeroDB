@@ -299,6 +299,54 @@ pub fn collections_from_info(info: &Value) -> Vec<Value> {
     out
 }
 
+/// Имя пользователя SoundCloud из ссылки на профиль или голого имени (протокол 1.3, `profile`):
+/// `soundcloud.com/<user>`, `https://m.soundcloud.com/<user>/likes`, `<user>`. Иначе None.
+pub fn soundcloud_user(input: &str) -> Option<String> {
+    let s = input.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if !s.contains('/') {
+        return is_sc_segment(s).then(|| s.to_owned());
+    }
+    let rest = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")).unwrap_or(s);
+    let (host, path) = rest.split_once('/')?;
+    if !SC_HOSTS.contains(&host.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let user = path.split('/').find(|x| !x.is_empty())?;
+    is_sc_segment(user).then(|| user.to_owned())
+}
+
+/// Ссылка на понравившиеся треки профиля SoundCloud (она же id коллекции «Лайки»).
+pub fn soundcloud_likes_url(user: &str) -> String {
+    format!("https://soundcloud.com/{user}/likes")
+}
+
+/// Страница плейлистов профиля SoundCloud (`/sets`), читается в плоском режиме.
+pub fn soundcloud_sets_url(user: &str) -> String {
+    format!("https://soundcloud.com/{user}/sets")
+}
+
+/// Коллекции профиля SoundCloud: «Лайки» first, затем плейлисты из выдачи `/sets`.
+/// Записи без названия или со ссылкой, которую `classify_playlist_ref` не принимает, пропускаются.
+pub fn soundcloud_collections(user: &str, sets: &Value) -> Vec<Value> {
+    let likes = soundcloud_likes_url(user);
+    let mut out = vec![json!({"id": likes, "title": "Лайки", "kind": "likes", "count": null})];
+    for e in sets.get("entries").and_then(Value::as_array).into_iter().flatten() {
+        let Some(title) = str_of(e, "title") else { continue };
+        let Some(url) = str_of(e, "webpage_url").or(str_of(e, "url")) else { continue };
+        let Ok(id) = classify_playlist_ref("soundcloud", url) else { continue };
+        if out.iter().any(|c| c["id"] == id) {
+            continue;
+        }
+        let count = e.get("playlist_count").and_then(Value::as_u64);
+        out.push(json!({"id": id, "title": title, "kind": "playlist", "count": count}));
+    }
+    out
+}
+
 /// Плейлист из выдачи yt-dlp: `{title, tracks}`, треки — как в поиске, не больше [`PLAYLIST_CAP`].
 pub fn playlist_from_info(service: &str, info: &Value) -> Value {
     let title = str_of(info, "title").unwrap_or("Плейлист").to_owned();
@@ -606,6 +654,44 @@ mod tests {
         assert_eq!(code("soundcloud", "https://soundcloud.com/u/sets"), UNKNOWN_SERVICE);
         let e = classify_playlist_ref("youtube", "нет").unwrap_err();
         assert_eq!(e.message, NOT_PLAYLIST);
+    }
+
+    #[test]
+    fn soundcloud_user_from_link_or_name() {
+        let ok = |s: &str| soundcloud_user(s);
+        assert_eq!(ok("https://soundcloud.com/some-user").as_deref(), Some("some-user"));
+        assert_eq!(ok("soundcloud.com/some_user/likes?si=1").as_deref(), Some("some_user"));
+        assert_eq!(ok("https://m.soundcloud.com/u/sets/s").as_deref(), Some("u"));
+        assert_eq!(ok("  https://WWW.SoundCloud.com/Abc/ ").as_deref(), Some("Abc"));
+        assert_eq!(ok("akkiemi").as_deref(), Some("akkiemi"));
+        assert_eq!(ok("  akkiemi  ").as_deref(), Some("akkiemi"));
+    }
+
+    #[test]
+    fn soundcloud_user_rejects_garbage() {
+        for bad in ["", "   ", "https://soundcloud.com/", "https://youtube.com/u", "bad name", "a?b", "soundcloud.com", "https://evil.example/soundcloud.com/u"] {
+            assert_eq!(soundcloud_user(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn soundcloud_collections_likes_first_then_sets() {
+        let sets = json!({"entries": [
+            {"title": "Mix 1", "url": "https://soundcloud.com/u/sets/mix-1", "playlist_count": 7},
+            {"title": "Mix 1 again", "webpage_url": "https://soundcloud.com/u/sets/mix-1/?si=x"},
+            {"title": "Ссылка на лайки", "url": "https://soundcloud.com/u/likes"},
+            {"title": "Чужое", "url": "https://api.soundcloud.com/playlists/99"},
+            {"url": "https://soundcloud.com/u/sets/no-title"},
+            {"title": "Mix 2", "url": "https://soundcloud.com/u/sets/mix-2"},
+            null,
+        ]});
+        let cols = soundcloud_collections("u", &sets);
+        assert_eq!(cols.len(), 3);
+        assert_eq!(cols[0], json!({"id": "https://soundcloud.com/u/likes", "title": "Лайки", "kind": "likes", "count": null}));
+        assert_eq!(cols[1], json!({"id": "https://soundcloud.com/u/sets/mix-1", "title": "Mix 1", "kind": "playlist", "count": 7}));
+        assert_eq!(cols[2]["id"], "https://soundcloud.com/u/sets/mix-2");
+        assert_eq!(cols[2]["count"], Value::Null);
+        assert_eq!(soundcloud_collections("u", &json!({}))[0]["kind"], "likes");
     }
 
     #[test]

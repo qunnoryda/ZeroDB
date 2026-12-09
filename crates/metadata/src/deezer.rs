@@ -114,6 +114,16 @@ impl Deezer {
         }
     }
 
+    /// Похожие исполнители (связи Deezer: `/artist/{id}/related`), до `limit`.
+    pub fn artist_related(&self, artist_id: u64, limit: u32) -> Result<Vec<DzArtist>> {
+        let url = format!("{BASE}/artist/{artist_id}/related");
+        let limit = limit.to_string();
+        match self.http.get_text(Service::Deezer, &url, &[("limit", limit.as_str())])? {
+            Some(body) => parse_related(&body),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Все релизы исполнителя (до 200), как их отдаёт Deezer.
     pub fn artist_albums(&self, artist_id: u64) -> Result<Vec<DzAlbum>> {
         let url = format!("{BASE}/artist/{artist_id}/albums");
@@ -190,6 +200,11 @@ pub fn parse_list<T: serde::de::DeserializeOwned>(json: &str) -> Result<Vec<T>> 
     }
     let data = v.get("data").cloned().unwrap_or(Value::Array(Vec::new()));
     Ok(serde_json::from_value(data)?)
+}
+
+/// Parse `/artist/{id}/related`: `{"data":[исполнители],"total":n}` (или конверт ошибки).
+pub fn parse_related(json: &str) -> Result<Vec<DzArtist>> {
+    parse_list(json)
 }
 
 /// Parse `/search/album`: альбомы с вложенным `artist.name`.
@@ -335,6 +350,19 @@ mod artist_tests {
         assert_eq!(albums[0].record_type, "album");
         assert_eq!(albums[0].release_date, "2001-03-07");
         assert!(parse_list::<DzAlbum>(r#"{"error":{"code":800,"message":"no data"}}"#).unwrap().is_empty());
+    }
+
+    #[test]
+    fn parses_related_artists() {
+        let related = parse_related(
+            r#"{"data":[{"id":1,"name":"Justice","nb_fan":900000,"type":"artist"},{"id":2,"name":"Stardust"}],"total":2}"#,
+        )
+        .unwrap();
+        assert_eq!(related.len(), 2);
+        assert_eq!(related[0].name, "Justice");
+        assert_eq!(related[1].id, 2);
+        assert!(parse_related(r#"{"error":{"code":800,"message":"no data"}}"#).unwrap().is_empty());
+        assert!(parse_related(r#"{"error":{"code":4,"message":"quota"}}"#).is_err());
     }
 
     #[test]

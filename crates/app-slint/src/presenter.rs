@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use core_model::i18n::{tr, trf, trn};
 use core_model::*;
 use phono_core::{CoreHandle, sanitize_preamp_db};
 use providers::covers::CoverStore;
@@ -11,9 +12,12 @@ use chrono::{DateTime, Datelike, Local};
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
 
 use crate::artwork::{Artwork, Decoded, Target};
-use crate::lyrics::{LyricsMode, caption, current_line_index, lyrics_mode};
+use crate::lyrics::{
+    LyricsMenuAction, LyricsMode, caption, current_line_index, format_offset, lyrics_mode, menu_entries, shifted_position,
+    transliterate,
+};
 use crate::media_controls::{MediaSmtc, Playback, TrackMeta};
-use crate::{AlbumData, AppWindow, ArtistData, CoverSync, HistoryRowData, QueueRowData, SearchItemData, TrackRowData, TransferRowData};
+use crate::{AlbumData, AppWindow, ArtistData, CoverSync, HistoryRowData, LyricsActions, QueueRowData, SearchItemData, TrackRowData, TransferRowData};
 
 mod adapters;
 mod albums_online;
@@ -22,8 +26,12 @@ mod equalizer;
 mod home;
 mod playback;
 mod playlists;
+mod scrobble;
 mod search;
 mod services;
+mod tools;
+mod stats;
+mod smart;
 
 /// Пауза после которой ожидание трека показывает статус (первую секунду индикатора нет).
 const WAIT_STATUS_AFTER: Duration = Duration::from_secs(1);
@@ -159,6 +167,12 @@ pub struct Presenter {
     lyrics_loading_for: Option<RecordingId>,
     /// Таймаут ожидания текста: по истечении показывает «Текст не найден».
     lyrics_timeout: Timer,
+    /// Смещение синхронизации текущей записи, мс (`+` — строки раньше). Хранит ядро.
+    lyrics_offset_ms: i64,
+    /// «Латиница»: кириллица в текстах показывается транслитом (настройка ядра).
+    lyrics_translit: bool,
+    /// Действия пунктов меню «⋯» в порядке показа; собираются при открытии меню.
+    lyrics_menu: Vec<LyricsMenuAction>,
 
     /// Системные медиа-элементы управления (SMTC); `None`, если недоступны.
     media: Option<MediaSmtc>,
@@ -178,6 +192,12 @@ pub struct Presenter {
     /// Адаптеры и аккаунты (presenter/adapters.rs).
     adapters: adapters::AdaptersState,
     eq: equalizer::EqState,
+    /// Фонотека 1.4: порядок, оценки, теги, проверка, копия, перетаскивание (presenter/tools.rs).
+    tools: tools::ToolsState,
+    /// Статистика прослушиваний: период и модели экрана (presenter/stats.rs).
+    stats: stats::StatsState,
+    /// 2.0: умные плейлисты — раздел, экран плейлиста, редактор правил (presenter/smart.rs).
+    smart: smart::SmartState,
 }
 
 impl Presenter {
@@ -243,6 +263,9 @@ impl Presenter {
             lyrics_model: Rc::new(VecModel::default()),
             lyrics_loading_for: None,
             lyrics_timeout: Timer::default(),
+            lyrics_offset_ms: 0,
+            lyrics_translit: false,
+            lyrics_menu: Vec::new(),
             media: None,
             extras: Default::default(),
             services: Default::default(),
@@ -250,6 +273,9 @@ impl Presenter {
             home: home::HomeState::new(ui),
             online_artist: artist_online::OnlineArtistState::new(ui),
             albums_online: albums_online::AlbumsState::new(ui),
+            tools: tools::ToolsState::new(ui),
+            stats: stats::StatsState::new(ui),
+            smart: smart::SmartState::new(ui),
             adapters: adapters::AdaptersState::new(ui),
             eq: equalizer::EqState::new(ui),
         };
@@ -364,6 +390,7 @@ impl Presenter {
             }
             CoreEvent::SourcesState { sources } => self.set_sources(&ui, sources),
             CoreEvent::AdaptersState { adapters } => self.set_adapters(&ui, adapters),
+            CoreEvent::Scrobble(s) => self.set_scrobble(&ui, s),
             CoreEvent::Online(e) => self.on_online_event(&ui, e),
             CoreEvent::AdapterCollections { adapter_id, service, result } => {
                 self.svc_import_collections(&ui, &adapter_id, &service, result);
@@ -371,7 +398,7 @@ impl Presenter {
             CoreEvent::AdapterImport { state, .. } => self.svc_import_state(&ui, state),
             CoreEvent::SubsonicFormTested { result } => match result {
                 Ok(()) => {
-                    ui.set_sub_status_text("Соединение есть".into());
+                    ui.set_sub_status_text(tr("Соединение есть").into());
                     ui.set_sub_status_kind(2);
                 }
                 Err(message) => {
@@ -387,9 +414,9 @@ impl Presenter {
             CoreEvent::Library(LibraryEvent::ScanProgress { scanned, added, removed, done, .. }) => {
                 ui.set_scanning(!done);
                 let text = if done {
-                    format!("Готово: проверено {scanned}, обновлено {added}, удалено {removed}")
+                    trf("Готово: проверено {}, обновлено {}, удалено {}", &[&scanned, &added, &removed])
                 } else {
-                    format!("Сканирование… обновлено {added}")
+                    trf("Сканирование… обновлено {}", &[&added])
                 };
                 ui.set_scan_status(text.into());
             }
@@ -413,11 +440,27 @@ impl Presenter {
                 }
             }
             CoreEvent::Library(LibraryEvent::Lyrics { recording_id, lyrics }) => self.set_lyrics(&ui, recording_id, lyrics),
+            CoreEvent::Library(LibraryEvent::LyricsPrefs { transliterate }) => {
+                self.lyrics_translit = transliterate;
+                self.refresh_lyrics(&ui);
+            }
             CoreEvent::Library(LibraryEvent::CoverUpdated { recording_id, cover_key }) => {
                 self.cover_updated(&ui, recording_id, CoverKey(cover_key));
             }
+            CoreEvent::Library(LibraryEvent::LibraryPrefs { sort, watch_folders }) => {
+                self.apply_library_prefs(&ui, sort, watch_folders);
+            }
+            CoreEvent::Library(LibraryEvent::TagInfo { recording_ids, fields, editable }) => {
+                self.on_tag_info(&ui, recording_ids, fields, editable);
+            }
+            CoreEvent::Library(LibraryEvent::TagsWritten { written, errors }) => self.on_tags_written(&ui, written, errors),
+            CoreEvent::Library(LibraryEvent::Problems { duplicates, broken }) => self.on_problems(&ui, duplicates, broken),
+            CoreEvent::Library(LibraryEvent::Stats { period, summary }) => self.apply_stats(&ui, period, summary),
+            CoreEvent::Home(e) => self.apply_home(&ui, e),
+            CoreEvent::Library(LibraryEvent::BackupDone { message }) => ui.set_backup_status(message.into()),
             CoreEvent::Error { message } => ui.set_error_text(message.into()),
             CoreEvent::Playlist(e) => self.apply_playlist(&ui, e),
+            CoreEvent::Smart(e) => self.on_smart_event(&ui, e),
         }
         self.sync_media();
     }
@@ -539,7 +582,7 @@ impl Presenter {
         };
         // Источник для бейджа: у сетевого трека — провайдер из строки очереди.
         let source = match (track, self.active_recording) {
-            (Some(_), _) => "Локально".to_string(),
+            (Some(_), _) => tr("Локально"),
             (None, Some(rec)) => self
                 .queue_rows
                 .iter()
@@ -553,16 +596,16 @@ impl Presenter {
         match (track, &remote) {
             (Some(t), _) => {
                 ui.set_now_title(t.title.clone().into());
-                ui.set_now_artist(t.artist.clone().into());
+                ui.set_now_artist(artist_label(&t.artist).into());
                 ui.set_now_favorite(t.is_favorite);
             }
             (None, Some((title, artist, _))) => {
                 ui.set_now_title(title.clone().into());
-                ui.set_now_artist(artist.clone().into());
+                ui.set_now_artist(artist_label(artist).into());
                 ui.set_now_favorite(remote_favorite);
             }
             (None, None) => {
-                let title = if self.active_recording.is_some() { "Загрузка…" } else { "Ничего не играет" };
+                let title = if self.active_recording.is_some() { tr("Загрузка…") } else { tr("Ничего не играет") };
                 ui.set_now_title(title.into());
                 ui.set_now_artist("".into());
                 ui.set_now_favorite(false);
@@ -624,7 +667,7 @@ impl Presenter {
         TrackRowData {
             recording_id: t.recording_id.0 as i32,
             title: t.title.clone().into(),
-            artist: t.artist.clone().into(),
+            artist: artist_label(&t.artist).into(),
             album: t.album.clone().into(),
             duration: format_duration(t.duration_ms.map(u64::from)).into(),
             cover: Image::default(),
@@ -632,14 +675,16 @@ impl Presenter {
             favorite: t.is_favorite,
             playing: Some(t.recording_id) == self.active_recording,
             // строки фонотеки — локальные файлы; офлайн-признака у LibraryTrackRow нет
-            source: t.source.clone().unwrap_or_else(|| "Локально".into()).into(),
+            source: t.source.clone().unwrap_or_else(|| tr("Локально")).into(),
             offline: false,
+            rating: i32::from(t.rating),
         }
     }
 
     fn set_tracks(&mut self, ui: &AppWindow, total: u32, rows: Vec<LibraryTrackRow>) {
         self.artwork.forget_targets(|t| matches!(t, Target::Track(_) | Target::Album(_)));
         self.tracks = rows;
+        tools::sort_tracks(&mut self.tracks, self.tools.sort);
         self.track_index = self.tracks.iter().enumerate().map(|(i, t)| (t.recording_id.0, i)).collect();
         let data: Vec<_> = self.tracks.iter().map(|t| self.track_row(t)).collect();
         self.tracks_model.set_vec(data);
@@ -676,12 +721,20 @@ impl Presenter {
                 a.cover_key = t.cover_key.clone();
             }
         }
+        // Треки альбома — по диску и номеру, какой бы порядок ни был у списка «Треки».
+        for a in &mut albums {
+            let tracks = &self.tracks;
+            a.tracks.sort_by_cached_key(|&i| {
+                let t = &tracks[i];
+                (t.disc_no, t.track_no, t.title.to_lowercase())
+            });
+        }
         albums.sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()).then(a.title.cmp(&b.title)));
         let data: Vec<_> = albums
             .iter()
             .map(|a| AlbumData {
                 title: a.title.clone().into(),
-                artist: a.artist.clone().into(),
+                artist: artist_label(&a.artist).into(),
                 track_count: a.tracks.len() as i32,
                 year: SharedString::new(),
                 cover: Image::default(),
@@ -730,7 +783,7 @@ impl Presenter {
             .map(|(i, h)| HistoryRowData {
                 recording_id: h.track.recording_id.0 as i32,
                 title: h.track.title.clone().into(),
-                artist: h.track.artist.clone().into(),
+                artist: artist_label(&h.track.artist).into(),
                 duration: format_duration(h.track.duration_ms.map(u64::from)).into(),
                 day: {
                     let day = history_day(h.played_at_ms, now);
@@ -762,7 +815,7 @@ impl Presenter {
             .map(|r| QueueRowData {
                 entry_id: r.entry_id.0 as i32,
                 title: r.title.clone().into(),
-                artist: r.artist.clone().into(),
+                artist: artist_label(&r.artist).into(),
                 duration: format_duration(r.duration_ms.map(u64::from)).into(),
                 cover: Image::default(),
                 has_cover: false,
@@ -1100,32 +1153,32 @@ impl Presenter {
             }
         } else {
             if tab == 0 && !self.search_ui.artists.is_empty() {
-                push_search_header(&mut items, &mut meta, &mut covers, "Исполнители");
+                push_search_header(&mut items, &mut meta, &mut covers, &tr("Исполнители"));
                 items.push(SearchItemData { kind: 3, ..Default::default() });
                 meta.push(SearchMeta::Strip);
                 covers.push(None);
             }
             if tab == 0 && !self.albums_online.hits.is_empty() {
-                push_search_header(&mut items, &mut meta, &mut covers, "Альбомы");
+                push_search_header(&mut items, &mut meta, &mut covers, &tr("Альбомы"));
                 items.push(SearchItemData { kind: 5, ..Default::default() });
                 meta.push(SearchMeta::AlbumStrip);
                 covers.push(None);
             }
             if !local.is_empty() {
-                push_search_header(&mut items, &mut meta, &mut covers, "Треки");
+                push_search_header(&mut items, &mut meta, &mut covers, &tr("Треки"));
                 for r in &local {
-                    self.push_search_record(&mut items, &mut meta, &mut covers, r, "Локально", false, active);
+                    self.push_search_record(&mut items, &mut meta, &mut covers, r, &tr("Локально"), false, active);
                 }
             }
             if !remote.is_empty() {
-                push_search_header(&mut items, &mut meta, &mut covers, "Из источников");
+                push_search_header(&mut items, &mut meta, &mut covers, &tr("Из источников"));
                 for (label, r) in &remote {
                     self.push_search_record(&mut items, &mut meta, &mut covers, r, label, true, active);
                 }
             }
         }
 
-        let banner = self.search_warnings.first().map(|w| format!("Источник {} не ответил — повторить", w.provider_name));
+        let banner = self.search_warnings.first().map(|w| trf("Источник {} не ответил — повторить", &[&w.provider_name]));
         self.sync_search_items(items, meta, covers);
         let pending = self.search_ui.pending_text();
         let searching = self.search_ui.searching;
@@ -1198,7 +1251,7 @@ impl Presenter {
             kind: 0,
             recording_id: rec.0 as i32,
             title: r.title.clone().into(),
-            artist: r.artist.clone().into(),
+            artist: artist_label(&r.artist).into(),
             album: r.album.clone().into(),
             duration: format_duration(r.duration_ms.map(u64::from)).into(),
             source: source.into(),
@@ -1237,7 +1290,7 @@ impl Presenter {
         if let Some(q) = self.queue_rows.iter().find(|q| q.recording_id == rec) {
             return q.title.clone();
         }
-        format!("Трек {}", rec.0)
+        trf("Трек {}", &[&rec.0])
     }
 
     /// Список загрузок: индикатор (количество и средний %), строки с фазой и отменой.
@@ -1335,7 +1388,7 @@ impl Presenter {
         }
         let text = match self.pending_transfer.and_then(|id| self.transfers.iter().find(|t| t.transfer_id == id)) {
             Some(t) => transfer_phase_label(t.phase, t.received_bytes, t.total_bytes),
-            None => "Подготовка…".to_string(),
+            None => tr("Подготовка…"),
         };
         ui.set_wait_text(text.into());
         ui.set_wait_offer(elapsed >= WAIT_OFFER_AFTER);
@@ -1371,7 +1424,7 @@ impl Presenter {
             None => {
                 self.request_details(rec);
                 if let Some(ui) = self.ui() {
-                    ui.set_error_text("Другой копии пока нет: проверяем источники".into());
+                    ui.set_error_text(tr("Другой копии пока нет: проверяем источники").into());
                 }
             }
         }
@@ -1400,7 +1453,7 @@ impl Presenter {
                 }
             }
             None => {
-                ui.set_sub_status_text("Не настроен".into());
+                ui.set_sub_status_text(tr("Не настроен").into());
                 ui.set_sub_status_kind(0);
                 ui.set_sub_enabled(false);
             }
@@ -1414,7 +1467,7 @@ impl Presenter {
                 ui.set_jam_enabled(s.enabled);
             }
             None => {
-                ui.set_jam_status_text("Не настроен".into());
+                ui.set_jam_status_text(tr("Не настроен").into());
                 ui.set_jam_status_kind(0);
                 ui.set_jam_enabled(false);
             }
@@ -1427,7 +1480,7 @@ impl Presenter {
                 ui.set_ia_enabled(s.enabled);
             }
             None => {
-                ui.set_ia_status_text("Выключен".into());
+                ui.set_ia_status_text(tr("Выключен").into());
                 ui.set_ia_status_kind(1);
                 ui.set_ia_enabled(false);
             }
@@ -1440,7 +1493,7 @@ impl Presenter {
                 ui.set_au_enabled(s.enabled);
             }
             None => {
-                ui.set_au_status_text("Выключен".into());
+                ui.set_au_status_text(tr("Выключен").into());
                 ui.set_au_status_kind(1);
                 ui.set_au_enabled(false);
             }
@@ -1464,7 +1517,7 @@ impl Presenter {
     /// «Проверить»: сервер проверяется по данным формы, без сохранения. Пустой пароль — сохранённый.
     pub fn sub_test(&self, address: String, login: String, password: String) {
         if let Some(ui) = self.ui() {
-            ui.set_sub_status_text("Проверяем…".into());
+            ui.set_sub_status_text(tr("Проверяем…").into());
             ui.set_sub_status_kind(3);
         }
         self.core.send(UiCommand::Sources(SourcesCommand::TestSubsonicForm {
@@ -1610,9 +1663,12 @@ impl Presenter {
             Target::ArtistTrack(i) => self.artist_tracks.get(i)?.cover_key.clone(),
             Target::ArtistHeader => self.artist_cover_key.clone(),
             Target::PlaylistTile(_) | Target::PlaylistTrack(_) | Target::PlaylistCover(_) => self.playlist_target_key(t),
-            Target::HomePlaylist(_) | Target::HomeArtist(_) | Target::HomeLiked(_) | Target::HomeRecent(_) => {
-                self.home_target_key(t)
-            }
+            Target::HomePlaylist(_)
+            | Target::HomeArtist(_)
+            | Target::HomeLiked(_)
+            | Target::HomeRecent(_)
+            | Target::HomeRelease(_)
+            | Target::HomeForgotten(_) => self.home_target_key(t),
             Target::SearchTile(i) => self.search_tile_key(i),
             Target::SearchAlbumTile(i) => self.album_tile_key(i),
             Target::SavedAlbum(i) => self.saved_album_key(i),
@@ -1701,9 +1757,12 @@ impl Presenter {
                 }
             }
             Target::PlaylistTile(_) | Target::PlaylistCover(_) | Target::PlaylistTrack(_) => self.set_playlist_image(t, img, has),
-            Target::HomePlaylist(_) | Target::HomeArtist(_) | Target::HomeLiked(_) | Target::HomeRecent(_) => {
-                self.set_home_image(t, img, has)
-            }
+            Target::HomePlaylist(_)
+            | Target::HomeArtist(_)
+            | Target::HomeLiked(_)
+            | Target::HomeRecent(_)
+            | Target::HomeRelease(_)
+            | Target::HomeForgotten(_) => self.set_home_image(t, img, has),
             Target::SearchTile(i) => self.set_search_tile_image(i, img, has),
             Target::SearchAlbumTile(i) => self.set_album_tile_image(i, img, has),
             Target::SavedAlbum(i) => self.set_saved_album_image(i, img, has),
@@ -1755,7 +1814,7 @@ impl Presenter {
         ui.set_album_title(a.title.clone().into());
         ui.set_album_artist(a.artist.clone().into());
         let minutes = a.duration_ms / 60_000;
-        ui.set_album_meta(format!("{} · {} мин", tracks_word(a.tracks.len()), minutes).into());
+        ui.set_album_meta(trf("{} · {} мин", &[&tracks_word(a.tracks.len()), &minutes]).into());
         let rows: Vec<_> = a.tracks.iter().map(|&i| self.track_row(&self.tracks[i])).collect();
         self.album_tracks_model.set_vec(rows);
         self.album_cover_key = a.cover_key.clone();
@@ -1787,7 +1846,7 @@ impl Presenter {
         let data: Vec<ArtistData> = rows
             .iter()
             .map(|a| ArtistData {
-                name: a.name.clone().into(),
+                name: artist_label(&a.name).into(),
                 summary: artist_counts(a.album_count as usize, a.track_count as usize).into(),
                 cover: Image::default(),
                 has_cover: false,
@@ -1801,6 +1860,8 @@ impl Presenter {
     /// Строка «Исполнители» (или страница): открываем сразу, данные придут от ядра (`ArtistDetail`).
     pub fn open_artist(&mut self, name: String) {
         let Some(ui) = self.ui() else { return };
+        // На экране заглушка переведена, а в базе хранится по-русски.
+        let name = if name == tr("Неизвестный исполнитель") { "Неизвестный исполнитель".to_string() } else { name };
         self.artist_name = Some(name.clone());
         self.set_artist_detail(&ui, Vec::new(), Vec::new());
         self.request_artist_online(&ui, &name);
@@ -1812,7 +1873,7 @@ impl Presenter {
             matches!(t, Target::ArtistAlbum(_) | Target::ArtistTrack(_) | Target::ArtistHeader)
         });
         let name = self.artist_name.clone().unwrap_or_default();
-        ui.set_artist_name(name.clone().into());
+        ui.set_artist_name(artist_label(&name).into());
         // Как в списке исполнителей: группа «Без альбома» (пустое название) альбомом не считается.
         let real_albums = albums.iter().filter(|a| !a.title.trim().is_empty()).count();
         ui.set_artist_meta(artist_counts(real_albums, tracks.len()).into());
@@ -2012,20 +2073,26 @@ impl Presenter {
         };
         let mode = self.lyrics_wait_mode(ui, base);
         let data = self.cached_lyrics().and_then(|d| d.as_ref());
+        // «Латиница»: строки и обычный текст показываем транслитом (подписи источника не трогаем)
+        let translit = self.lyrics_translit;
+        let show = |s: &str| if translit { transliterate(s) } else { s.to_owned() };
         let (times, lines): (Vec<u64>, Vec<SharedString>) = match (mode, data) {
             (LyricsMode::Synced, Some(d)) => {
-                d.synced.iter().map(|l| (l.time_ms, SharedString::from(l.text.as_str()))).unzip()
+                d.synced.iter().map(|l| (l.time_ms, SharedString::from(show(&l.text)))).unzip()
             }
             _ => (Vec::new(), Vec::new()),
         };
         let plain = match (mode, data) {
-            (LyricsMode::Plain, Some(d)) => d.plain.clone().unwrap_or_default(),
+            (LyricsMode::Plain, Some(d)) => show(d.plain.as_deref().unwrap_or_default()),
             _ => String::new(),
         };
         let caption_text = match (mode, data) {
             (LyricsMode::Synced | LyricsMode::Plain, Some(d)) => caption(&d.source),
             _ => String::new(),
         };
+        let offset = data.map_or(0, |d| d.offset_ms);
+        self.lyrics_offset_ms = offset;
+        ui.global::<LyricsActions>().set_offset_text(if offset == 0 { String::new() } else { format_offset(offset) }.into());
         self.lyrics_times = times;
         self.lyrics_model.set_vec(lines);
         self.lyrics_index = -1;
@@ -2073,8 +2140,84 @@ impl Presenter {
         }
     }
 
+    /// Кнопки «−0,5 с» / «+0,5 с»: сдвиг текста относительно звука для текущей записи.
+    pub fn lyrics_offset_step(&mut self, delta_ms: i32) {
+        let Some(ui) = self.ui() else { return };
+        self.lyrics_set_offset(&ui, self.lyrics_offset_ms + i64::from(delta_ms));
+    }
+
+    /// Нажали на смещение «+1,0 с»: возвращаем 0.
+    pub fn lyrics_offset_reset(&mut self) {
+        if let Some(ui) = self.ui() {
+            self.lyrics_set_offset(&ui, 0);
+        }
+    }
+
+    /// Смещение для текущей записи: UI, кеш текста и ядро (сохранение в kv_settings).
+    fn lyrics_set_offset(&mut self, ui: &AppWindow, offset_ms: i64) {
+        let Some(id) = self.active_recording else { return };
+        // тот же предел, что в ядре (`service::lyrics`)
+        let offset_ms = offset_ms.clamp(-60_000, 60_000);
+        self.lyrics_offset_ms = offset_ms;
+        if let Some((_, Some(d))) = self.lyrics_cache.iter_mut().find(|(r, _)| *r == id) {
+            d.offset_ms = offset_ms;
+        }
+        self.core.send(UiCommand::Library(LibraryCommand::SetLyricsOffset { recording_id: id, offset_ms }));
+        self.refresh_lyrics(ui);
+    }
+
+    /// Меню «⋯» открывается: пункты собираем заново (сеть и «Латиница» могли измениться).
+    pub fn lyrics_menu_open(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let entries = menu_entries(ui.get_online_metadata(), self.lyrics_translit);
+        self.lyrics_menu = entries.iter().map(|(_, action)| *action).collect();
+        let labels: Vec<SharedString> = entries.into_iter().map(|(label, _)| SharedString::from(label)).collect();
+        ui.global::<LyricsActions>().set_menu_items(ModelRc::new(VecModel::from(labels)));
+    }
+
+    /// Пункт меню с номером `index` (как в `lyrics_menu_open`).
+    pub fn lyrics_menu_pick(&mut self, index: i32) {
+        let Some(action) = usize::try_from(index).ok().and_then(|i| self.lyrics_menu.get(i)).copied() else { return };
+        match action {
+            LyricsMenuAction::Search(provider) => {
+                if let Some(id) = self.active_recording {
+                    self.core.send(UiCommand::Library(LibraryCommand::SearchLyrics { recording_id: id, provider }));
+                }
+            }
+            LyricsMenuAction::Translit => self.lyrics_toggle_translit(),
+            LyricsMenuAction::PasteOwn => {
+                if let Some(ui) = self.ui() {
+                    ui.global::<LyricsActions>().set_paste_open(true);
+                }
+            }
+            LyricsMenuAction::Reset => self.lyrics_reset(),
+        }
+    }
+
+    fn lyrics_toggle_translit(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        self.lyrics_translit = !self.lyrics_translit;
+        self.core.send(UiCommand::Library(LibraryCommand::SetLyricsTransliterate { enabled: self.lyrics_translit }));
+        self.refresh_lyrics(&ui);
+    }
+
+    /// «Сбросить»: текст убираем из кеша (экран ждёт новый) и ядро ищет заново.
+    fn lyrics_reset(&mut self) {
+        let (Some(ui), Some(id)) = (self.ui(), self.active_recording) else { return };
+        self.lyrics_cache.retain(|(r, _)| *r != id);
+        self.core.send(UiCommand::Library(LibraryCommand::ResetLyrics { recording_id: id }));
+        self.refresh_lyrics(&ui);
+    }
+
+    /// Окно «Свой текст»: отправляем текст текущей записи. Ядро разбирает LRC сам.
+    pub fn lyrics_paste_save(&mut self, text: String) {
+        let Some(id) = self.active_recording else { return };
+        self.core.send(UiCommand::Library(LibraryCommand::SetLyricsManual { recording_id: id, text }));
+    }
+
     fn set_lyrics_index(&mut self, ui: &AppWindow, position_ms: u64) {
-        let index = current_line_index(&self.lyrics_times, position_ms).map_or(-1, |i| i as i32);
+        let index = current_line_index(&self.lyrics_times, shifted_position(position_ms, self.lyrics_offset_ms))
+            .map_or(-1, |i| i as i32);
         if index != self.lyrics_index {
             self.lyrics_index = index;
             let (start, end) = line_bounds(&self.lyrics_times, index);
@@ -2408,19 +2551,19 @@ impl Presenter {
 /// Подпись источника в бейдже и заголовке копий.
 fn provider_label(p: &ProviderId) -> String {
     match p {
-        ProviderId::LocalLibrary => "Локально".into(),
+        ProviderId::LocalLibrary => tr("Локально"),
         ProviderId::OpenSubsonic { .. } => "Navidrome".into(),
         ProviderId::Jamendo => "Jamendo".into(),
         ProviderId::InternetArchive => "Internet Archive".into(),
         ProviderId::Audius => "Audius".into(),
         ProviderId::ExternalAdapter { .. } => service_label(p),
-        ProviderId::ImportedPlaylist { .. } => "Импорт".into(),
+        ProviderId::ImportedPlaylist { .. } => tr("Импорт"),
     }
 }
 
 /// Название сервиса адаптера по его id: «YouTube», «SoundCloud», «Deezer», иначе id с заглавной буквы.
 fn service_label(p: &ProviderId) -> String {
-    let Some((_, service)) = split_adapter_provider(p) else { return "Адаптер".into() };
+    let Some((_, service)) = split_adapter_provider(p) else { return tr("Адаптер") };
     match service {
         "youtube" => "YouTube".into(),
         "soundcloud" => "SoundCloud".into(),
@@ -2466,14 +2609,14 @@ fn now_format_label(c: &CandidateDetails) -> String {
         parts.push(codec.to_uppercase());
     }
     if let Some(kbps) = c.bitrate_kbps.filter(|&b| b > 0) {
-        parts.push(format!("{kbps} кбит/с"));
+        parts.push(trf("{} кбит/с", &[&kbps]));
     }
     if let Some(hz) = c.sample_rate_hz.filter(|&h| h > 0) {
         if hz.is_multiple_of(1000) {
-            parts.push(format!("{} кГц", hz / 1000));
+            parts.push(trf("{} кГц", &[&(hz / 1000)]));
         } else {
             let khz = format!("{:.1}", f64::from(hz) / 1000.0).replace('.', ",");
-            parts.push(format!("{khz} кГц"));
+            parts.push(trf("{} кГц", &[&khz]));
         }
     }
     parts.join(" · ")
@@ -2485,30 +2628,30 @@ fn copy_detail(c: &CandidateDetails) -> String {
         parts.push(codec.to_uppercase());
     }
     if let Some(kbps) = c.bitrate_kbps {
-        parts.push(format!("{kbps} кбит/с"));
+        parts.push(trf("{} кбит/с", &[&kbps]));
     }
     if let Some(hz) = c.sample_rate_hz {
-        parts.push(format!("{:.1} кГц", f64::from(hz) / 1000.0));
+        parts.push(trf("{} кГц", &[&format!("{:.1}", f64::from(hz) / 1000.0)]));
     }
     parts.join(" · ")
 }
 
 fn copy_status(c: &CandidateDetails) -> String {
     match &c.local_copy {
-        LocalCopyState::LocalLibrary { .. } => "Локально".into(),
-        LocalCopyState::PinnedOffline { .. } => "Офлайн".into(),
-        LocalCopyState::CachedEphemeral { .. } => "В кеше".into(),
+        LocalCopyState::LocalLibrary { .. } => tr("Локально"),
+        LocalCopyState::PinnedOffline { .. } => tr("Офлайн"),
+        LocalCopyState::CachedEphemeral { .. } => tr("В кеше"),
         LocalCopyState::TransferActive { phase, received_bytes, total_bytes, .. } => {
             transfer_phase_label(*phase, *received_bytes, *total_bytes)
         }
-        LocalCopyState::CorruptedOrMissing => "Файл недоступен".into(),
+        LocalCopyState::CorruptedOrMissing => tr("Файл недоступен"),
         LocalCopyState::NotCached => match &c.source_availability {
-            SourceAvailability::LocalDirect => "Локально".into(),
-            SourceAvailability::Downloadable { .. } => "Можно скачать".into(),
-            SourceAvailability::StreamOnly { .. } => "Только слушать".into(),
+            SourceAvailability::LocalDirect => tr("Локально"),
+            SourceAvailability::Downloadable { .. } => tr("Можно скачать"),
+            SourceAvailability::StreamOnly { .. } => tr("Только слушать"),
             SourceAvailability::Unavailable { reason, .. } => {
                 let text = reason_label(*reason);
-                if text.is_empty() { "Недоступно".into() } else { text.into() }
+                if text.is_empty() { tr("Недоступно") } else { text }
             }
         },
     }
@@ -2517,49 +2660,49 @@ fn copy_status(c: &CandidateDetails) -> String {
 /// Фаза загрузки для подписи: «В очереди», «Загрузка 40%», «Проверяем файл», «Готово», «Ошибка».
 fn transfer_phase_label(phase: TransferPhase, received: u64, total: Option<u64>) -> String {
     match phase {
-        TransferPhase::Queued => "В очереди".into(),
+        TransferPhase::Queued => tr("В очереди"),
         TransferPhase::Downloading => match total {
-            Some(t) if t > 0 => format!("Загрузка {}%", (received.saturating_mul(100) / t).min(100)),
-            _ => format!("Загрузка {} МБ", received / 1_048_576),
+            Some(t) if t > 0 => trf("Загрузка {}%", &[&(received.saturating_mul(100) / t).min(100)]),
+            _ => trf("Загрузка {} МБ", &[&(received / 1_048_576)]),
         },
-        TransferPhase::Verifying => "Проверяем файл".into(),
-        TransferPhase::Ready => "Готово".into(),
-        TransferPhase::Cancelled => "Отменено".into(),
-        TransferPhase::Failed => "Ошибка".into(),
+        TransferPhase::Verifying => tr("Проверяем файл"),
+        TransferPhase::Ready => tr("Готово"),
+        TransferPhase::Cancelled => tr("Отменено"),
+        TransferPhase::Failed => tr("Ошибка"),
     }
 }
 
 /// Причина для пользователя (пустая строка — причины нет).
-fn reason_label(reason: ReasonCode) -> &'static str {
+fn reason_label(reason: ReasonCode) -> String {
     match reason {
-        ReasonCode::Ok => "",
-        ReasonCode::MetadataOnlyNoAudio => "Нет аудиофайла",
-        ReasonCode::MissingLocalFile => "Файл не найден",
-        ReasonCode::OfflineModeNoNetwork => "Нет сети",
-        ReasonCode::AuthRequired => "Нужен вход на сервер",
-        ReasonCode::SourceForbidsDownload => "Источник запрещает скачивание",
-        ReasonCode::DrmProtected => "Защищено DRM",
-        ReasonCode::GeoBlocked => "Недоступно в вашем регионе",
-        ReasonCode::AdapterDisabled => "Адаптер выключен",
-        ReasonCode::AdapterCrashed => "Адаптер недоступен",
-        ReasonCode::CacheLimitExceeded => "Нет места в кеше",
-        ReasonCode::LocalStorageError => "Ошибка записи файла в кеш",
-        ReasonCode::NetworkTimeout => "Таймаут сети",
-        ReasonCode::NetworkError => "Ошибка сети",
-        ReasonCode::CorruptedAudio => "Файл повреждён",
-        ReasonCode::UnsupportedFormat => "Формат не поддерживается",
+        ReasonCode::Ok => String::new(),
+        ReasonCode::MetadataOnlyNoAudio => tr("Нет аудиофайла"),
+        ReasonCode::MissingLocalFile => tr("Файл не найден"),
+        ReasonCode::OfflineModeNoNetwork => tr("Нет сети"),
+        ReasonCode::AuthRequired => tr("Нужен вход на сервер"),
+        ReasonCode::SourceForbidsDownload => tr("Источник запрещает скачивание"),
+        ReasonCode::DrmProtected => tr("Защищено DRM"),
+        ReasonCode::GeoBlocked => tr("Недоступно в вашем регионе"),
+        ReasonCode::AdapterDisabled => tr("Адаптер выключен"),
+        ReasonCode::AdapterCrashed => tr("Адаптер недоступен"),
+        ReasonCode::CacheLimitExceeded => tr("Нет места в кеше"),
+        ReasonCode::LocalStorageError => tr("Ошибка записи файла в кеш"),
+        ReasonCode::NetworkTimeout => tr("Таймаут сети"),
+        ReasonCode::NetworkError => tr("Ошибка сети"),
+        ReasonCode::CorruptedAudio => tr("Файл повреждён"),
+        ReasonCode::UnsupportedFormat => tr("Формат не поддерживается"),
     }
 }
 
 /// Статус источника для настроек: (текст, вид 0–4).
 fn source_status_text(s: &SourceState) -> (String, i32) {
     match &s.status {
-        SourceStatus::NotConfigured => ("Не настроен".into(), 0),
-        SourceStatus::Disabled => ("Выключен".into(), 1),
-        SourceStatus::Ok if s.enabled => ("Работает".into(), 2),
-        SourceStatus::Ok => ("Выключен".into(), 1),
-        SourceStatus::Testing => ("Проверка…".into(), 3),
-        SourceStatus::Error(e) => (format!("Ошибка: {e}"), 4),
+        SourceStatus::NotConfigured => (tr("Не настроен"), 0),
+        SourceStatus::Disabled => (tr("Выключен"), 1),
+        SourceStatus::Ok if s.enabled => (tr("Работает"), 2),
+        SourceStatus::Ok => (tr("Выключен"), 1),
+        SourceStatus::Testing => (tr("Проверка…"), 3),
+        SourceStatus::Error(e) => (trf("Ошибка: {}", &[&e]), 4),
     }
 }
 
@@ -2629,7 +2772,7 @@ pub fn format_preamp_db(db: f32) -> String {
     } else {
         ""
     };
-    format!("{sign}{} дБ", rounded.abs()).replace('.', ",")
+    trf("{}{} дБ", &[&sign, &rounded.abs()]).replace('.', ",")
 }
 
 fn is_dark(ui: &AppWindow) -> bool {
@@ -2652,22 +2795,38 @@ fn mix(a: u32, b: u32, k: f32) -> Color {
     Color::from_rgb_u8(ch(16), ch(8), ch(0))
 }
 
+/// Название месяца в родительном падеже («декабря»), индекс 0 — январь.
+fn month_genitive(m0: usize) -> String {
+    match m0 {
+        0 => tr("января"),
+        1 => tr("февраля"),
+        2 => tr("марта"),
+        3 => tr("апреля"),
+        4 => tr("мая"),
+        5 => tr("июня"),
+        6 => tr("июля"),
+        7 => tr("августа"),
+        8 => tr("сентября"),
+        9 => tr("октября"),
+        10 => tr("ноября"),
+        _ => tr("декабря"),
+    }
+}
+
 /// Подпись времени прослушивания: «сегодня 14:05», «вчера 21:40», «3 дек 18:12»; для прошлых лет — с годом.
 /// Заголовок дня истории: «Сегодня», «Вчера», «3 декабря», «3 декабря 2025».
 pub fn history_day(played_at_ms: i64, now: DateTime<Local>) -> String {
-    const MONTHS: [&str; 12] =
-        ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
     let Some(utc) = DateTime::from_timestamp_millis(played_at_ms) else { return String::new() };
     let day = utc.with_timezone(&Local).date_naive();
     let today = now.date_naive();
     if day == today {
-        "Сегодня".into()
+        tr("Сегодня")
     } else if Some(day) == today.pred_opt() {
-        "Вчера".into()
+        tr("Вчера")
     } else if day.year() == today.year() {
-        format!("{} {}", day.day(), MONTHS[day.month0() as usize])
+        format!("{} {}", day.day(), month_genitive(day.month0() as usize))
     } else {
-        format!("{} {} {}", day.day(), MONTHS[day.month0() as usize], day.year())
+        format!("{} {} {}", day.day(), month_genitive(day.month0() as usize), day.year())
     }
 }
 
@@ -2677,7 +2836,7 @@ pub fn history_when(h: &HistoryEntry, _now: DateTime<Local>) -> String {
     let time = utc.with_timezone(&Local).format("%H:%M").to_string();
     let mut out = match h.track.duration_ms {
         Some(d) if !h.completed && h.listened_ms > 0 && h.listened_ms < u64::from(d) => {
-            format!("{time} · {} из {}", format_duration(Some(h.listened_ms)), format_duration(Some(u64::from(d))))
+            trf("{} · {} из {}", &[&time, &format_duration(Some(h.listened_ms)), &format_duration(Some(u64::from(d)))])
         }
         _ => time,
     };
@@ -2703,21 +2862,12 @@ pub fn format_duration(ms: Option<u64>) -> String {
     }
 }
 
-/// Русская форма слова по числу: 1 трек / 2 трека / 5 треков; 11 треков, 21 трек.
-fn ru_plural(n: usize, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
-    match (n % 10, n % 100) {
-        (1, x) if x != 11 => one,
-        (2..=4, x) if !(12..=14).contains(&x) => few,
-        _ => many,
-    }
-}
-
 fn tracks_word(n: usize) -> String {
-    format!("{n} {}", ru_plural(n, "трек", "трека", "треков"))
+    trn(n as i64, "{n} трек", "{n} трека", "{n} треков")
 }
 
 fn albums_word(n: usize) -> String {
-    format!("{n} {}", ru_plural(n, "альбом", "альбома", "альбомов"))
+    trn(n as i64, "{n} альбом", "{n} альбома", "{n} альбомов")
 }
 
 /// Подпись счётчиков исполнителя: «2 альбома · 14 треков».
@@ -2727,7 +2877,7 @@ pub fn artist_counts(albums: usize, tracks: usize) -> String {
 
 /// Альбом без названия (пустой тег) показывается как «Без альбома».
 fn album_title_or_placeholder(title: &str) -> String {
-    if title.is_empty() { "Без альбома".to_string() } else { title.to_string() }
+    if title.is_empty() { tr("Без альбома") } else { title.to_string() }
 }
 
 /// Подложка: доминантный цвет обложки, смешанный с фоном (k = 0,80 светлая, 0,70 тёмная).
@@ -2832,4 +2982,10 @@ mod tests {
         assert_eq!(album_title_or_placeholder(""), "Без альбома");
         assert_eq!(album_title_or_placeholder("Kind of Blue"), "Kind of Blue");
     }
+}
+
+/// Имя исполнителя для показа: заглушка «Неизвестный исполнитель» хранится в базе по-русски
+/// (по ней группируют), переводим её только на экране.
+pub(crate) fn artist_label(name: &str) -> String {
+    if name == "Неизвестный исполнитель" { tr("Неизвестный исполнитель") } else { name.to_string() }
 }

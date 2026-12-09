@@ -43,6 +43,9 @@ pub enum Target {
     HomeArtist(usize),
     HomeLiked(usize),
     HomeRecent(usize),
+    /// «Главная» 2.0: обложка нового релиза и строки «Давно не слушали» (256 px).
+    HomeRelease(usize),
+    HomeForgotten(usize),
     /// Плитка исполнителя на вкладке «Всё» экрана поиска (128 px).
     SearchTile(usize),
     /// Плитка альбома на вкладке «Всё» экрана поиска (256 px).

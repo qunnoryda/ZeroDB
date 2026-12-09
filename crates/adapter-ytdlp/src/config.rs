@@ -59,11 +59,19 @@ pub fn cookie_args(cfg: &Value, service: &str) -> Vec<String> {
     Vec::new()
 }
 
+/// Имя профиля SoundCloud из подключённого аккаунта (`{"user": …}`, протокол 1.3).
+pub fn account_user(cfg: &Value, service: &str) -> Option<String> {
+    non_empty_str(account(cfg, service)?, "user").map(str::to_owned)
+}
+
 /// `{connected, display_name?}` для account.status / connect.
 pub fn status(cfg: &Value, service: &str) -> Value {
     let Some(acc) = account(cfg, service) else {
         return json!({"connected": false});
     };
+    if let Some(user) = non_empty_str(acc, "user") {
+        return json!({"connected": true, "display_name": user});
+    }
     let src = match non_empty_str(acc, "browser") {
         Some(b) => format!("браузер {}", capitalize(b)),
         None => "файл cookies".to_owned(),
@@ -113,6 +121,17 @@ mod tests {
         assert_eq!(cookie_args(&file, "youtube"), ["--cookies", "c.txt"]);
         assert_eq!(status(&file, "youtube")["display_name"], "cookies: файл cookies");
         assert_eq!(status(&json!({}), "youtube"), json!({"connected": false}));
+    }
+
+    #[test]
+    fn soundcloud_profile_account() {
+        let mut cfg = json!({});
+        set_account(&mut cfg, "soundcloud", json!({"user": "akkiemi"}));
+        assert_eq!(account_user(&cfg, "soundcloud").as_deref(), Some("akkiemi"));
+        assert_eq!(status(&cfg, "soundcloud"), json!({"connected": true, "display_name": "akkiemi"}));
+        // у профиля нет cookies: скачивание и поиск идут без них
+        assert!(cookie_args(&cfg, "soundcloud").is_empty());
+        assert_eq!(account_user(&json!({"accounts": {"soundcloud": {}}}), "soundcloud"), None);
     }
 
     #[test]

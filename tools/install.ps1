@@ -1,4 +1,4 @@
-# Установка «Домашней фонотеки» для текущего пользователя:
+﻿# Установка «Домашней фонотеки» для текущего пользователя:
 # собирает release, копирует exe в %LOCALAPPDATA%\Programs\Phonotheque
 # и создаёт ярлыки на рабочем столе и в меню «Пуск».
 # Повторный запуск обновляет установленную версию.
@@ -58,4 +58,28 @@ foreach ($t in $targets) {
     $lnk.Save()
     Write-Host "Ярлык: $($lnk.FullName)"
 }
+# «Открыть с помощью ZeroDB» для аудиофайлов (как в установщике, HKCU, программа по умолчанию не меняется).
+# Ключи только создаются, если их нет: New-Item -Force стёр бы чужие значения (например, в OpenWithProgids).
+function New-KeyIfMissing([string]$Key) {
+    if (-not (Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }
+}
+$classes = 'HKCU:\Software\Classes'
+$command = "`"$exe`" `"%1`""
+$prog = "$classes\ZeroDB.Audio"
+$app = "$classes\Applications\phonotheque.exe"
+foreach ($k in "$prog\shell\open\command", "$prog\DefaultIcon", "$app\shell\open\command", "$app\SupportedTypes") {
+    New-KeyIfMissing $k
+}
+Set-ItemProperty -LiteralPath $prog -Name '(default)' -Value 'Аудиофайл'
+Set-ItemProperty -LiteralPath "$prog\DefaultIcon" -Name '(default)' -Value "`"$exe`",0"
+Set-ItemProperty -LiteralPath "$prog\shell\open\command" -Name '(default)' -Value $command
+Set-ItemProperty -LiteralPath "$app\shell\open\command" -Name '(default)' -Value $command
+Set-ItemProperty -LiteralPath $app -Name 'FriendlyAppName' -Value 'ZeroDB'
+foreach ($ext in 'mp3','flac','m4a','mp4','aac','ogg','oga','opus','wav','aif','aiff','alac') {
+    Set-ItemProperty -LiteralPath "$app\SupportedTypes" -Name ".$ext" -Value ''
+    $owp = "$classes\.$ext\OpenWithProgids"
+    New-KeyIfMissing $owp
+    Set-ItemProperty -LiteralPath $owp -Name 'ZeroDB.Audio' -Value ''
+}
+Write-Host 'Открыть с помощью: ZeroDB зарегистрирован для аудиофайлов'
 Write-Host "Установлено: $exe"

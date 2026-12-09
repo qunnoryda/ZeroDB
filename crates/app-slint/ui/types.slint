@@ -13,6 +13,38 @@ export struct TrackRowData {
     playing: bool,         // это активный трек
     source: string,        // бейдж источника: "Локально", "Navidrome", "Jamendo", "Internet Archive", "Audius"
     offline: bool,         // закреплено офлайн или лежит в кеше
+    rating: int,           // 0–5
+}
+
+// Строка экрана «Проверка фонотеки»: 0 — заголовок раздела, 1 — группа дубликатов, 2 — файл.
+export struct ProblemRowData {
+    kind: int,
+    title: string,
+    detail: string,
+    path: string,
+}
+
+// Экран «Статистика»: столбик графика за день (подпись, время текстом, высота 0–1 от максимума).
+export struct StatsDayData {
+    label: string,
+    value: string,
+    ratio: float,
+}
+
+// Строка «Топ треков»: номер, название, исполнитель, число прослушиваний.
+export struct StatsTrackData {
+    recording-id: int,
+    rank: int,
+    title: string,
+    artist: string,
+    plays: int,
+}
+
+// Строка «Топ исполнителей».
+export struct StatsArtistData {
+    name: string,
+    rank: int,
+    plays: int,
 }
 
 export struct AlbumData {

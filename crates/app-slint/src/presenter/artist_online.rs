@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use core_model::i18n::{tr, trf};
 use core_model::*;
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
@@ -60,18 +61,18 @@ impl OnlineArtistState {
 
 fn fans_text(n: u64) -> String {
     let (v, unit) = match n {
-        0..=999 => return format!("{n} слушателей на Deezer"),
-        1_000..=999_999 => (n as f64 / 1_000.0, "тыс."),
-        _ => (n as f64 / 1_000_000.0, "млн"),
+        0..=999 => return trf("{} слушателей на Deezer", &[&n]),
+        1_000..=999_999 => (n as f64 / 1_000.0, tr("тыс.")),
+        _ => (n as f64 / 1_000_000.0, tr("млн")),
     };
     let s = if v < 10.0 { format!("{v:.1}") } else { format!("{v:.0}") };
-    format!("{} {unit} слушателей на Deezer", s.replace('.', ","))
+    trf("{} {} слушателей на Deezer", &[&s.replace('.', ","), &unit])
 }
 
 fn release_subtitle(r: &OnlineRelease) -> String {
     match r.year() {
         "" => r.kind.label().to_owned(),
-        y => format!("{y} · {}", r.kind.label()),
+        y => trf("{} · {}", &[&y, &r.kind.label()]),
     }
 }
 
@@ -101,6 +102,7 @@ impl Presenter {
             playing: Some(r.recording_id) == self.active_recording,
             source: "Deezer".into(),
             offline: false,
+            rating: 0,
         }
     }
 
@@ -122,7 +124,8 @@ impl Presenter {
         st.albums_model.set_vec(Vec::new());
         ui.set_artist_online_text(SharedString::new());
         ui.set_artist_online_playable(false);
-        if !ui.get_online_metadata() || name.trim().is_empty() {
+        // Заглушку «Неизвестный исполнитель» в сети не ищем: найдётся чужой артист с таким именем.
+        if !ui.get_online_metadata() || name.trim().is_empty() || name == "Неизвестный исполнитель" {
             ui.set_artist_online_state(0);
             return;
         }
@@ -283,7 +286,7 @@ impl Presenter {
         self.online_artist.release_tracks = Some(Vec::new());
         self.online_artist.pending_release = Some(release.id);
         self.fill_online_album_header(&ui, &release, &artist);
-        ui.set_album_meta("Загружаем треки…".into());
+        ui.set_album_meta(tr("Загружаем треки…").into());
         self.album_tracks_model.set_vec(Vec::new());
         ui.set_page(2);
         self.core.send(UiCommand::Online(OnlineCommand::OpenRelease { release_id: release.id }));
@@ -314,9 +317,9 @@ impl Presenter {
             self.albums_online.current = Some(OnlineAlbum { release: d.release.clone(), artist: d.artist.clone() });
         }
         let minutes = d.tracks.iter().filter_map(|t| t.duration_ms).map(u64::from).sum::<u64>() / 60_000;
-        let mut meta = format!("{} · {} · {} мин", release_subtitle(&d.release), super::tracks_word(d.tracks.len()), minutes);
+        let mut meta = trf("{} · {} · {} мин", &[&release_subtitle(&d.release), &super::tracks_word(d.tracks.len()), &minutes]);
         if !d.playable {
-            meta.push_str(" · чтобы слушать, установите адаптер yt-dlp");
+            meta.push_str(&tr(" · чтобы слушать, установите адаптер yt-dlp"));
         }
         ui.set_album_meta(meta.into());
         let rows: Vec<TrackRowData> = d.tracks.iter().map(|r| self.online_track_row(r)).collect();

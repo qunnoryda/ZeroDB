@@ -10,6 +10,7 @@
 //! - Проверка соединения (`TestSource`) идёт в рабочем потоке; результат возвращается ядру как
 //!   [`TestOutcome`] и отражается в `SourcesState`.
 
+use core_model::i18n::{tr, trf};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -429,11 +430,11 @@ impl SourcesRuntime {
     ) -> Result<(), String> {
         let base = base_url.trim().trim_end_matches('/').to_owned();
         if !(base.starts_with("https://") || base.starts_with("http://")) {
-            return Err("Адрес сервера должен начинаться с http:// или https://".into());
+            return Err(tr("Адрес сервера должен начинаться с http:// или https://"));
         }
         let username = username.trim().to_owned();
         if username.is_empty() {
-            return Err("Укажите имя пользователя".into());
+            return Err(tr("Укажите имя пользователя"));
         }
         let display_name = match display_name.trim() {
             "" => base.clone(),
@@ -445,12 +446,12 @@ impl SourcesRuntime {
             .and_then(|id| self.cfg.subsonic.iter().position(|s| &s.server_id == id));
         let id = server_id.unwrap_or_else(new_server_id);
         if existing_index.is_none() && password.is_none() {
-            return Err("Введите пароль для нового сервера".into());
+            return Err(tr("Введите пароль для нового сервера"));
         }
         if let Some(secret) = &password {
             self.creds
                 .set(&subsonic_user(&id), secret)
-                .map_err(|e| format!("Не удалось сохранить пароль в Диспетчере учётных данных: {e}"))?;
+                .map_err(|e| trf("Не удалось сохранить пароль в Диспетчере учётных данных: {}", &[&e]))?;
         }
         let enabled = existing_index.is_none_or(|i| self.cfg.subsonic[i].enabled);
         let entry = SubsonicServer { server_id: id.clone(), display_name, base_url: base, username, enabled };
@@ -467,11 +468,11 @@ impl SourcesRuntime {
         let before = self.cfg.subsonic.len();
         self.cfg.subsonic.retain(|s| s.server_id != server_id);
         if self.cfg.subsonic.len() == before {
-            return Err("Сервер не найден".into());
+            return Err(tr("Сервер не найден"));
         }
         self.creds
             .delete(&subsonic_user(server_id))
-            .map_err(|e| format!("Не удалось удалить пароль из Диспетчера учётных данных: {e}"))?;
+            .map_err(|e| trf("Не удалось удалить пароль из Диспетчера учётных данных: {}", &[&e]))?;
         self.save_subsonic(db)?;
         self.invalidate(&ProviderId::OpenSubsonic { server_id: server_id.to_owned() });
         Ok(())
@@ -495,13 +496,13 @@ impl SourcesRuntime {
                     .subsonic
                     .iter_mut()
                     .find(|s| &s.server_id == server_id)
-                    .ok_or_else(|| "Сервер не найден".to_string())?;
+                    .ok_or_else(|| tr("Сервер не найден").to_string())?;
                 server.enabled = enabled;
                 self.save_subsonic(db)?;
             }
             ProviderId::Jamendo => {
                 if enabled && self.cfg.jamendo_client_id.is_empty() {
-                    return Err("Сначала укажите ключ Jamendo".into());
+                    return Err(tr("Сначала укажите ключ Jamendo"));
                 }
                 self.cfg.jamendo_enabled = enabled;
                 save_flag(db, KV_JAMENDO_ENABLED, enabled)?;
@@ -514,7 +515,7 @@ impl SourcesRuntime {
                 self.cfg.audius_enabled = enabled;
                 save_flag(db, KV_AUDIUS_ENABLED, enabled)?;
             }
-            _ => return Err("Этот источник нельзя включить или выключить здесь".into()),
+            _ => return Err(tr("Этот источник нельзя включить или выключить здесь")),
         }
         self.invalidate(pid);
         Ok(())
@@ -529,7 +530,7 @@ impl SourcesRuntime {
     fn start_test(&mut self, pid: &ProviderId) {
         let key = provider_key(pid);
         let Some(active) = self.active.iter().find(|a| &a.provider_id == pid).cloned() else {
-            self.test_status.insert(key, SourceStatus::Error("Источник выключен или не настроен".into()));
+            self.test_status.insert(key, SourceStatus::Error(tr("Источник выключен или не настроен")));
             return;
         };
         self.test_status.insert(key, SourceStatus::Testing);
@@ -543,7 +544,7 @@ impl SourcesRuntime {
         });
         if let Err(e) = spawned {
             log::warn!("проверка источника не запущена: {e}");
-            self.test_status.insert(provider_key(pid), SourceStatus::Error("Не удалось начать проверку".into()));
+            self.test_status.insert(provider_key(pid), SourceStatus::Error(tr("Не удалось начать проверку")));
         }
     }
 }
@@ -561,17 +562,17 @@ impl SourcesRuntime {
         let base_url = base_url.trim().to_owned();
         let username = username.trim().to_owned();
         if base_url.is_empty() || username.is_empty() {
-            return Err("Укажите адрес сервера и логин".into());
+            return Err(tr("Укажите адрес сервера и логин"));
         }
         let password = match password.filter(|p| !p.is_empty()) {
             Some(p) => p,
             None => {
                 let saved = server_id.as_deref().and_then(|id| self.creds.get(&subsonic_user(id)).ok().flatten());
-                saved.ok_or_else(|| "Введите пароль".to_string())?
+                saved.ok_or_else(|| tr("Введите пароль").to_string())?
             }
         };
         let client = Subsonic::new(SubsonicConfig { base_url, username, password })
-            .map_err(|_| "Адрес сервера указан неверно".to_string())?;
+            .map_err(|_| tr("Адрес сервера указан неверно").to_string())?;
         let source: Arc<dyn Source> = Arc::new(client);
         let epoch = self.epoch;
         let post = self.post.clone();
@@ -583,7 +584,7 @@ impl SourcesRuntime {
                 post(TestOutcome { epoch, provider_id, result, form: true });
             })
             .map(|_| ())
-            .map_err(|_| "Не удалось начать проверку".to_string())
+            .map_err(|_| tr("Не удалось начать проверку").to_string())
     }
 }
 
@@ -594,21 +595,21 @@ fn probe(source: Arc<dyn Source>, timeout: Duration) -> Result<(), String> {
         let _ = tx.send(source.search(TEST_QUERY, 1));
     });
     if spawned.is_err() {
-        return Err("Не удалось начать проверку".into());
+        return Err(tr("Не удалось начать проверку"));
     }
     match rx.recv_timeout(timeout) {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(e)) => Err(test_error_text(&e)),
-        Err(RecvTimeoutError::Timeout) => Err("Сервер не ответил вовремя".into()),
-        Err(RecvTimeoutError::Disconnected) => Err("Проверка прервана".into()),
+        Err(RecvTimeoutError::Timeout) => Err(tr("Сервер не ответил вовремя")),
+        Err(RecvTimeoutError::Disconnected) => Err(tr("Проверка прервана")),
     }
 }
 
 /// Текст ошибки для UI. Сетевые ошибки не выводим целиком: в URL могут быть служебные параметры.
 fn test_error_text(e: &SourceError) -> String {
     match e {
-        SourceError::Transport(_) => "Нет соединения с сервером".into(),
-        SourceError::Http { status, .. } => format!("Сервер ответил HTTP {status}"),
+        SourceError::Transport(_) => tr("Нет соединения с сервером"),
+        SourceError::Http { status, .. } => trf("Сервер ответил HTTP {}", &[&status]),
         SourceError::Api { message, .. } => message.clone(),
         SourceError::Unavailable { reason, .. } => reason.clone(),
         other => other.to_string(),
@@ -648,7 +649,7 @@ pub fn parse_provider_key(key: &str) -> Option<ProviderId> {
 }
 
 fn save(db: &Db, key: &str, value: &str) -> Result<(), String> {
-    db.set_setting(key, value).map_err(|e| format!("Настройка {key} не сохранена: {e}"))
+    db.set_setting(key, value).map_err(|e| trf("Настройка {} не сохранена: {}", &[&key, &e]))
 }
 
 fn save_flag(db: &Db, key: &str, value: bool) -> Result<(), String> {

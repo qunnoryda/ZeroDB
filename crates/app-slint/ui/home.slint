@@ -54,7 +54,7 @@ component SectionHead inherits Rectangle {
         background: root.toggle && head-area.pressed ? Palette.pressed : (root.toggle && head-area.has-hover ? Palette.hover : Palette.canvas);
         animate background { duration: Motion.hover; easing: linear; }
         accessible-role: button;
-        accessible-label: root.title + (root.count != "" ? ", " + root.count : "") + (root.toggle ? (root.open ? ", развёрнуто" : ", свёрнуто") : "");
+        accessible-label: root.title + (root.count != "" ? ", " + root.count : "") + (root.toggle ? (root.open ? @tr(", развёрнуто") : @tr(", свёрнуто")) : "");
         accessible-action-default => { if (root.toggle) { root.toggled(); } }
         row := HorizontalLayout {
             x: 8px;
@@ -148,7 +148,7 @@ component HomeTile inherits Rectangle {
     opacity: Motion.entering ? 0 : 1;
     animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: button;
-    accessible-label: root.title + (root.subtitle != "" ? " — " + root.subtitle : "") + (root.heart ? ", в избранном" : "");
+    accessible-label: root.title + (root.subtitle != "" ? " — " + root.subtitle : "") + (root.heart ? @tr(", в избранном") : "");
     accessible-action-default => { root.clicked(); }
 
     CoverAsk {
@@ -302,7 +302,7 @@ component ArtistTile inherits Rectangle {
     opacity: Motion.entering ? 0 : 1;
     animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: button;
-    accessible-label: root.name + ", исполнитель";
+    accessible-label: root.name + @tr(", исполнитель");
     accessible-action-default => { root.clicked(); }
 
     CoverAsk {
@@ -420,7 +420,7 @@ component ListFooter inherits Rectangle {
         spacing: 8px;
         alignment: start;
         Text {
-            text: "Показано \{root.shown} из \{root.total}";
+            text: @tr("Показано {} из {}", root.shown, root.total);
             color: Palette.secondary;
             font-size: Type.cap;
             vertical-alignment: center;
@@ -428,7 +428,7 @@ component ListFooter inherits Rectangle {
         if root.shown < root.total : VerticalLayout {
             alignment: center;
             Button {
-                text: "Показать ещё";
+                text: @tr("Показать ещё");
                 kind: 1;
                 width: 172px;
                 clicked => { root.more(); }
@@ -437,7 +437,7 @@ component ListFooter inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Button {
-                text: "Свернуть";
+                text: @tr("Свернуть");
                 kind: 2;
                 has-icon: true;
                 icon: Icons.chevron-up;
@@ -448,9 +448,81 @@ component ListFooter inherits Rectangle {
     }
 }
 
+// Итоги периода (2.0, «Главная»): подпись периода, время и число прослушиваний, лучшие исполнитель и трек.
+export struct HomeSummaryData {
+    caption: string,
+    listened: string,
+    plays: int,
+    top-artist: string,
+    top-track: string,
+    empty: bool,
+}
+
+// Карточка итогов: заголовок раздела, период, сводка; без прослушиваний — подсказка.
+component SummaryCard inherits Rectangle {
+    in property <string> title;
+    in property <HomeSummaryData> summary;
+
+    min-width: 240px;
+    horizontal-stretch: 1;
+    height: 132px;
+    border-radius: Layout.radius-m;
+    background: Palette.surface;
+    accessible-role: groupbox;
+    accessible-label: root.title + ", " + root.summary.caption;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 4px;
+        alignment: start;
+        Text {
+            text: root.title;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            overflow: elide;
+        }
+        Text {
+            text: root.summary.caption;
+            color: Palette.text;
+            font-size: Type.h3;
+            font-weight: Type.semibold;
+            overflow: elide;
+        }
+        if root.summary.empty : Text {
+            text: @tr("Пока нет прослушиваний");
+            color: Palette.secondary;
+            font-size: Type.body;
+            overflow: elide;
+        }
+        if !root.summary.empty : Text {
+            text: @tr("Слушали {} · прослушиваний: {}", root.summary.listened, root.summary.plays);
+            color: Palette.text;
+            font-size: Type.body;
+            overflow: elide;
+        }
+        if !root.summary.empty && root.summary.top-artist != "" : Text {
+            text: @tr("Топ исполнитель: {}", root.summary.top-artist);
+            color: Palette.secondary;
+            font-size: Type.body;
+            overflow: elide;
+        }
+        if !root.summary.empty && root.summary.top-track != "" : Text {
+            text: @tr("Топ трек: {}", root.summary.top-track);
+            color: Palette.secondary;
+            font-size: Type.body;
+            overflow: elide;
+        }
+    }
+}
+
 export component HomeScreen inherits Rectangle {
     in property <[PlaylistTileData]> playlists;
     in property <[ArtistData]> artists;
+    // 2.0: новые релизы, «давно не слушали», итоги (заполняет presenter/home.rs)
+    in property <[PlaylistTileData]> releases;
+    in property <[TrackRowData]> forgotten;
+    in property <HomeSummaryData> month;
+    in property <HomeSummaryData> year;
     in property <[TrackRowData]> liked;
     in property <[TrackRowData]> recent;
     in property <bool> liked-open: false;
@@ -485,11 +557,17 @@ export component HomeScreen inherits Rectangle {
     callback request-cover(int, int);   // kind (0 плейлист, 1 исполнитель, 2 лайкнутая, 3 недавняя), индекс
     callback add-folder();
     callback open-sources();
+    callback opened();   // экран открыт: итоги и релизы запрашиваются заново
+    callback play-forgotten(int);
+    callback play-forgotten-all();
+    callback open-release(int);
+    callback open-stats();
 
     background: Palette.canvas;
     clip: true;
     accessible-role: groupbox;
-    accessible-label: "Главная";
+    accessible-label: @tr("Главная");
+    init => { root.opened(); }
 
     property <bool> all-empty: root.playlists.length == 0 && root.artists.length == 0 && root.liked.length == 0 && root.recent.length == 0;
     // колонка: отступы 24 по бокам
@@ -543,7 +621,7 @@ export component HomeScreen inherits Rectangle {
         if root.width >= 800px : Text {
             x: 32px;
             height: parent.height;
-            text: "Главная";
+            text: @tr("Главная");
             color: Palette.text;
             font-size: Type.h2;
             font-weight: Type.semibold;
@@ -559,7 +637,7 @@ export component HomeScreen inherits Rectangle {
             opacity: Motion.entering ? 0 : 1;
             animate y { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
             animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
-            placeholder: "Поиск по фонотеке и сетевым источникам";
+            placeholder: @tr("Поиск по фонотеке и сетевым источникам");
             text <=> root.query;
             edited(t) => {
                 if (t != "") {
@@ -576,10 +654,10 @@ export component HomeScreen inherits Rectangle {
         width: root.width;
         height: root.height - Layout.topbar-h;
         icon: Icons.house;
-        title: root.scanning ? "Сканирование…" : "Здесь появится ваша музыка";
-        body: root.scanning ? root.scan-status : "Добавьте папку с музыкой — и на главной появятся недавние плейлисты, исполнители и любимые песни. Пока можно найти трек в сетевых источниках: поиск — вверху.";
+        title: root.scanning ? @tr("Сканирование…") : @tr("Здесь появится ваша музыка");
+        body: root.scanning ? root.scan-status : @tr("Добавьте папку с музыкой — и на главной появятся недавние плейлисты, исполнители и любимые песни. Пока можно найти трек в сетевых источниках: поиск — вверху.");
         Button {
-            text: "Добавить папку с музыкой";
+            text: @tr("Добавить папку с музыкой");
             kind: 0;
             has-icon: true;
             icon: Icons.folder-plus;
@@ -587,7 +665,7 @@ export component HomeScreen inherits Rectangle {
             clicked => { root.add-folder(); }
         }
         Button {
-            text: "Подключить источник";
+            text: @tr("Подключить источник");
             kind: 1;
             width: 224px;
             clicked => { root.open-sources(); }
@@ -628,8 +706,8 @@ export component HomeScreen inherits Rectangle {
             if root.playlists.length > 0 : VerticalLayout {
                 spacing: 8px;
                 SectionHead {
-                    title: "Недавние плейлисты";
-                    link: "Все";
+                    title: @tr("Недавние плейлисты");
+                    link: @tr("Все");
                     enter-index: 0;
                     link-clicked => { root.show-playlists(); }
                 }
@@ -655,12 +733,39 @@ export component HomeScreen inherits Rectangle {
                 }
             }
 
+            // ---------- Новые релизы любимых исполнителей (2.0): плитки, подпись — исполнитель и дата
+            if root.releases.length > 0 : VerticalLayout {
+                spacing: 8px;
+                SectionHead {
+                    title: @tr("Новые релизы");
+                    enter-index: 1;
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    alignment: start;
+                    height: 188px;
+                    for p[i] in root.releases : HomeTile {
+                        visible: i < root.tiles;
+                        width: i < root.tiles ? 144px : 0px;
+                        index: i;
+                        enter-index: i + 5;
+                        title: p.name;
+                        subtitle: p.meta;
+                        cover: p.cover;
+                        has-cover: p.has-cover;
+                        show-play: false;
+                        clicked => { root.open-release(p.id); }
+                        cover-requested(idx) => { root.request-cover(4, idx); }
+                    }
+                }
+            }
+
             // ---------- Исполнители: один ряд, листается стрелками
             if root.artists.length > 0 : VerticalLayout {
                 spacing: 8px;
                 SectionHead {
-                    title: "Исполнители";
-                    link: "Все";
+                    title: @tr("Исполнители");
+                    link: @tr("Все");
                     enter-index: 1;
                     link-clicked => { root.show-artists(); }
                 }
@@ -698,16 +803,63 @@ export component HomeScreen inherits Rectangle {
                         x: 0;
                         y: 8px + 56px - 18px;
                         icon: Icons.chevron-left;
-                        label: "Предыдущие исполнители";
+                        label: @tr("Предыдущие исполнители");
                         clicked => { root.scroll-artists(-1); }
                     }
                     if root.artists-x > root.artists-min-x : RowArrow {
                         x: parent.width - 36px;
                         y: 8px + 56px - 18px;
                         icon: Icons.chevron-right;
-                        label: "Следующие исполнители";
+                        label: @tr("Следующие исполнители");
                         clicked => { root.scroll-artists(1); }
                     }
+                }
+            }
+
+            // ---------- Давно не слушали (2.0): случайные песни, которые слушали часто, но давно
+            if root.forgotten.length > 0 : VerticalLayout {
+                spacing: 8px;
+                SectionHead {
+                    title: @tr("Давно не слушали");
+                    link: @tr("Играть все");
+                    enter-index: 2;
+                    link-clicked => { root.play-forgotten-all(); }
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    alignment: start;
+                    height: 188px;
+                    for t[i] in root.forgotten : HomeTile {
+                        visible: i < root.tiles;
+                        width: i < root.tiles ? 144px : 0px;
+                        index: i;
+                        enter-index: i + 6;
+                        title: t.title;
+                        subtitle: t.artist;
+                        cover: t.cover;
+                        has-cover: t.has-cover;
+                        source: t.source;
+                        clicked => { root.play-forgotten(i); }
+                        play => { root.play-forgotten(i); }
+                        cover-requested(idx) => { root.request-cover(5, idx); }
+                    }
+                }
+            }
+
+            // ---------- Итоги месяца и года (2.0): карточки и ссылка на статистику
+            if root.month.caption != "" : VerticalLayout {
+                spacing: 8px;
+                SectionHead {
+                    title: @tr("Итоги");
+                    link: @tr("Вся статистика");
+                    enter-index: 3;
+                    link-clicked => { root.open-stats(); }
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    alignment: start;
+                    SummaryCard { title: @tr("Итоги месяца"); summary: root.month; }
+                    SummaryCard { title: @tr("Итоги года"); summary: root.year; }
                 }
             }
 
@@ -715,11 +867,11 @@ export component HomeScreen inherits Rectangle {
             if root.liked.length > 0 : liked-sec := VerticalLayout {
                 spacing: 8px;
                 SectionHead {
-                    title: "Лайкнутые песни";
+                    title: @tr("Лайкнутые песни");
                     count: root.liked-total;
                     toggle: true;
                     open: root.liked-open;
-                    link: root.liked-open ? "Открыть «Избранное»" : "";
+                    link: root.liked-open ? @tr("Открыть «Избранное»") : "";
                     enter-index: 2;
                     toggled => {
                         let opening = !root.liked-open;
@@ -788,10 +940,10 @@ export component HomeScreen inherits Rectangle {
             if root.recent.length > 0 : recent-sec := VerticalLayout {
                 spacing: 8px;
                 SectionHead {
-                    title: "Недавние песни";
+                    title: @tr("Недавние песни");
                     toggle: true;
                     open: root.recent-open;
-                    link: root.recent-open ? "Открыть «Историю»" : "";
+                    link: root.recent-open ? @tr("Открыть «Историю»") : "";
                     enter-index: 3;
                     toggled => {
                         let opening = !root.recent-open;

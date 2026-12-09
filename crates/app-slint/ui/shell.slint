@@ -16,8 +16,29 @@ export component Sidebar inherits Rectangle {
     // «Недавние»: до трёх плейлистов (последние открытые/изменённые); пусто — блок скрыт.
     in property <[PlaylistTileData]> recent;
     in property <int> current-playlist: -1;
+    // проверка обновлений из шапки
+    in property <bool> update-busy: false;
+    in property <string> update-status;
     callback navigate(int);
     callback open-playlist(int);
+    callback update-check();
+
+    // строка статуса под заголовком: показывается после нажатия и гаснет через несколько секунд
+    property <bool> status-shown: false;
+    status-timer := Timer {
+        interval: 4s;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.status-shown = false;
+        }
+    }
+    changed update-busy => {
+        // проверка закончилась — отсчитываем время до скрытия статуса
+        if (!root.update-busy && root.status-shown) {
+            status-timer.running = true;
+        }
+    }
 
     background: Palette.canvas;
 
@@ -29,7 +50,8 @@ export component Sidebar inherits Rectangle {
         : root.page == 1 || root.page == 2 ? nav-albums.y
         : root.page == 8 || root.page == 9 ? nav-artists.y
         : root.page == 7 ? nav-history.y
-        : root.page == 4 ? nav-settings.y
+        : root.page == 15 ? nav-stats.y
+        : root.page == 4 || root.page == 14 ? nav-settings.y
         : -1px;
     property <bool> sel-shown: root.sel-y >= 0;
     // последняя позиция выбранного пункта: подложка гаснет на месте, когда выбран «чужой» экран
@@ -77,14 +99,42 @@ export component Sidebar inherits Rectangle {
         padding-bottom: 16px;
         spacing: 4px;
 
-        if !root.compact : Text {
+        if !root.compact : HorizontalLayout {
             height: 32px;
-            text: "ZeroDB";
-            color: Palette.text;
-            font-size: Type.h3;
-            font-weight: Type.semibold;
-            vertical-alignment: center;
-            overflow: elide;
+            spacing: 4px;
+            Text {
+                horizontal-stretch: 1;
+                text: "ZeroDB";
+                color: Palette.text;
+                font-size: Type.h3;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: Icons.refresh;
+                    label: @tr("Проверить обновления");
+                    size: 28px;
+                    icon-size: 16px;
+                    enabled: !root.update-busy;
+                    clicked => {
+                        status-timer.running = false;
+                        root.status-shown = true;
+                        root.update-check();
+                        if (!root.update-busy) {
+                            status-timer.running = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !root.compact && root.status-shown && root.update-status != "" : Text {
+            text: root.update-status;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            wrap: word-wrap;
         }
         if root.compact : HorizontalLayout {
             height: 32px;
@@ -101,7 +151,7 @@ export component Sidebar inherits Rectangle {
         nav-home := NavItem {
             own-highlight: false;
             icon: Icons.house;
-            label: "Главная";
+            label: @tr("Главная");
             selected: root.page == 13 || root.page == 3;
             compact: root.compact;
             clicked => { root.navigate(13); }
@@ -109,7 +159,7 @@ export component Sidebar inherits Rectangle {
         nav-fav := NavItem {
             own-highlight: false;
             icon: Icons.heart;
-            label: "Избранное";
+            label: @tr("Избранное");
             count: root.favorites-count > 0 ? "\{root.favorites-count}" : "";
             selected: root.page == 6;
             compact: root.compact;
@@ -118,7 +168,7 @@ export component Sidebar inherits Rectangle {
         nav-pl := NavItem {
             own-highlight: false;
             icon: Icons.list-music;
-            label: "Плейлисты";
+            label: @tr("Плейлисты");
             count: root.playlist-count > 0 ? "\{root.playlist-count}" : "";
             selected: root.page == 10 || root.page == 11 || root.page == 12;
             compact: root.compact;
@@ -129,7 +179,7 @@ export component Sidebar inherits Rectangle {
 
         if !root.compact : Text {
             height: 24px;
-            text: "ФОНОТЕКА";
+            text: @tr("ФОНОТЕКА");
             color: Palette.secondary;
             font-size: Type.cap;
             font-weight: Type.semibold;
@@ -147,7 +197,7 @@ export component Sidebar inherits Rectangle {
         nav-tracks := NavItem {
             own-highlight: false;
             icon: Icons.music;
-            label: "Треки";
+            label: @tr("Треки");
             count: root.track-count > 0 ? "\{root.track-count}" : "";
             selected: root.page == 0;
             compact: root.compact;
@@ -156,7 +206,7 @@ export component Sidebar inherits Rectangle {
         nav-albums := NavItem {
             own-highlight: false;
             icon: Icons.disc;
-            label: "Альбомы";
+            label: @tr("Альбомы");
             selected: root.page == 1 || root.page == 2;
             compact: root.compact;
             clicked => { root.navigate(1); }
@@ -164,7 +214,7 @@ export component Sidebar inherits Rectangle {
         nav-artists := NavItem {
             own-highlight: false;
             icon: Icons.mic;
-            label: "Исполнители";
+            label: @tr("Исполнители");
             selected: root.page == 8 || root.page == 9;
             compact: root.compact;
             clicked => { root.navigate(8); }
@@ -172,17 +222,25 @@ export component Sidebar inherits Rectangle {
         nav-history := NavItem {
             own-highlight: false;
             icon: Icons.clock;
-            label: "История";
+            label: @tr("История");
             selected: root.page == 7;
             compact: root.compact;
             clicked => { root.navigate(7); }
+        }
+        nav-stats := NavItem {
+            own-highlight: false;
+            icon: Icons.bar-chart;
+            label: @tr("Статистика");
+            selected: root.page == 15;
+            compact: root.compact;
+            clicked => { root.navigate(15); }
         }
 
         Rectangle { vertical-stretch: 1; }
 
         if !root.compact && root.recent.length > 0 : Text {
             height: 24px;
-            text: "НЕДАВНИЕ";
+            text: @tr("НЕДАВНИЕ");
             color: Palette.secondary;
             font-size: Type.cap;
             font-weight: Type.semibold;
@@ -203,7 +261,7 @@ export component Sidebar inherits Rectangle {
         nav-settings := NavItem {
             own-highlight: false;
             icon: Icons.settings;
-            label: "Настройки";
+            label: @tr("Настройки");
             selected: root.page == 4;
             compact: root.compact;
             clicked => { root.navigate(4); }
@@ -227,7 +285,7 @@ export component PlayButton inherits Rectangle {
         : (area.pressed ? Palette.accent-down : (area.has-hover ? Palette.accent-hover : Palette.accent));
     animate background { duration: Motion.hover; easing: linear; }
     accessible-role: button;
-    accessible-label: root.playing ? "Пауза" : "Играть";
+    accessible-label: root.playing ? @tr("Пауза") : @tr("Играть");
     accessible-action-default => {
         if (root.enabled) {
             root.clicked();
@@ -371,7 +429,7 @@ component VolumeControl inherits Rectangle {
             vertical-alignment: center;
             single-line: true;
             input-type: number;
-            accessible-label: "Громкость, проценты";
+            accessible-label: @tr("Громкость, проценты");
             accepted => {
                 if (self.text.is-float()) {
                     root.set-volume(Math.clamp(self.text.to-float(), 0, 100) / 100);
@@ -606,7 +664,7 @@ export component TransportBar inherits Rectangle {
                             height: parent.height;
                             // во время ожидания — статус; при долгом ожидании — подсказка «другая копия»
                             text: root.wait-text == "" ? root.now-artist
-                                : (root.wait-offer ? "\{root.wait-text} · взять другую копию" : root.wait-text);
+                                : (root.wait-offer ? @tr("{} · взять другую копию", root.wait-text) : root.wait-text);
                             font-family: Fonts.meta;
                             color: root.wait-text != "" ? Palette.accent : Palette.secondary;
                             font-size: Type.cap;
@@ -637,14 +695,14 @@ export component TransportBar inherits Rectangle {
                         icon: root.now-favorite ? Icons.heart-filled : Icons.heart;
                         active: root.now-favorite;
                         enabled: root.has-track;
-                        label: "В избранное";
+                        label: @tr("В избранное");
                         base: Palette.surface;
                         clicked => { root.toggle-favorite-current(); }
                     }
                     // во время ожидания — отмена вместо сердца
                     if root.wait-text != "" : IconButton {
                         icon: Icons.x;
-                        label: "Отменить ожидание";
+                        label: @tr("Отменить ожидание");
                         base: Palette.surface;
                         clicked => { root.cancel-wait(); }
                     }
@@ -669,7 +727,7 @@ export component TransportBar inherits Rectangle {
                             icon: Icons.shuffle;
                             active: root.shuffle;
                             enabled: root.has-track;
-                            label: "Перемешать";
+                            label: @tr("Перемешать");
                             base: Palette.surface;
                             clicked => { root.toggle-shuffle(); }
                         }
@@ -679,7 +737,7 @@ export component TransportBar inherits Rectangle {
                         IconButton {
                             icon: Icons.skip-back;
                             enabled: root.has-track;
-                            label: "Предыдущий трек";
+                            label: @tr("Предыдущий трек");
                             base: Palette.surface;
                             clicked => { root.previous(); }
                         }
@@ -694,7 +752,7 @@ export component TransportBar inherits Rectangle {
                         IconButton {
                             icon: Icons.skip-forward;
                             enabled: root.has-track;
-                            label: "Следующий трек";
+                            label: @tr("Следующий трек");
                             base: Palette.surface;
                             clicked => { root.next(); }
                         }
@@ -705,7 +763,7 @@ export component TransportBar inherits Rectangle {
                             icon: root.repeat-mode == 2 ? Icons.repeat-1 : Icons.repeat;
                             active: root.repeat-mode != 0;
                             enabled: root.has-track;
-                            label: "Повтор";
+                            label: @tr("Повтор");
                             base: Palette.surface;
                             clicked => { root.cycle-repeat(); }
                         }
@@ -761,7 +819,7 @@ export component TransportBar inherits Rectangle {
                     border-radius: 16px;
                     background: speed-ta.has-hover ? Palette.hover : (root.speed-index != 2 ? Palette.selected : transparent);
                     accessible-role: button;
-                    accessible-label: "Скорость воспроизведения: " + root.speed-label;
+                    accessible-label: @tr("Скорость воспроизведения: ") + root.speed-label;
                     Text {
                         text: root.speed-label;
                         color: root.speed-index != 2 ? Palette.accent : Palette.secondary;
@@ -783,7 +841,7 @@ export component TransportBar inherits Rectangle {
                     IconButton {
                         icon: Icons.moon;
                         active: root.sleep-active;
-                        label: root.sleep-active ? "Таймер сна: " + root.sleep-text : "Таймер сна";
+                        label: root.sleep-active ? @tr("Таймер сна: ") + root.sleep-text : @tr("Таймер сна");
                         base: Palette.surface;
                         clicked => {
                             root.menu-anchor-x = sleep-btn.absolute-position.x - root.absolute-position.x + sleep-btn.width / 2;
@@ -801,7 +859,7 @@ export component TransportBar inherits Rectangle {
                 }
                 IconButton {
                     icon: Icons.picture-in-picture;
-                    label: "Мини-плеер";
+                    label: @tr("Мини-плеер");
                     base: Palette.surface;
                     clicked => { root.mini(); }
                 }
@@ -809,20 +867,20 @@ export component TransportBar inherits Rectangle {
                     icon: Icons.panel-right;
                     active: root.panel-open && root.panel-available;
                     enabled: root.panel-available;
-                    label: root.panel-open ? "Скрыть панель «Сейчас играет»" : "Показать панель «Сейчас играет»";
+                    label: root.panel-open ? @tr("Скрыть панель «Сейчас играет»") : @tr("Показать панель «Сейчас играет»");
                     base: Palette.surface;
                     clicked => { root.panel-open = !root.panel-open; }
                 }
                 IconButton {
                     icon: Icons.list-music;
                     active: root.queue-open;
-                    label: "Очередь";
+                    label: @tr("Очередь");
                     base: Palette.surface;
                     clicked => { root.queue-open = !root.queue-open; }
                 }
                 IconButton {
                     icon: root.muted ? Icons.volume-x : Icons.volume-2;
-                    label: root.muted ? "Включить звук" : "Выключить звук";
+                    label: root.muted ? @tr("Включить звук") : @tr("Выключить звук");
                     base: Palette.surface;
                     clicked => { root.toggle-mute(); }
                 }
@@ -834,7 +892,7 @@ export component TransportBar inherits Rectangle {
                 IconButton {
                     icon: Icons.chevron-up;
                     enabled: root.has-track;
-                    label: "Сейчас играет";
+                    label: @tr("Сейчас играет");
                     base: Palette.surface;
                     clicked => { root.expand(); }
                 }
@@ -895,7 +953,7 @@ export component TransportBar inherits Rectangle {
                 IconButton {
                     icon: Icons.skip-back;
                     enabled: root.has-track;
-                    label: "Предыдущий трек";
+                    label: @tr("Предыдущий трек");
                     base: Palette.surface;
                     clicked => { root.previous(); }
                 }
@@ -910,7 +968,7 @@ export component TransportBar inherits Rectangle {
                 IconButton {
                     icon: Icons.skip-forward;
                     enabled: root.has-track;
-                    label: "Следующий трек";
+                    label: @tr("Следующий трек");
                     base: Palette.surface;
                     clicked => { root.next(); }
                 }
@@ -922,27 +980,27 @@ export component TransportBar inherits Rectangle {
             spacing: 4px;
             IconButton {
                 icon: Icons.picture-in-picture;
-                label: "Мини-плеер";
+                label: @tr("Мини-плеер");
                 base: Palette.surface;
                 clicked => { root.mini(); }
             }
             IconButton {
                 icon: Icons.list-music;
                 active: root.queue-open;
-                label: "Очередь";
+                label: @tr("Очередь");
                 base: Palette.surface;
                 clicked => { root.queue-open = !root.queue-open; }
             }
             IconButton {
                 icon: root.muted ? Icons.volume-x : Icons.volume-2;
-                label: root.muted ? "Включить звук" : "Выключить звук";
+                label: root.muted ? @tr("Включить звук") : @tr("Выключить звук");
                 base: Palette.surface;
                 clicked => { root.toggle-mute(); }
             }
             IconButton {
                 icon: Icons.chevron-up;
                 enabled: root.has-track;
-                label: "Сейчас играет";
+                label: @tr("Сейчас играет");
                 base: Palette.surface;
                 clicked => { root.expand(); }
             }
@@ -1029,7 +1087,7 @@ export component MiniPlayer inherits Rectangle {
                 alignment: center;
                 spacing: 2px;
                 Text {
-                    text: root.has-track ? root.now-title : "Ничего не играет";
+                    text: root.has-track ? root.now-title : @tr("Ничего не играет");
                     font-family: Fonts.meta;
                     color: root.has-track ? Palette.text : Palette.secondary;
                     font-size: Type.body;
@@ -1056,7 +1114,7 @@ export component MiniPlayer inherits Rectangle {
                     size: 32px;
                     icon-size: 16px;
                     icon: Icons.maximize;
-                    label: "Развернуть окно";
+                    label: @tr("Развернуть окно");
                     base: Palette.surface;
                     opacity: root.revealed ? 1 : 0.35;
                     animate opacity { duration: Motion.hover; }
@@ -1067,7 +1125,7 @@ export component MiniPlayer inherits Rectangle {
                     icon-size: 16px;
                     icon: Icons.pin;
                     active: root.on-top;
-                    label: root.on-top ? "Не поверх окон" : "Поверх окон";
+                    label: root.on-top ? @tr("Не поверх окон") : @tr("Поверх окон");
                     base: Palette.surface;
                     opacity: root.revealed ? 1 : 0.35;
                     animate opacity { duration: Motion.hover; }
@@ -1085,7 +1143,7 @@ export component MiniPlayer inherits Rectangle {
                     icon: root.now-favorite ? Icons.heart-filled : Icons.heart;
                     active: root.now-favorite;
                     enabled: root.has-track;
-                    label: "В избранное";
+                    label: @tr("В избранное");
                     base: Palette.surface;
                     opacity: root.revealed ? 1 : 0.35;
                     animate opacity { duration: Motion.hover; }
@@ -1097,7 +1155,7 @@ export component MiniPlayer inherits Rectangle {
                 prev-btn := IconButton {
                     icon: Icons.skip-back;
                     enabled: root.has-track;
-                    label: "Предыдущий трек";
+                    label: @tr("Предыдущий трек");
                     base: Palette.surface;
                     opacity: root.revealed ? 1 : 0.35;
                     animate opacity { duration: Motion.hover; }
@@ -1114,7 +1172,7 @@ export component MiniPlayer inherits Rectangle {
                 next-btn := IconButton {
                     icon: Icons.skip-forward;
                     enabled: root.has-track;
-                    label: "Следующий трек";
+                    label: @tr("Следующий трек");
                     base: Palette.surface;
                     opacity: root.revealed ? 1 : 0.35;
                     animate opacity { duration: Motion.hover; }
@@ -1167,21 +1225,21 @@ export component QueuePanel inherits Rectangle {
                 alignment: center;
                 spacing: 2px;
                 Text {
-                    text: "Очередь";
+                    text: @tr("Очередь");
                     color: Palette.text;
                     font-size: Type.h3;
                     font-weight: Type.semibold;
                     vertical-alignment: center;
                 }
                 Text {
-                    text: "\{root.queue.length} в очереди";
+                    text: @tr("{} в очереди", root.queue.length);
                     color: Palette.secondary;
                     font-size: Type.cap;
                     vertical-alignment: center;
                 }
             }
             Button {
-                text: "Очистить";
+                text: @tr("Очистить");
                 kind: 2;
                 base: Palette.surface;
                 enabled: root.queue.length > 0;
@@ -1193,7 +1251,7 @@ export component QueuePanel inherits Rectangle {
             }
             IconButton {
                 icon: Icons.x;
-                label: "Закрыть очередь";
+                label: @tr("Закрыть очередь");
                 base: Palette.surface;
                 clicked => { root.close(); }
             }
@@ -1239,7 +1297,7 @@ export component QueuePanel inherits Rectangle {
         x: 1px;
         y: Layout.topbar-h + 48px;
         width: root.width - 1px;
-        text: "Очередь пуста";
+        text: @tr("Очередь пуста");
         color: Palette.secondary;
         font-size: Type.body;
         horizontal-alignment: center;

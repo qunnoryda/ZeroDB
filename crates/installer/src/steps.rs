@@ -127,6 +127,8 @@ pub fn install(
         progress(0.98, "Запись в «Приложения»…");
         win::write_uninstall_entry(dir, version, dir_size(dir))
             .map_err(|e| StepError::new(format!("запись в «Приложения»: {e}")))?;
+        // «Открыть с помощью ZeroDB» в Проводнике; неудача не мешает установке.
+        let _ = win::register_file_types(&exe);
     }
     progress(1.0, "Готово");
     Ok(note)
@@ -208,6 +210,7 @@ pub fn uninstall(
             let _ = std::fs::remove_file(d.join(OLD_SHORTCUT_NAME));
         }
         win::remove_uninstall_entry(dir);
+        win::unregister_file_types();
     }
     if remove_data {
         progress(0.8, "Удаление фонотеки и настроек…");

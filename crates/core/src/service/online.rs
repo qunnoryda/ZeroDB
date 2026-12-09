@@ -1,6 +1,7 @@
 //! Онлайн-страница исполнителя и релизы (`OnlineCommand`): сеть в рабочем потоке, треки —
 //! временные записи поиска через сервис адаптера `deezer`.
 
+use core_model::i18n::{tr};
 use std::thread;
 
 use core_model::*;
@@ -108,7 +109,7 @@ impl Core {
             other => other,
         };
         if !self.online_metadata {
-            let message = "Запросы в сеть выключены в настройках".to_owned();
+            let message = tr("Запросы в сеть выключены в настройках").to_owned();
             let event = match cmd {
                 OnlineCommand::Artist { name } => OnlineEvent::ArtistFailed { query: name, message },
                 OnlineCommand::OpenRelease { release_id } => OnlineEvent::ReleaseFailed { release_id, message },
@@ -146,7 +147,7 @@ impl Core {
     }
 
     /// Провайдер треков каталога: сервис `deezer` адаптера, если он установлен.
-    fn deezer_provider(&self) -> (ProviderId, String, bool) {
+    pub(super) fn deezer_provider(&self) -> (ProviderId, String, bool) {
         match self.remote.adapter_service(DEEZER_SERVICE) {
             Some((pid, name)) => (pid, name, true),
             // Без адаптера строки всё равно показываем, но слушать их нельзя (UI выключает кнопки).

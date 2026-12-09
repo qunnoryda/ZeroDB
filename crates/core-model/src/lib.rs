@@ -8,7 +8,14 @@ pub mod adapters;
 pub mod playlists;
 pub mod equalizer;
 pub mod online;
+pub mod stats;
+pub mod home;
+pub mod i18n;
+pub mod smart;
 
+pub use stats::*;
+pub use home::*;
+pub use smart::*;
 pub use adapters::*;
 pub use playlists::*;
 pub use equalizer::*;
@@ -464,6 +471,8 @@ pub enum UiCommand {
     MoveQueueEntry { entry_id: QueueEntryId, new_index: usize },
     SelectEntryCandidate { entry_id: QueueEntryId, candidate_id: CandidateId },
     ClearQueue { keep_active: bool },
+    /// Радио: очередь заменяется похожими треками от seed и дополняется, пока сессия активна.
+    StartRadio { seed: RadioSeed },
 
     // Загрузки и локальный кеш
     StartCandidateDownload { candidate_id: CandidateId, pin_offline: bool },
@@ -494,12 +503,25 @@ pub enum UiCommand {
     Sources(SourcesCommand),
     /// Плейлисты и импорт.
     Playlist(PlaylistCommand),
+    /// 2.0: умные плейлисты по правилам (core/service/smart.rs).
+    Smart(SmartCommand),
     /// Внешние адаптеры и аккаунты в них.
     Adapters(AdapterCommand),
     /// Онлайн-данные исполнителя и релизов.
     Online(OnlineCommand),
+    /// 2.0: «Главная» — итоги, новые релизы, «давно не слушали» (core/service/home.rs).
+    Home(HomeCommand),
+    /// Скробблинг в ListenBrainz (1.5).
+    Scrobble(ScrobbleCommand),
     /// Корректное завершение ядра.
     Shutdown,
+}
+
+/// Затравка радио: трек (его исполнитель) или исполнитель по имени.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RadioSeed {
+    Track { recording_id: RecordingId },
+    Artist { name: String },
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -617,14 +639,20 @@ pub enum CoreEvent {
     Library(LibraryEvent),
     /// Плейлисты и импорт.
     Playlist(PlaylistEvent),
+    /// 2.0: умные плейлисты.
+    Smart(SmartEvent),
     /// Установленные адаптеры, их сервисы и аккаунты.
     AdaptersState { adapters: Vec<AdapterRow> },
     /// Онлайн-данные исполнителя и релизов.
     Online(OnlineEvent),
+    /// 2.0: события экрана «Главная».
+    Home(HomeEvent),
     /// Лайки и плейлисты аккаунта в сервисе адаптера (ответ на `AdapterCommand::Collections`).
     AdapterCollections { adapter_id: String, service: String, result: Result<Vec<CollectionRow>, String> },
     /// Ход импорта плейлиста из сервиса адаптера.
     AdapterImport { adapter_id: String, service: String, state: AdapterImportState },
+    /// Скробблинг в ListenBrainz: состояние после старта и после каждого действия.
+    Scrobble(ScrobbleStatus),
     /// Ошибка, которую стоит показать пользователю.
     Error { message: String },
 }
@@ -646,6 +674,15 @@ pub struct LibraryTrackRow {
     pub is_favorite: bool,
     /// Источник копии для сетевой записи («Jamendo», «Audius»…); `None` — локальный файл.
     pub source: Option<String>,
+    /// Оценка 0–5 звёзд; 0 — без оценки.
+    pub rating: u8,
+    pub year: Option<i32>,
+    pub disc_no: Option<u32>,
+    pub track_no: Option<u32>,
+    /// Когда запись появилась в базе, мс Unix.
+    pub added_at_ms: i64,
+    /// Сколько раз прослушана (записи истории).
+    pub plays: u32,
 }
 
 /// Строка истории прослушивания (экран «История»): трек и момент начала прослушивания.
@@ -702,6 +739,123 @@ pub enum LibraryCommand {
     ListArtists,
     /// Открыть страницу исполнителя: ядро пришлёт `LibraryEvent::ArtistDetail`.
     OpenArtist { name: String },
+    /// Оценка записи 0–5 (0 — снять). Сохраняется в базе.
+    SetRating { recording_id: RecordingId, rating: u8 },
+    /// Порядок экрана «Треки». Сохраняется; ядро присылает список заново.
+    SetTrackSort { sort: TrackSort },
+    /// Следить за папками фонотеки (новые и удалённые файлы попадают в фонотеку сами). Сохраняется.
+    SetWatchFolders { enabled: bool },
+    /// Искать текст записи только у одного провайдера (пункт меню «Искать в …»). Найденный текст
+    /// заменит прежний в базе и придёт `LibraryEvent::Lyrics`.
+    SearchLyrics { recording_id: RecordingId, provider: LyricsProvider },
+    /// Текст, вставленный пользователем (обычный или LRC с метками времени). Сохраняется как «свой текст».
+    SetLyricsManual { recording_id: RecordingId, text: String },
+    /// «Сбросить»: удалить сохранённый текст записи и заново запустить автоматический поиск.
+    ResetLyrics { recording_id: RecordingId },
+    /// Смещение текста относительно звука, мс (`+` — строки появляются раньше). Сохраняется для записи.
+    SetLyricsOffset { recording_id: RecordingId, offset_ms: i64 },
+    /// Показывать кириллицу транслитом («Латиница»). Сохраняется.
+    SetLyricsTransliterate { enabled: bool },
+    /// Запросить теги записей для редактора: придёт `LibraryEvent::TagInfo`.
+    GetTags { recording_ids: Vec<RecordingId> },
+    /// Записать теги в файлы записей (только локальные файлы) и обновить фонотеку.
+    EditTags { recording_ids: Vec<RecordingId>, edit: TagEdit },
+    /// Найти дубликаты и файлы, которые не удалось прочитать: придёт `LibraryEvent::Problems`.
+    FindProblems,
+    /// Файлы удалены (UI отправил их в корзину): убрать из фонотеки.
+    ForgetFiles { paths: Vec<String> },
+    /// Сохранить резервную копию (избранное, плейлисты, история, оценки, настройки) в файл.
+    ExportBackup { path: String },
+    /// Восстановить данные из резервной копии; существующие данные дополняются, а не стираются.
+    ImportBackup { path: String },
+    /// Открыть файлы и папки снаружи (Проводник, перетаскивание): `play` — играть сразу, иначе в конец
+    /// очереди. Файлы вне фонотеки играют без добавления в неё.
+    OpenPaths { paths: Vec<String>, play: bool },
+    /// Статистика прослушиваний за период (экран «Статистика»): придёт `LibraryEvent::Stats`.
+    /// `tz_offset_min` — смещение локального времени от UTC, минуты (UTC+3 = 180): дни и часы локальные.
+    GetStats { period: StatsPeriod, tz_offset_min: i32 },
+}
+
+/// Порядок экрана «Треки».
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum TrackSort {
+    /// Исполнитель → альбом → диск → номер.
+    #[default]
+    Artist,
+    Title,
+    /// Сначала недавно добавленные.
+    Added,
+    /// Сначала самые прослушиваемые.
+    Plays,
+    /// Сначала новые по году.
+    Year,
+    /// Сначала с высокой оценкой.
+    Rating,
+}
+
+impl TrackSort {
+    pub const ALL: [TrackSort; 6] =
+        [TrackSort::Artist, TrackSort::Title, TrackSort::Added, TrackSort::Plays, TrackSort::Year, TrackSort::Rating];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
+    }
+
+    pub fn from_index(i: usize) -> Self {
+        Self::ALL.get(i).copied().unwrap_or_default()
+    }
+}
+
+/// Правка тегов. `None` — поле не меняется; пустая строка — очистить поле.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TagEdit {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub year: Option<String>,
+    pub genre: Option<String>,
+    pub track_no: Option<String>,
+    /// Картинка, которая станет обложкой (передней) в файле.
+    pub cover_path: Option<String>,
+}
+
+/// Текущие теги для редактора. Поле пусто и `mixed`, если у выбранных треков значения расходятся.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TagFields {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub year: String,
+    pub genre: String,
+    pub track_no: String,
+}
+
+/// Группа дубликатов: одна песня (название + исполнитель, близкая длительность) в нескольких файлах.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DuplicateGroup {
+    pub title: String,
+    pub artist: String,
+    pub files: Vec<DuplicateFile>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DuplicateFile {
+    pub recording_id: RecordingId,
+    pub path: String,
+    pub album: String,
+    pub duration_ms: Option<u32>,
+    pub size_bytes: u64,
+    pub codec: Option<String>,
+    pub bitrate_kbps: Option<u32>,
+}
+
+/// Файл, который не удалось прочитать, или трек без длительности.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrokenFile {
+    pub path: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug)]
@@ -715,12 +869,26 @@ pub enum LibraryEvent {
     History { rows: Vec<HistoryEntry> },
     /// Текст песни для записи (обычно — для текущего трека). `None` — текста нет или он не найден.
     Lyrics { recording_id: RecordingId, lyrics: Option<LyricsData> },
+    /// Настройка «Латиница» для текстов песен (присылается при запуске вместе со снимком).
+    LyricsPrefs { transliterate: bool },
     /// У записи появилась (или сменилась) обложка: UI перезапрашивает миниатюры по новому ключу.
     CoverUpdated { recording_id: RecordingId, cover_key: String },
     /// Список исполнителей. Ядро присылает его по запросу, после сканирования и после удаления папки.
     Artists { rows: Vec<ArtistRow> },
     /// Страница исполнителя `name`: альбомы и треки (треки — по альбому, диску и номеру).
     ArtistDetail { name: String, albums: Vec<AlbumRow>, tracks: Vec<LibraryTrackRow> },
+    /// Текущий порядок экрана «Треки» и слежение за папками (при запуске и после изменения).
+    LibraryPrefs { sort: TrackSort, watch_folders: bool },
+    /// Теги для редактора: `editable` — сколько из запрошенных записей — локальные файлы.
+    TagInfo { recording_ids: Vec<RecordingId>, fields: TagFields, editable: u32 },
+    /// Теги записаны: `written` файлов, `errors` — пути и причины.
+    TagsWritten { written: u32, errors: Vec<String> },
+    /// Результат проверки фонотеки.
+    Problems { duplicates: Vec<DuplicateGroup>, broken: Vec<BrokenFile> },
+    /// Резервная копия сохранена или восстановлена: сообщение для пользователя.
+    BackupDone { message: String },
+    /// Статистика прослушиваний за период (ответ на `LibraryCommand::GetStats`).
+    Stats { period: StatsPeriod, summary: StatsSummary },
 }
 
 /// Строка синхронизированного текста.
@@ -738,6 +906,17 @@ pub struct LyricsData {
     pub instrumental: bool,
     /// Откуда текст, для подписи в UI (например, "LRCLIB").
     pub source: String,
+    /// Смещение синхронизации записи, мс (хранится ядром; `+` — строки показываются раньше).
+    pub offset_ms: i64,
+}
+
+/// Провайдер текста песни для ручного поиска («Искать в …»).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LyricsProvider {
+    LrcLib,
+    NetEase,
+    LyricsOvh,
+    Genius,
 }
 
 /// Результат чтения одного локального файла сканером (providers::local) — вход для storage.
@@ -862,6 +1041,42 @@ mod sources_command_debug_tests {
         assert!(!text.contains("hunter2-secret"));
         assert!(text.contains("<скрыт>"));
     }
+}
+
+/// Команды скробблинга в ListenBrainz. `Debug` написан вручную: токен в выводе скрыт.
+#[derive(Clone)]
+pub enum ScrobbleCommand {
+    /// Сохранить токен после проверки; результат придёт в `CoreEvent::Scrobble`.
+    SetToken { token: String },
+    /// Отправлять прослушивания или нет (токен при этом не меняется).
+    SetEnabled { enabled: bool },
+    /// Удалить токен и очередь неотправленных прослушиваний.
+    Disconnect,
+}
+
+impl std::fmt::Debug for ScrobbleCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SetToken { token } => f.debug_struct("SetToken").field("token_len", &token.len()).finish(),
+            Self::SetEnabled { enabled } => f.debug_struct("SetEnabled").field("enabled", enabled).finish(),
+            Self::Disconnect => f.write_str("Disconnect"),
+        }
+    }
+}
+
+/// Состояние скробблинга для настроек.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScrobbleStatus {
+    /// Отправлять прослушивания.
+    pub enabled: bool,
+    /// Имя пользователя ListenBrainz, если токен сохранён.
+    pub user: Option<String>,
+    /// Токен проверяется.
+    pub busy: bool,
+    /// Итог последнего действия или ошибка отправки (по-русски); пусто — показать состояние.
+    pub message: String,
+    /// Прослушиваний в очереди на отправку.
+    pub pending: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

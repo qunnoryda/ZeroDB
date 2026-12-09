@@ -1,5 +1,6 @@
 //! Версия 1.5: проверка обновлений (GitHub Releases) и статус в Discord.
 
+use core_model::i18n::{tr, trf};
 use core_model::*;
 
 use super::Presenter;
@@ -106,7 +107,7 @@ impl Presenter {
         self.services.busy = true;
         if let Some(ui) = self.ui() {
             ui.set_update_busy(true);
-            ui.set_update_status("Проверяем обновления…".into());
+            ui.set_update_status(tr("Проверяем обновления…").into());
         }
         std::thread::spawn(move || {
             let result = updater::check();
@@ -120,17 +121,17 @@ impl Presenter {
         match result {
             Ok(Some(r)) => {
                 ui.set_update_version(r.version.clone().into());
-                ui.set_update_status(format!("Вышла версия {}", r.version).into());
+                ui.set_update_status(trf("Вышла версия {}", &[&r.version]).into());
                 ui.set_update_banner(true);
                 self.services.release = Some(r);
             }
             Ok(None) => {
                 ui.set_update_version("".into());
-                ui.set_update_status(if manual { "У вас последняя версия".into() } else { "".into() });
+                ui.set_update_status(if manual { tr("У вас последняя версия").into() } else { "".into() });
             }
             Err(e) => {
                 log::info!("проверка обновлений: {e}");
-                ui.set_update_status(if manual { format!("Не удалось проверить: {e}").into() } else { "".into() });
+                ui.set_update_status(if manual { trf("Не удалось проверить: {}", &[&e]).into() } else { "".into() });
             }
         }
     }
@@ -163,7 +164,7 @@ impl Presenter {
         if let Some(ui) = self.ui() {
             ui.set_update_busy(true);
             ui.set_update_progress(0.0);
-            ui.set_update_status(format!("Загрузка версии {}…", release.version).into());
+            ui.set_update_status(trf("Загрузка версии {}…", &[&release.version]).into());
         }
         std::thread::spawn(move || {
             let progress = |f: f32| {
@@ -188,14 +189,14 @@ impl Presenter {
         ui.set_update_progress(-1.0);
         match result {
             Ok(installer) => {
-                ui.set_update_status("Устанавливаем…".into());
+                ui.set_update_status(tr("Устанавливаем…").into());
                 updater::set_pending(installer, dir);
                 // Плеер закрывается как обычно (состояние сохраняется), установщик запускается в
                 // конце `main` и потом снова открывает ZeroDB.
                 let _ = slint::quit_event_loop();
             }
             Err(e) => {
-                ui.set_update_status(format!("Не удалось скачать обновление: {e}").into());
+                ui.set_update_status(trf("Не удалось скачать обновление: {}", &[&e]).into());
             }
         }
     }
