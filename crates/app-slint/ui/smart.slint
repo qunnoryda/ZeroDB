@@ -180,8 +180,11 @@ export component SmartScreen inherits Rectangle {
             height: Layout.toolbar-h;
             background: Palette.canvas;
             HorizontalLayout {
-                padding-left: 24px;
+                // шеврон на линии контента (24 px): у ghost-кнопки внутренний отступ 16
+                padding-left: 8px;
                 padding-right: 24px;
+                padding-top: (Layout.toolbar-h - Layout.control-h) / 2;
+                padding-bottom: (Layout.toolbar-h - Layout.control-h) / 2;
                 spacing: 8px;
                 alignment: stretch;
                 Button {
@@ -190,7 +193,6 @@ export component SmartScreen inherits Rectangle {
                     base: Palette.canvas;
                     has-icon: true;
                     icon: Icons.chevron-left;
-                    width: 104px;
                     clicked => { SmartActions.back(); }
                 }
                 Button {

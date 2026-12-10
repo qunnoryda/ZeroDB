@@ -25,6 +25,8 @@ fn new_uid() -> String {
 }
 
 /// Встроенные плейлисты: создаются, только если ключа в настройках ещё нет.
+/// Имена хранятся по-русски (без `tr`, чтобы в базе не осела английская строка); на экране их
+/// переводит презентер (`preset_display_name` в app-slint).
 fn presets() -> Vec<SmartPlaylist> {
     let preset = |name: &str, rules: Vec<SmartRule>, sort: SmartSort| SmartPlaylist {
         uid: new_uid(),
@@ -35,14 +37,14 @@ fn presets() -> Vec<SmartPlaylist> {
         limit: None,
     };
     vec![
-        preset(&tr("Любимые (4★ и выше)"), vec![SmartRule::MinRating(4)], SmartSort::Rating),
-        preset(&tr("Часто слушаю"), vec![SmartRule::PlayedAtLeast(5)], SmartSort::Plays),
+        preset("Любимые (4★ и выше)", vec![SmartRule::MinRating(4)], SmartSort::Rating),
+        preset("Часто слушаю", vec![SmartRule::PlayedAtLeast(5)], SmartSort::Plays),
         preset(
-            &tr("Давно не слушал"),
+            "Давно не слушал",
             vec![SmartRule::NotPlayedForDays(60), SmartRule::PlayedAtLeast(1)],
             SmartSort::Artist,
         ),
-        preset(&tr("Недавно добавленные"), vec![SmartRule::AddedWithinDays(30)], SmartSort::Added),
+        preset("Недавно добавленные", vec![SmartRule::AddedWithinDays(30)], SmartSort::Added),
     ]
 }
 

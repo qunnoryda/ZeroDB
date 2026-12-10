@@ -56,6 +56,9 @@ pub struct DzAlbum {
     /// `YYYY-MM-DD`.
     #[serde(default)]
     pub release_date: String,
+    /// Число треков; в списках Deezer его может не быть.
+    #[serde(default)]
+    pub nb_tracks: Option<u32>,
     #[serde(default)]
     pub cover_medium: Option<String>,
     #[serde(default)]
@@ -344,11 +347,12 @@ mod artist_tests {
         assert_eq!(artists[0].name, "Daft Punk");
         assert_eq!(artists[0].nb_fan, Some(4_400_000));
         let albums: Vec<DzAlbum> = parse_list(
-            r#"{"data":[{"id":302127,"title":"Discovery","record_type":"album","release_date":"2001-03-07","cover_medium":"m.jpg"}]}"#,
+            r#"{"data":[{"id":302127,"title":"Discovery","record_type":"album","release_date":"2001-03-07","cover_medium":"m.jpg","nb_tracks":14}]}"#,
         )
         .unwrap();
         assert_eq!(albums[0].record_type, "album");
         assert_eq!(albums[0].release_date, "2001-03-07");
+        assert_eq!(albums[0].nb_tracks, Some(14));
         assert!(parse_list::<DzAlbum>(r#"{"error":{"code":800,"message":"no data"}}"#).unwrap().is_empty());
     }
 

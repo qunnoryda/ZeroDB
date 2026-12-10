@@ -999,6 +999,10 @@ export component CompactTrackRow inherits Rectangle {
     in property <string> duration;
     in property <bool> playing: false;
     in property <bool> show-menu: false;
+    // маленькая обложка после номера (экран «Альбом»)
+    in property <bool> show-cover: false;
+    in property <image> cover;
+    in property <bool> has-cover: false;
     // номер строки в «лесенке» появления экрана (см. Motion.stagger)
     in property <int> enter-index: root.index;
     callback play();
@@ -1087,6 +1091,20 @@ export component CompactTrackRow inherits Rectangle {
                     keys.focus();
                     root.play();
                 }
+            }
+        }
+
+        if root.show-cover : VerticalLayout {
+            alignment: center;
+            Cover {
+                min-width: 28px;
+                max-width: 28px;
+                min-height: 28px;
+                max-height: 28px;
+                source: root.cover;
+                has-image: root.has-cover;
+                icon-size: 14px;
+                radius: 4px;
             }
         }
 

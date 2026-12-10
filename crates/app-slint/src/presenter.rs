@@ -24,6 +24,7 @@ mod albums_online;
 mod artist_online;
 mod equalizer;
 mod home;
+mod lang;
 mod playback;
 mod playlists;
 mod scrobble;
@@ -198,6 +199,8 @@ pub struct Presenter {
     stats: stats::StatsState,
     /// 2.0: умные плейлисты — раздел, экран плейлиста, редактор правил (presenter/smart.rs).
     smart: smart::SmartState,
+    /// Последние статусы для пересборки строк при смене языка (presenter/lang.rs).
+    lang: lang::LangState,
 }
 
 impl Presenter {
@@ -278,6 +281,7 @@ impl Presenter {
             smart: smart::SmartState::new(ui),
             adapters: adapters::AdaptersState::new(ui),
             eq: equalizer::EqState::new(ui),
+            lang: lang::LangState::default(),
         };
         ui.set_lyrics_lines(ModelRc::from(p.lyrics_model.clone()));
         ui.set_tracks(ModelRc::from(p.tracks_model.clone()));
@@ -388,9 +392,18 @@ impl Presenter {
             CoreEvent::CacheStatsUpdated { ephemeral_used_bytes, ephemeral_limit_bytes, pinned_used_bytes } => {
                 set_cache(&ui, ephemeral_used_bytes, pinned_used_bytes, ephemeral_limit_bytes);
             }
-            CoreEvent::SourcesState { sources } => self.set_sources(&ui, sources),
-            CoreEvent::AdaptersState { adapters } => self.set_adapters(&ui, adapters),
-            CoreEvent::Scrobble(s) => self.set_scrobble(&ui, s),
+            CoreEvent::SourcesState { sources } => {
+                self.lang.sources = Some(sources.clone());
+                self.set_sources(&ui, sources);
+            }
+            CoreEvent::AdaptersState { adapters } => {
+                self.lang.adapters = Some(adapters.clone());
+                self.set_adapters(&ui, adapters);
+            }
+            CoreEvent::Scrobble(s) => {
+                self.lang.scrobble = Some(s.clone());
+                self.set_scrobble(&ui, s);
+            }
             CoreEvent::Online(e) => self.on_online_event(&ui, e),
             CoreEvent::AdapterCollections { adapter_id, service, result } => {
                 self.svc_import_collections(&ui, &adapter_id, &service, result);
@@ -413,12 +426,8 @@ impl Presenter {
             }
             CoreEvent::Library(LibraryEvent::ScanProgress { scanned, added, removed, done, .. }) => {
                 ui.set_scanning(!done);
-                let text = if done {
-                    trf("Готово: проверено {}, обновлено {}, удалено {}", &[&scanned, &added, &removed])
-                } else {
-                    trf("Сканирование… обновлено {}", &[&added])
-                };
-                ui.set_scan_status(text.into());
+                self.lang.scan = Some((scanned, added, removed, done));
+                ui.set_scan_status(lang::scan_status(scanned, added, removed, done).into());
             }
             CoreEvent::Library(LibraryEvent::Tracks { offset, total, rows }) => {
                 if offset == 0 {
@@ -1073,10 +1082,11 @@ impl Presenter {
                     enqueue_mode: EnqueueMode::PlayNow,
                 });
             }
-            1 if a.can_download_and_play => {
+            // «только слушать» (SoundCloud): ядро скачает ту же запись из другого источника
+            1 if a.can_download_and_play || a.can_stream_and_play => {
                 self.core.send(UiCommand::StartCandidateDownload { candidate_id: candidate, pin_offline: false });
             }
-            2 if a.can_pin_offline => {
+            2 if a.can_pin_offline || a.can_stream_and_play => {
                 // уже лежит в кеше или в библиотеке — закрепляем на месте, иначе скачиваем с закреплением
                 let on_disk = matches!(c.local_copy, LocalCopyState::LocalLibrary { .. } | LocalCopyState::CachedEphemeral { .. });
                 if on_disk {
@@ -1876,7 +1886,7 @@ impl Presenter {
         ui.set_artist_name(artist_label(&name).into());
         // Как в списке исполнителей: группа «Без альбома» (пустое название) альбомом не считается.
         let real_albums = albums.iter().filter(|a| !a.title.trim().is_empty()).count();
-        ui.set_artist_meta(artist_counts(real_albums, tracks.len()).into());
+        self.set_artist_header_counts(ui, real_albums, tracks.len());
         self.artist_cover_key = albums
             .iter()
             .find_map(|a| a.cover_key.clone())
@@ -2594,8 +2604,9 @@ fn search_copy_item(c: &CandidateDetails, rec: RecordingId) -> SearchItemData {
         license: c.license_label.clone().unwrap_or_default().into(),
         status: copy_status(c).into(),
         can_play: a.can_play_now || a.can_download_and_play || a.can_stream_and_play,
-        can_download: a.can_download_and_play,
-        can_pin: a.can_pin_offline,
+        // копию «только слушать» тоже можно скачать: ядро найдёт ту же запись в другом источнике
+        can_download: a.can_download_and_play || a.can_stream_and_play,
+        can_pin: a.can_pin_offline || (a.can_stream_and_play && !a.can_unpin_offline),
         can_unpin: a.can_unpin_offline,
         can_open: a.can_open_external_url && c.external_url.is_some(),
         ..Default::default()

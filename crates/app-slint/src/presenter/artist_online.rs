@@ -10,7 +10,7 @@ use core_model::i18n::{tr, trf};
 use core_model::*;
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
-use super::{Presenter, ROW_COVER_PX, TILE_COVER_PX, format_duration};
+use super::{Presenter, ROW_COVER_PX, TILE_COVER_PX, artist_counts, format_duration};
 use crate::artwork::Target;
 use crate::{AlbumData, AppWindow, TrackRowData};
 
@@ -32,6 +32,8 @@ pub(super) struct OnlineArtistState {
     pub(super) release_tracks: Option<Vec<SearchRecordingRow>>,
     /// Релиз, треклист которого ждём (клик по плитке).
     pending_release: Option<u64>,
+    /// Счётчики исполнителя в фонотеке (альбомы, треки) — для шапки вместе с онлайн-счётчиками.
+    local_counts: (usize, usize),
 }
 
 impl OnlineArtistState {
@@ -46,6 +48,7 @@ impl OnlineArtistState {
             albums_model: Rc::new(VecModel::default()),
             release_tracks: None,
             pending_release: None,
+            local_counts: (0, 0),
         };
         ui.set_artist_top(ModelRc::from(s.top_model.clone()));
         ui.set_artist_latest(ModelRc::from(s.latest_model.clone()));
@@ -111,6 +114,22 @@ impl Presenter {
         self.online_artist.data.as_ref().filter(|d| Some(&d.query) == self.artist_name.as_ref())?.picture_key.clone()
     }
 
+    /// Шапка страницы исполнителя: счётчики фонотеки, а если ответ сети по этому исполнителю уже есть,
+    /// то максимум из фонотеки и каталога Deezer.
+    pub(super) fn set_artist_header_counts(&mut self, ui: &AppWindow, albums: usize, tracks: usize) {
+        self.online_artist.local_counts = (albums, tracks);
+        self.refresh_artist_header_counts(ui);
+    }
+
+    pub(super) fn refresh_artist_header_counts(&self, ui: &AppWindow) {
+        let (mut albums, mut tracks) = self.online_artist.local_counts;
+        if let Some(d) = self.online_artist.data.as_ref().filter(|d| Some(&d.query) == self.artist_name.as_ref()) {
+            albums = albums.max(d.album_count as usize);
+            tracks = tracks.max(d.track_count.unwrap_or(0) as usize);
+        }
+        ui.set_artist_meta(artist_counts(albums, tracks).into());
+    }
+
     /// Открыта страница исполнителя: сбросить старые данные и спросить ядро.
     pub(super) fn request_artist_online(&mut self, ui: &AppWindow, name: &str) {
         self.artwork.forget_targets(|t| matches!(t, Target::OnlineTop(_) | Target::OnlineLatest(_) | Target::OnlineAlbum(_)));
@@ -161,6 +180,12 @@ impl Presenter {
             }
             OnlineEvent::Albums { query, albums } => self.on_search_albums(query, albums),
             OnlineEvent::SavedReleases(list) => self.on_saved_releases(ui, list),
+            OnlineEvent::ArtistTracks { query, track_count } => {
+                if let Some(d) = self.online_artist.data.as_mut().filter(|d| d.query == query) {
+                    d.track_count = Some(track_count);
+                    self.refresh_artist_header_counts(ui);
+                }
+            }
         }
     }
 
@@ -187,6 +212,7 @@ impl Presenter {
         } else {
             self.online_artist.data = Some(a);
         }
+        self.refresh_artist_header_counts(ui);
     }
 
     // ================================================================= обложки

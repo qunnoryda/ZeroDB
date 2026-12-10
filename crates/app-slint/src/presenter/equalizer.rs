@@ -17,9 +17,14 @@ impl EqState {
     pub(super) fn new(ui: &AppWindow) -> Self {
         let s = Self { eq: Equalizer::default(), bands: Rc::new(VecModel::default()) };
         ui.set_eq_bands(ModelRc::from(s.bands.clone()));
+        Self::relabel_presets(ui);
+        s
+    }
+
+    /// Названия пресетов на текущем языке (при создании и при смене языка).
+    pub(super) fn relabel_presets(ui: &AppWindow) {
         let names: Vec<SharedString> = EQ_PRESETS.iter().map(|p| preset_label(p.name).into()).collect();
         ui.set_eq_presets(ModelRc::from(Rc::new(VecModel::from(names))));
-        s
     }
 }
 

@@ -4,7 +4,8 @@
 /// Текущая версия схемы = количество миграций.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
-pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8];
+pub const MIGRATIONS: &[&str] =
+    &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9];
 
 /// Миграция 1: полная схема (13 таблиц, индексы, FTS5 и триггеры).
 const MIGRATION_1: &str = r#"
@@ -359,4 +360,17 @@ CREATE TRIGGER play_history_tomb_ad AFTER DELETE ON play_history WHEN OLD.uid IS
     INSERT OR REPLACE INTO sync_tombstones (table_name, uid, deleted_at)
     VALUES ('play_history', OLD.uid, CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER));
 END;
+"#;
+
+/// Миграция 9: кеш онлайн-счётчиков исполнителя (Deezer): число альбомов и треков каталога.
+/// Ключ — имя исполнителя как в фонотеке (без учёта регистра). Нужен, чтобы список исполнителей
+/// показывал счётчики сети и без открытой страницы исполнителя. `tracks` может быть NULL: Deezer
+/// не всегда отдаёт число треков.
+const MIGRATION_9: &str = r#"
+CREATE TABLE artist_online_counts (
+    name        TEXT PRIMARY KEY COLLATE NOCASE,
+    albums      INTEGER NOT NULL,
+    tracks      INTEGER,
+    updated_at  INTEGER NOT NULL
+);
 "#;

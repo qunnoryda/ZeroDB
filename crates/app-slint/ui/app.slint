@@ -1125,7 +1125,10 @@ export component AppWindow inherits Window {
                 opened => { root.home-opened(); }
                 play-forgotten(i) => { root.home-play-forgotten(i); }
                 play-forgotten-all => { root.home-play-forgotten-all(); }
-                open-release(i) => { root.home-open-release(i); }
+                open-release(i) => {
+                    root.album-return-page = 13;
+                    root.home-open-release(i);
+                }
                 open-stats => { root.page = 15; }
                 artists: root.home-artists;
                 liked: root.home-liked;
@@ -1459,6 +1462,7 @@ export component AppWindow inherits Window {
         not-found: root.import-not-found;
         choose-file => { root.import-choose-file(); }
         submit => { root.import-start(); }
+        open-url(u) => { root.open-url(u); }
         cancel => {
             if (root.import-step == 1) {
                 root.import-cancel();

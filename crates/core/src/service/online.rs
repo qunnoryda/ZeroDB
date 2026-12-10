@@ -8,7 +8,7 @@ use core_model::*;
 use providers::covers::CoverStore;
 
 use super::{Core, Msg};
-use crate::online::{ArtistFetch, ReleaseFetch, fetch_albums, fetch_artist, fetch_release};
+use crate::online::{ArtistFetch, ReleaseFetch, fetch_albums, fetch_artist, fetch_discography_tracks, fetch_release};
 
 /// Ключ `kv_settings` со списком сохранённых релизов (JSON).
 const SAVED_RELEASES_KEY: &str = "online.saved_releases";
@@ -21,6 +21,8 @@ pub(super) enum OnlineMsg {
     Artist { query: String, result: Result<ArtistFetch, String> },
     Release { id: u64, result: Result<ReleaseFetch, String> },
     Albums { query: String, albums: Vec<OnlineAlbum> },
+    /// Треки дискографии досчитаны (после `Artist`).
+    ArtistTracks { query: String, album_count: u32, track_count: u32 },
 }
 
 /// Сохранённый релиз в `kv_settings` (поля плоские, чтобы формат не зависел от контракта UI).
@@ -124,7 +126,17 @@ impl Core {
             let msg = match cmd {
                 OnlineCommand::Artist { name } => {
                     let result = fetch_artist(&http, store.as_ref(), &memo, &name);
-                    OnlineMsg::Artist { query: name, result }
+                    // Страница открывается сразу; треки дискографии досчитываются следом.
+                    let follow = match &result {
+                        Ok(a) if a.track_count.is_none() => {
+                            Some((a.album_count, a.releases.iter().map(|r| r.id).collect::<Vec<_>>()))
+                        }
+                        _ => None,
+                    };
+                    let _ = tx.send(Msg::Online(OnlineMsg::Artist { query: name.clone(), result }));
+                    let Some((album_count, ids)) = follow else { return };
+                    let Some(track_count) = fetch_discography_tracks(&http, &ids) else { return };
+                    OnlineMsg::ArtistTracks { query: name, album_count, track_count }
                 }
                 OnlineCommand::OpenRelease { release_id } => {
                     let result = fetch_release(&http, store.as_ref(), &memo, release_id);
@@ -161,6 +173,12 @@ impl Core {
             OnlineMsg::Artist { result: Ok(a), .. } => {
                 let (pid, name, playable) = self.deezer_provider();
                 let top = self.remote.register_tracks(&self.db, a.top, &pid, &name, a.covers);
+                // Счётчики каталога в кеш: список исполнителей покажет их без открытой страницы.
+                match self.db.store_artist_online_counts(&a.query, a.album_count, a.track_count) {
+                    Ok(true) => self.send_artists(),
+                    Ok(false) => {}
+                    Err(e) => log::warn!("счётчики исполнителя не сохранены: {e}"),
+                }
                 OnlineEvent::Artist(ArtistOnline {
                     query: a.query,
                     name: a.name,
@@ -168,6 +186,8 @@ impl Core {
                     fans: a.fans,
                     top,
                     releases: a.releases,
+                    album_count: a.album_count,
+                    track_count: a.track_count,
                     playable,
                 })
             }
@@ -178,6 +198,14 @@ impl Core {
                 OnlineEvent::Release(OnlineReleaseDetail { release: r.release, artist: r.artist, tracks, playable })
             }
             OnlineMsg::Albums { query, albums } => OnlineEvent::Albums { query, albums },
+            OnlineMsg::ArtistTracks { query, album_count, track_count } => {
+                match self.db.store_artist_online_counts(&query, album_count, Some(track_count)) {
+                    Ok(true) => self.send_artists(),
+                    Ok(false) => {}
+                    Err(e) => log::warn!("счётчики исполнителя не сохранены: {e}"),
+                }
+                OnlineEvent::ArtistTracks { query, track_count }
+            }
         };
         self.emit(CoreEvent::Online(event));
     }

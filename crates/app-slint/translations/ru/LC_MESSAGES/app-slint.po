@@ -20,21 +20,21 @@ msgstr[0] "{n} день"
 msgstr[1] "{n} дня"
 msgstr[2] "{n} дней"
 
-#: app-slint/src/presenter/smart.rs:443
+#: app-slint/src/presenter/smart.rs:456
 msgid "не слушал {n} день"
 msgid_plural "не слушал {n} дней"
 msgstr[0] "не слушал {n} день"
 msgstr[1] "не слушал {n} дня"
 msgstr[2] "не слушал {n} дней"
 
-#: app-slint/src/presenter/smart.rs:444
+#: app-slint/src/presenter/smart.rs:457
 msgid "слушал {n} раз"
 msgid_plural "слушал {n} раз"
 msgstr[0] "слушал {n} раз"
 msgstr[1] "слушал {n} раза"
 msgstr[2] "слушал {n} раз"
 
-#: app-slint/src/presenter/smart.rs:446
+#: app-slint/src/presenter/smart.rs:459
 msgid "добавлен за {n} день"
 msgid_plural "добавлен за {n} дней"
 msgstr[0] "добавлен за {n} день"
@@ -97,7 +97,7 @@ msgstr[1] "{n} трека"
 msgstr[2] "{n} треков"
 
 #: ui/theme.slint:178
-#: app-slint/src/presenter.rs:2870
+#: app-slint/src/presenter.rs:2881
 msgid "{n} альбом"
 msgid_plural "{n} альбомов"
 msgstr[0] "{n} альбом"

@@ -280,6 +280,34 @@ impl RemoteSearch {
         self.sources = sources;
     }
 
+    /// Источники для поиска замены загрузки: все включённые, кроме источника с ключом `exclude`.
+    pub fn substitute_sources(&self, exclude: &str) -> Vec<ActiveSource> {
+        self.sources.iter().filter(|s| provider_key(&s.provider_id) != exclude).cloned().collect()
+    }
+
+    /// Источник с ключом `key` включён и построен.
+    pub fn source_enabled(&self, key: &str) -> bool {
+        self.sources.iter().any(|s| provider_key(&s.provider_id) == key)
+    }
+
+    /// Прикрепляет найденный трек другого источника к записи как ещё одну копию (замена для загрузки).
+    /// Уже сохранённая копия с тем же провайдером и внешним id возвращается как есть.
+    pub fn attach_remote(
+        &mut self,
+        db: &mut Db,
+        recording: RecordingId,
+        track: RemoteTrack,
+        provider_id: ProviderId,
+        provider_name: String,
+    ) -> anyhow::Result<CandidateId> {
+        if let Some((candidate, _)) = db.candidate_by_external(&provider_key(&provider_id), &track.remote_id)? {
+            return Ok(candidate);
+        }
+        let cand = RemoteCand { id: 0, provider_id, provider_name, track, persisted: None };
+        let promoted = db.promote_remote(Some(recording), None, std::slice::from_ref(&new_candidate(&cand)))?;
+        promoted.candidates.first().copied().ok_or_else(|| anyhow!(tr("кандидат не сохранён")))
+    }
+
     /// `CancelSearch`: результаты этой выдачи больше не принимаются.
     pub fn cancel(&mut self, request_id: SearchRequestId) {
         if self.session.as_ref().is_some_and(|s| s.request_id == request_id) {
@@ -924,7 +952,7 @@ impl RemoteSearch {
 }
 
 /// Запрос к источнику с таймаутом. Зависший запрос доработает в своём потоке и его ответ будет отброшен.
-fn search_with_timeout(
+pub(crate) fn search_with_timeout(
     source: Arc<dyn Source>,
     query: &str,
     timeout: Duration,

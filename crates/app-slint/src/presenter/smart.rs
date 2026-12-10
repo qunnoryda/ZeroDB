@@ -32,6 +32,19 @@ fn rule_label(kind: usize) -> String {
     rule_labels()[kind].clone()
 }
 
+/// Название для показа: встроенные плейлисты хранятся по-русски (см. `core::service::smart`),
+/// их переводим здесь; пользовательские имена показываются как введены.
+fn preset_display_name(name: &str) -> String {
+    match name {
+        // английские варианты — базы, созданные раньше при английском интерфейсе
+        "Любимые (4★ и выше)" | "Favorites (4★ and up)" => tr("Любимые (4★ и выше)"),
+        "Часто слушаю" | "Most played" => tr("Часто слушаю"),
+        "Давно не слушал" | "Not played recently" => tr("Давно не слушал"),
+        "Недавно добавленные" | "Recently added" => tr("Недавно добавленные"),
+        other => other.to_string(),
+    }
+}
+
 /// Порядки в редакторе; совпадают с `SmartSort::ALL`.
 fn sort_labels() -> [String; 7] {
     [
@@ -122,7 +135,7 @@ impl Presenter {
                     .iter()
                     .map(|r| SmartRowData {
                         uid: r.playlist.uid.clone().into(),
-                        name: r.playlist.name.clone().into(),
+                        name: preset_display_name(&r.playlist.name).into(),
                         meta: rules_summary(&r.playlist).into(),
                         count: i32::try_from(r.track_count).unwrap_or(i32::MAX),
                     })
@@ -137,7 +150,7 @@ impl Presenter {
                 self.smart.detail_model.set_vec(rows);
                 let actions = ui.global::<SmartActions>();
                 actions.set_detail_uid(playlist.uid.clone().into());
-                actions.set_detail_name(playlist.name.clone().into());
+                actions.set_detail_name(preset_display_name(&playlist.name).into());
                 actions.set_detail_meta(rules_summary(&playlist).into());
                 actions.set_detail_count(i32::try_from(tracks.len()).unwrap_or(i32::MAX));
                 self.smart.detail_tracks = tracks;

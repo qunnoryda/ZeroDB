@@ -5,7 +5,7 @@
 //! чтобы их можно было играть через сервис адаптера `deezer` (звук — с YouTube).
 
 use core_model::i18n::{tr, trf};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use core_model::{CoverKey, OnlineAlbum, OnlineRelease, ReleaseKind};
@@ -32,8 +32,43 @@ pub struct ArtistFetch {
     pub fans: Option<u64>,
     pub top: Vec<RemoteTrack>,
     pub releases: Vec<OnlineRelease>,
+    pub album_count: u32,
+    pub track_count: Option<u32>,
     /// Скачанные обложки (URL → ключ) для треков: ядро подставляет их во временные записи.
     pub covers: Vec<(String, CoverKey)>,
+}
+
+/// Число треков дискографии: сумма `nb_tracks` по релизам без повторов (название и тип). Если хотя бы
+/// у одного релиза числа нет — `None`.
+pub fn discography_tracks(albums: &[DzAlbum]) -> Option<u32> {
+    let mut seen = HashSet::new();
+    let mut total: u32 = 0;
+    for a in albums {
+        if !seen.insert((a.record_type.as_str(), norm(&a.title))) {
+            continue;
+        }
+        total = total.checked_add(a.nb_tracks?)?;
+    }
+    Some(total)
+}
+
+/// Наибольшее число релизов, у которых досчитываются треки (по запросу на релиз).
+const COUNT_RELEASES_MAX: usize = 80;
+
+/// Число треков по релизам дискографии: в списке альбомов исполнителя Deezer его не отдаёт, поэтому
+/// спрашиваем каждый релиз. `None` — сеть не ответила или релизов слишком много.
+pub fn fetch_discography_tracks(http: &Http, release_ids: &[u64]) -> Option<u32> {
+    if release_ids.len() > COUNT_RELEASES_MAX {
+        return None;
+    }
+    let dz = Deezer::new(http.clone());
+    let mut total: u32 = 0;
+    for id in release_ids {
+        let detail = dz.album(*id).ok()??;
+        let n = detail.album.nb_tracks.unwrap_or(detail.tracks.len() as u32);
+        total = total.checked_add(n)?;
+    }
+    Some(total)
 }
 
 #[derive(Debug)]
@@ -153,7 +188,9 @@ pub fn fetch_artist(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, q
     let artist = pick_artist(query, &found).ok_or_else(|| tr("Исполнителя нет в каталоге Deezer").to_owned())?.clone();
     let top = dz.artist_top(artist.id, TOP_LIMIT).map_err(err_text)?;
     let albums = dz.artist_albums(artist.id).map_err(err_text)?;
+    let track_count = discography_tracks(&albums);
     let releases = releases_from(albums);
+    let album_count = releases.iter().filter(|(r, _)| r.kind == ReleaseKind::Album).count() as u32;
     let top: Vec<RemoteTrack> = top.iter().map(remote_track).collect();
 
     let picture_url = artist.picture_xl.clone().or(artist.picture_big.clone());
@@ -178,6 +215,8 @@ pub fn fetch_artist(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, q
         fans: artist.nb_fan,
         top,
         releases,
+        album_count,
+        track_count,
         covers: track_covers,
     })
 }
@@ -238,10 +277,21 @@ mod tests {
             title: title.into(),
             record_type: kind.into(),
             release_date: date.into(),
+            nb_tracks: None,
             cover_medium: Some(format!("c{id}")),
             cover_big: None,
             cover_xl: None,
         }
+    }
+
+    #[test]
+    fn discography_tracks_skips_editions_and_needs_every_count() {
+        let with = |id: u64, title: &str, kind: &str, n: Option<u32>| DzAlbum { nb_tracks: n, ..album(id, title, kind, "2001-01-01") };
+        let full = [with(1, "A", "album", Some(10)), with(2, "A", "album", Some(10)), with(3, "B", "single", Some(2))];
+        assert_eq!(discography_tracks(&full), Some(12), "явный и чистый вариант одного альбома считаются один раз");
+        let partial = [with(1, "A", "album", Some(10)), with(2, "B", "album", None)];
+        assert_eq!(discography_tracks(&partial), None);
+        assert_eq!(discography_tracks(&[]), Some(0));
     }
 
     #[test]

@@ -33,7 +33,7 @@ fn migrations_from_zero_and_reopen() {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 8);
+        assert_eq!(SCHEMA_VERSION, 9);
         db.conn.prepare("SELECT rating FROM recordings").unwrap();
         // Таблицы миграции 3 на месте.
         db.conn.prepare("SELECT service, query_key, response, fetched_at FROM metadata_cache").unwrap();
@@ -588,6 +588,31 @@ fn list_artists_groups_by_album_artist_then_artist() {
     assert_eq!(by_name("Alpha").album_count, 0, "пустой альбом не считается");
     assert_eq!(by_name("alpha").album_count, 1);
     assert!(!artists.iter().any(|a| a.name == "Guest"));
+}
+
+#[test]
+fn list_artists_takes_max_of_local_and_cached_online_counts() {
+    let mut db = db_with_root();
+    db.upsert_local_tracks("/music", &[track("/music/a.mp3", "One", "Alpha", "Disc", Some(1))]).unwrap();
+    // Кеш хранится без учёта регистра имени; большее значение побеждает, меньшее не уменьшает строку.
+    assert!(db.store_artist_online_counts("alpha", 12, Some(150)).unwrap());
+    let artists = db.list_artists().unwrap();
+    assert_eq!((artists[0].album_count, artists[0].track_count), (12, 150));
+
+    // Меньший альбомный счёт не уменьшает строку; неизвестное число треков не стирает прежнее.
+    db.store_artist_online_counts("ALPHA", 0, None).unwrap();
+    let artists = db.list_artists().unwrap();
+    assert_eq!((artists[0].album_count, artists[0].track_count), (1, 150));
+}
+
+#[test]
+fn store_artist_online_counts_reports_changes() {
+    let db = Db::open_in_memory().unwrap();
+    assert!(db.store_artist_online_counts("Daft Punk", 4, Some(40)).unwrap());
+    assert!(!db.store_artist_online_counts("daft punk", 4, Some(40)).unwrap(), "то же значение — не изменение");
+    assert!(!db.store_artist_online_counts("Daft Punk", 4, None).unwrap(), "без числа треков прежнее сохраняется");
+    assert!(db.store_artist_online_counts("Daft Punk", 5, Some(40)).unwrap());
+    assert_eq!(db.artist_online_counts().unwrap().get("daft punk"), Some(&(5, 40)));
 }
 
 #[test]

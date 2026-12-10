@@ -11,6 +11,7 @@ pub mod replaygain;
 pub mod scrobble;
 pub mod service;
 pub mod sources_cfg;
+pub mod substitute;
 
 pub use replaygain::{PREAMP_LIMIT_DB, parse_preamp_db, replay_gain_factor, sanitize_preamp_db};
 pub use enrich::{HttpSource, MetadataSource};

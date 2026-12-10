@@ -68,6 +68,10 @@ pub struct ArtistOnline {
     pub top: Vec<SearchRecordingRow>,
     /// Все релизы, новые сначала.
     pub releases: Vec<OnlineRelease>,
+    /// Число альбомов каталога (релизы типа «альбом», без повторов explicit/clean).
+    pub album_count: u32,
+    /// Число треков всей дискографии, если Deezer его отдал; иначе `None`.
+    pub track_count: Option<u32>,
     /// Треки можно слушать: установлен адаптер с сервисом Deezer.
     pub playable: bool,
 }
@@ -113,4 +117,6 @@ pub enum OnlineEvent {
     Albums { query: String, albums: Vec<OnlineAlbum> },
     /// Сохранённые релизы, недавно сохранённые сначала (при старте и после каждого изменения).
     SavedReleases(Vec<OnlineAlbum>),
+    /// Число треков дискографии досчитано после `Artist` (по запросу к каждому релизу).
+    ArtistTracks { query: String, track_count: u32 },
 }

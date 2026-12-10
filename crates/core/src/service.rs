@@ -42,6 +42,7 @@ mod radio;
 mod smart;
 mod stats;
 mod home;
+mod substitute;
 use library::LibraryState;
 use online::OnlineMsg;
 use radio::{RadioMsg, RadioState};
@@ -198,6 +199,8 @@ enum Msg {
     Scrobble(ScrobbleMsg),
     /// Ответ рабочего потока радио (`service/radio.rs`).
     Radio(RadioMsg),
+    /// Поиск замены для загрузки из источника «только слушать» (`service/substitute.rs`).
+    Substitute(substitute::SubstituteMsg),
 }
 
 /// Зачем запрашивали ссылку у источника.
@@ -433,6 +436,8 @@ struct Core {
     bulk_resolver: Option<Sender<(CandidateId, ResolvePurpose, crate::remote_search::ResolveJob)>>,
     /// Кандидаты, отправленные в `bulk_resolver` и ещё не получившие ответ.
     bulk_pending: HashSet<CandidateId>,
+    /// Копии «только слушать», для которых сейчас ищется замена в других источниках.
+    substituting: HashSet<CandidateId>,
     /// Пользователь нажал паузу, пока трек готовился: открыть его на паузе.
     pending_paused: bool,
     /// Трек играет из ещё скачиваемого файла (перемотка — после загрузки).
@@ -590,6 +595,7 @@ impl Core {
             resolve_gen: 0,
             bulk_resolver: None,
             bulk_pending: HashSet::new(),
+            substituting: HashSet::new(),
             pending_paused: false,
             live: None,
             live_refused: None,
@@ -685,6 +691,7 @@ impl Core {
                     self.finish_adapter_import(adapter_id, service, result);
                 }
                 Msg::Online(msg) => self.finish_online(msg),
+                Msg::Substitute(msg) => self.finish_substitute(msg),
                 Msg::Radio(msg) => self.finish_radio(msg),
                 Msg::Home(msg) => self.finish_home(msg),
                 Msg::Scrobble(msg) => {
@@ -1668,7 +1675,12 @@ impl Core {
 
     fn start_download(&mut self, candidate: CandidateId, pin_offline: bool) {
         // Временный кандидат поиска сначала сохраняется в БД: загрузка пишет строки по постоянному id.
-        let Some((_, candidate)) = self.promote_candidate_now(candidate) else { return };
+        let Some((recording, candidate)) = self.promote_candidate_now(candidate) else { return };
+        // Источник разрешает только слушать (SoundCloud): качаем ту же запись из другого источника.
+        if self.download_forbidden(candidate) {
+            self.download_via_substitute(recording, candidate, pin_offline, false);
+            return;
+        }
         let recording = match self.db.recording_for_candidate(candidate) {
             Ok(Some(id)) => id,
             Ok(None) => {
@@ -1972,6 +1984,9 @@ impl Core {
     fn queue_pinned_download(&mut self, candidate: CandidateId, recording_id: RecordingId) -> bool {
         if self.bulk_pending.contains(&candidate) {
             return true;
+        }
+        if self.download_forbidden(candidate) {
+            return self.download_via_substitute(recording_id, candidate, true, true);
         }
         // Подменённый резолвер (тесты) отвечает сразу — обычный путь.
         if self.downloads.resolver().is_some() {

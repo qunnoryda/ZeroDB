@@ -177,6 +177,7 @@ fn main() -> anyhow::Result<()> {
         "en" => 2,
         _ => 0,
     });
+    let ui_weak_lang = ui.as_weak();
     ui.on_language_changed(move |index| {
         let value = match index {
             1 => "ru",
@@ -187,6 +188,10 @@ fn main() -> anyhow::Result<()> {
             log::warn!("язык не сохранён: {e}");
         }
         i18n::set_language(i18n::language_from_setting(value));
+        // Надписи, которые сейчас не перерисовываются, иначе остались бы на старом языке
+        // до первой перерисовки их области; строки из Rust собираются заново презентером.
+        force_full_repaint(&ui_weak_lang);
+        with_presenter(|p| p.language_changed());
     });
     ui.set_cache_path(dir.join("cache").join("audio").to_string_lossy().into_owned().into());
 

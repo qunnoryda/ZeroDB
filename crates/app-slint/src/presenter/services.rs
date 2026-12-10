@@ -115,9 +115,10 @@ impl Presenter {
         });
     }
 
-    fn update_checked(&mut self, ui: &AppWindow, result: Result<Option<Release>, String>, manual: bool) {
+    pub(super) fn update_checked(&mut self, ui: &AppWindow, result: Result<Option<Release>, String>, manual: bool) {
         self.services.busy = false;
         ui.set_update_busy(false);
+        self.lang.update = Some((result.clone(), manual));
         match result {
             Ok(Some(r)) => {
                 ui.set_update_version(r.version.clone().into());

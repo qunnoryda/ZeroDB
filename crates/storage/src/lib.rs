@@ -513,13 +513,18 @@ impl Db {
                 group.2 = cover.map(CoverKey);
             }
         }
+        // Онлайн-счётчики из кеша: в строке показываем максимум из фонотеки и каталога.
+        let online = self.artist_online_counts()?;
         let mut artists: Vec<ArtistRow> = groups
             .into_iter()
-            .map(|(name, (track_count, albums, cover_key))| ArtistRow {
-                name,
-                track_count,
-                album_count: u32::try_from(albums.len()).unwrap_or(u32::MAX),
-                cover_key,
+            .map(|(name, (track_count, albums, cover_key))| {
+                let (online_albums, online_tracks) = online.get(&name.to_lowercase()).copied().unwrap_or((0, 0));
+                ArtistRow {
+                    album_count: u32::try_from(albums.len()).unwrap_or(u32::MAX).max(online_albums),
+                    track_count: track_count.max(online_tracks),
+                    name,
+                    cover_key,
+                }
             })
             .collect();
         artists.sort_by(|a, b| {
@@ -706,6 +711,41 @@ impl Db {
             params![id.0, played_at_ms],
         )?;
         Ok(())
+    }
+
+    /// Сохраняет онлайн-счётчики исполнителя. `tracks = None` (Deezer не отдал число) оставляет прежнее
+    /// значение. `true` — если сохранённые счётчики изменились.
+    pub fn store_artist_online_counts(&self, name: &str, albums: u32, tracks: Option<u32>) -> Result<bool> {
+        let prev: Option<(u32, Option<u32>)> = self
+            .conn
+            .query_row(
+                "SELECT albums, tracks FROM artist_online_counts WHERE name = ?1",
+                params![name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        self.conn.execute(
+            "INSERT INTO artist_online_counts (name, albums, tracks, updated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(name) DO UPDATE SET albums = excluded.albums,
+                 tracks = COALESCE(excluded.tracks, artist_online_counts.tracks), updated_at = excluded.updated_at",
+            params![name, albums, tracks, now_ms()],
+        )?;
+        let now_tracks = tracks.or(prev.and_then(|p| p.1));
+        Ok(prev != Some((albums, now_tracks)))
+    }
+
+    /// Онлайн-счётчики исполнителей из кеша: ключ — имя в нижнем регистре, значение — (альбомы, треки).
+    pub fn artist_online_counts(&self) -> Result<HashMap<String, (u32, u32)>> {
+        let mut stmt = self.conn.prepare("SELECT name, albums, tracks FROM artist_online_counts")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, (r.get::<_, u32>(1)?, r.get::<_, Option<u32>>(2)?.unwrap_or(0))))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (name, counts) = row?;
+            out.insert(name.to_lowercase(), counts);
+        }
+        Ok(out)
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {

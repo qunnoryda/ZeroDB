@@ -192,3 +192,24 @@ fn migration_8_from_v7_keeps_rows_and_fills_uids() {
     // Старые строки не попадают в tombstones при миграции.
     assert!(tombstones(c, "favorites").is_empty());
 }
+
+#[test]
+fn migration_9_from_v8_adds_artist_online_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v8.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(PRAGMAS).unwrap();
+        for sql in &crate::schema::MIGRATIONS[..8] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 8).unwrap();
+        insert_recording(&conn, "Old");
+    }
+    let db = Db::open(&path).unwrap();
+    let v: i64 = db.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+    assert_eq!(v, SCHEMA_VERSION);
+    assert_eq!(db.recording_meta(RecordingId(1)).unwrap().unwrap().title, "Old");
+    assert!(db.store_artist_online_counts("Artist", 3, Some(30)).unwrap());
+    assert_eq!(db.artist_online_counts().unwrap().get("artist"), Some(&(3, 30)));
+}

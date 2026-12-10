@@ -455,15 +455,13 @@ export component PlaylistsScreen inherits Rectangle {
                     clicked => { root.create-clicked(); }
                 }
                 Button {
-                    text: @tr("Импорт…");
+                    text: @tr("Импорт из файла или Spotify…");
                     kind: 1;
-                    width: 120px;
                     clicked => { root.import-clicked(); }
                 }
                 if root.service-import : Button {
-                    text: @tr("Из YouTube, SoundCloud…");
+                    text: @tr("Из YouTube, SoundCloud, Deezer…");
                     kind: 1;
-                    width: 252px;
                     clicked => { root.service-import-clicked(); }
                 }
                 Rectangle { horizontal-stretch: 1; }
@@ -525,15 +523,13 @@ export component PlaylistsScreen inherits Rectangle {
                         clicked => { root.create-clicked(); }
                     }
                     Button {
-                        text: @tr("Импорт…");
+                        text: @tr("Импорт из файла или Spotify…");
                         kind: 1;
-                        width: 120px;
                         clicked => { root.import-clicked(); }
                     }
                     if root.service-import : Button {
-                        text: @tr("Из YouTube, SoundCloud…");
+                        text: @tr("Из YouTube, SoundCloud, Deezer…");
                         kind: 1;
-                        width: 252px;
                         clicked => { root.service-import-clicked(); }
                     }
                 }
@@ -1232,7 +1228,10 @@ export component PlaylistScreen inherits Rectangle {
             height: Layout.toolbar-h;
             background: Palette.canvas;
             HorizontalLayout {
+                // иконка на линии контента (24 px), кнопка по центру панели
                 padding-left: 16px;
+                padding-top: (Layout.toolbar-h - 36px) / 2;
+                padding-bottom: (Layout.toolbar-h - 36px) / 2;
                 alignment: start;
                 IconButton {
                     size: 36px;
@@ -2043,6 +2042,7 @@ export component ImportWizard inherits Rectangle {
     callback choose-file();
     callback submit();
     callback cancel();
+    callback open-url(string);
 
     property <int> pct: root.total > 0 ? Math.floor(root.processed * 100 / root.total) : 0;
     // shown: диалог выехал и проявился; step-shown: содержимое текущего шага проявилось
@@ -2200,20 +2200,38 @@ export component ImportWizard inherits Rectangle {
                     }
                 }
             }
-            // подсказка про Spotify
+            // подсказка про Spotify: ссылки на сервисы выгрузки в CSV
             Rectangle {
-                height: 48px;
                 background: Palette.selected;
                 border-radius: Layout.radius-m;
-                Text {
-                    x: 12px;
-                    width: parent.width - 24px;
-                    height: parent.height;
-                    text: @tr("Плейлист Spotify: выгрузите его в CSV через Exportify или TuneMyMusic");
-                    color: Palette.text;
-                    font-size: Type.body;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Text {
+                        text: @tr("Плейлист Spotify: выгрузите его в CSV через один из сервисов и выберите файл здесь");
+                        color: Palette.text;
+                        font-size: Type.body;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 16px;
+                        for link in [
+                            { label: "Exportify ↗", url: "https://exportify.net" },
+                            { label: "TuneMyMusic ↗", url: "https://www.tunemymusic.com/transfer/spotify-to-file" },
+                        ] : Text {
+                            text: link.label;
+                            color: Palette.accent;
+                            font-size: Type.body;
+                            font-weight: Type.semibold;
+                            accessible-role: button;
+                            accessible-label: link.label;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-url(link.url); }
+                            }
+                        }
+                    }
                 }
             }
             // название
@@ -2385,6 +2403,9 @@ export component ImportWizard inherits Rectangle {
             HorizontalLayout {
                 padding-left: 24px;
                 padding-right: 24px;
+                // кнопки по центру подвала по вертикали
+                padding-top: (64px - Layout.control-h) / 2;
+                padding-bottom: (64px - Layout.control-h) / 2;
                 spacing: 8px;
                 alignment: end;
                 Button {
@@ -2890,8 +2911,10 @@ export component ImportReportScreen inherits Rectangle {
             height: Layout.topbar-h;
             background: Palette.canvas;
             HorizontalLayout {
-                padding-left: 24px;
+                padding-left: 16px;
                 padding-right: 24px;
+                padding-top: (Layout.topbar-h - 36px) / 2;
+                padding-bottom: (Layout.topbar-h - 36px) / 2;
                 spacing: 12px;
                 alignment: stretch;
                 IconButton {

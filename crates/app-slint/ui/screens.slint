@@ -877,15 +877,17 @@ export component AlbumScreen inherits Rectangle {
             height: Layout.toolbar-h;
             background: Palette.canvas;
             HorizontalLayout {
-                padding-left: 16px;
+                // шеврон на линии контента (24 px): у ghost-кнопки внутренний отступ 16
+                padding-left: 8px;
+                padding-top: (Layout.toolbar-h - Layout.control-h) / 2;
+                padding-bottom: (Layout.toolbar-h - Layout.control-h) / 2;
                 alignment: stretch;
                 Button {
-                    text: root.back-page == 9 ? @tr("Исполнитель") : root.back-page == 3 ? @tr("Поиск") : root.back-page == 6 ? @tr("Избранное") : @tr("Альбомы");
+                    text: root.back-page == 9 ? @tr("Исполнитель") : root.back-page == 3 ? @tr("Поиск") : root.back-page == 6 ? @tr("Избранное") : root.back-page == 13 ? @tr("Главная") : @tr("Альбомы");
                     kind: 2;
                     base: Palette.canvas;
                     has-icon: true;
                     icon: Icons.chevron-left;
-                    width: 184px;
                     clicked => { root.navigate(root.back-page); }
                 }
                 Rectangle { horizontal-stretch: 1; }
@@ -1061,6 +1063,10 @@ export component AlbumScreen inherits Rectangle {
                 duration: track.duration;
                 playing: track.playing;
                 show-menu: true;
+                // у всех треков альбома одна обложка — обложка альбома
+                show-cover: true;
+                cover: root.album-cover;
+                has-cover: root.album-has-cover;
                 play => { root.play-album-track(i); }
                 menu-requested(id, x, y) => { root.open-menu(id, x, y); }
             }
@@ -1216,7 +1222,10 @@ export component ArtistScreen inherits Rectangle {
                 height: Layout.toolbar-h;
                 background: Palette.canvas;
                 HorizontalLayout {
-                    padding-left: 16px;
+                    // шеврон на линии контента (24 px): у ghost-кнопки внутренний отступ 16
+                    padding-left: 8px;
+                    padding-top: (Layout.toolbar-h - Layout.control-h) / 2;
+                    padding-bottom: (Layout.toolbar-h - Layout.control-h) / 2;
                     alignment: stretch;
                     Button {
                         text: root.back-page == 0 ? @tr("Треки")
@@ -1231,7 +1240,6 @@ export component ArtistScreen inherits Rectangle {
                         base: Palette.canvas;
                         has-icon: true;
                         icon: Icons.chevron-left;
-                        width: 184px;
                         clicked => { root.navigate(root.back-page); }
                     }
                     Rectangle { horizontal-stretch: 1; }
@@ -2714,6 +2722,8 @@ component SettingsRow inherits Rectangle {
     // подсветка строки при наведении; TouchArea первым — кнопки и переключатели поверх него получают клики
     area := TouchArea { }
     HorizontalLayout {
+        // небольшой отступ справа: переключатели и кнопки не прижаты к краю подсветки
+        padding-right: 12px;
         spacing: 16px;
         alignment: stretch;
         VerticalLayout {
@@ -3714,6 +3724,7 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
                 HorizontalLayout {
+                    padding-right: 12px;
                     spacing: 8px;
                     alignment: stretch;
                     Text {
@@ -3755,6 +3766,7 @@ export component SettingsScreen inherits Rectangle {
 
                 // Navidrome / OpenSubsonic: форма сервера
                 HorizontalLayout {
+                    padding-right: 12px;
                     spacing: 12px;
                     alignment: stretch;
                     Text {
@@ -3831,6 +3843,7 @@ export component SettingsScreen inherits Rectangle {
 
                 // Jamendo: ключ клиента и переключатель
                 HorizontalLayout {
+                    padding-right: 12px;
                     spacing: 12px;
                     alignment: stretch;
                     VerticalLayout {
@@ -3883,6 +3896,7 @@ export component SettingsScreen inherits Rectangle {
 
                 // Internet Archive и Audius: только переключатели и пометка о лицензиях
                 HorizontalLayout {
+                    padding-right: 12px;
                     spacing: 12px;
                     alignment: stretch;
                     VerticalLayout {
@@ -3910,6 +3924,7 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
                 HorizontalLayout {
+                    padding-right: 12px;
                     spacing: 12px;
                     alignment: stretch;
                     VerticalLayout {
