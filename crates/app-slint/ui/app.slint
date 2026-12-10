@@ -3,14 +3,14 @@
 // не удалять и не менять типы. Вёрстка внутри — свободная.
 
 import "../assets/fonts/Inter.ttf";
-import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, TransferRowData, PlaylistTileData, PlaylistTrackData, MatchRowData, MatchOptionData, AdapterData, AccountData, ServiceChipData, EqBandData, ProblemRowData, StatsDayData, StatsTrackData, StatsArtistData } from "types.slint";
+import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, TransferRowData, PlaylistTileData, PlaylistTrackData, MatchRowData, MatchOptionData, AdapterData, AccountData, ServiceChipData, EqBandData, ProblemRowData, StatsDayData, StatsTrackData, StatsArtistData, SidebarItemData } from "types.slint";
 import { StatsScreen } from "stats.slint";
 import { Palette, Layout, Motion, CoverSync, Type } from "theme.slint";
 import { ListView } from "std-widgets.slint";
 import { Sidebar, TransportBar, QueuePanel, MiniPlayer } from "shell.slint";
 import { TracksScreen, FavoritesScreen, HistoryScreen, AlbumsScreen, AlbumScreen, ArtistsScreen, ArtistScreen, SearchScreen, SettingsScreen, EmptyLibrary, NowPlayingScreen, NowPanel } from "screens.slint";
 import { AddToPlaylistPopup, PlaylistsScreen, PlaylistScreen, ImportWizard, ImportReportScreen, ServiceImportDialog, ImportServiceData, CollectionData } from "playlists.slint";
-import { IconButton, WheelForward, Scroll, Button, LibraryActions, LyricsActions } from "components.slint";
+import { IconButton, WheelForward, Scroll, Button, LibraryActions, LyricsActions, PinActions } from "components.slint";
 import { TagEditorDialog, DropDialog, ProblemsScreen, LyricsPasteDialog } from "tools.slint";
 import { HomeScreen, HomeSummaryData } from "home.slint";
 import { Icons } from "icons.slint";
@@ -19,7 +19,7 @@ import { SmartScreen, SmartEditorDialog, SmartActions, SmartRowData, SmartRuleDa
 // Структуры TrackRowData, AlbumData, QueueRowData объявлены в types.slint (без изменений) и реэкспортируются.
 export { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, TransferRowData, CoverSync }
 export { TrayPlayer } from "tray.slint";
-export { LibraryActions, LyricsActions, ProblemRowData, StatsDayData, StatsTrackData, StatsArtistData, HomeSummaryData }
+export { LibraryActions, LyricsActions, PinActions, SidebarItemData, ProblemRowData, StatsDayData, StatsTrackData, StatsArtistData, HomeSummaryData }
 export { SmartActions, SmartRowData, SmartRuleData }
 
 export component AppWindow inherits Window {
@@ -337,7 +337,12 @@ export component AppWindow inherits Window {
 
     // ---------- Плейлисты и импорт (контракт с presenter.rs)
     in property <[PlaylistTileData]> playlists;
-    in property <[PlaylistTileData]> recent-playlists;  // блок «Недавние» в сайдбаре (≤ 3)
+    // сайдбар: «Закреплённое» и «Недавние» (≤ 3: плейлисты и альбомы, последние открытые)
+    in property <[SidebarItemData]> pinned-items;
+    in property <[SidebarItemData]> recent-items;
+    callback open-pinned(int);   // индекс в pinned-items
+    callback unpin(int);         // индекс в pinned-items
+    callback open-recent(int);   // индекс в recent-items
     in property <int> playlist-id: -1;
     in property <int> playlist-undo-count: 0;   // снекбар «Убрано из плейлиста: N»
     in property <string> playlist-notice: "";   // сообщение в снекбаре экрана «Плейлист»      // открытый плейлист (page 11)
@@ -668,7 +673,8 @@ export component AppWindow inherits Window {
         track-count: root.track-count;
         favorites-count: root.favorites-count;
         playlist-count: root.playlists.length;
-        recent: root.recent-playlists;
+        pinned: root.pinned-items;
+        recent: root.recent-items;
         current-playlist: root.playlist-id;
         update-busy: root.update-busy;
         update-status: root.update-status;
@@ -680,6 +686,9 @@ export component AppWindow inherits Window {
             root.open-playlist(id);
             root.page = 11;
         }
+        open-pinned(i) => { root.open-pinned(i); }
+        unpin(i) => { root.unpin(i); }
+        open-recent(i) => { root.open-recent(i); }
     }
 
     // основная область: плашка ошибки и экраны

@@ -4,6 +4,13 @@ msgstr ""
 "Language: ru\n"
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
 
+#: app-slint/src/presenter/artist_online.rs:77
+msgid "{n} релиз"
+msgid_plural "{n} релизов"
+msgstr[0] "{n} релиз"
+msgstr[1] "{n} релиза"
+msgstr[2] "{n} релизов"
+
 #: app-slint/src/presenter/home.rs:486
 msgid "{n} день назад"
 msgid_plural "{n} дней назад"
@@ -78,7 +85,7 @@ msgstr[0] "{n} плейлист"
 msgstr[1] "{n} плейлиста"
 msgstr[2] "{n} плейлистов"
 
-#: ui/screens.slint:681
+#: ui/screens.slint:690
 #: ui/stats.slint:265
 #: ui/stats.slint:306
 msgid "{n} прослушивание"
@@ -97,7 +104,7 @@ msgstr[1] "{n} трека"
 msgstr[2] "{n} треков"
 
 #: ui/theme.slint:178
-#: app-slint/src/presenter.rs:2881
+#: app-slint/src/presenter.rs:2887
 msgid "{n} альбом"
 msgid_plural "{n} альбомов"
 msgstr[0] "{n} альбом"
@@ -117,10 +124,3 @@ msgid_plural "Теги: {n} треков"
 msgstr[0] "Теги: {n} трек"
 msgstr[1] "Теги: {n} трека"
 msgstr[2] "Теги: {n} треков"
-
-#: app-slint/src/presenter/artist_online.rs:77
-msgid "{n} релиз"
-msgid_plural "{n} релизов"
-msgstr[0] "{n} релиз"
-msgstr[1] "{n} релиза"
-msgstr[2] "{n} релизов"

@@ -18,7 +18,7 @@ use crate::artwork::Target;
 use crate::{AppWindow, ArtistData, HomeSummaryData, PlaylistTileData, TrackRowData};
 
 /// Плиток песен в свёрнутом разделе.
-const COLLAPSED_SONGS: usize = 5;
+const COLLAPSED_SONGS: usize = 12;
 /// Строк в раскрытом разделе сразу и шаг «Показать ещё».
 const EXPANDED_PAGE: usize = 100;
 /// Исполнителей в ряду.
@@ -132,7 +132,7 @@ impl HomeState {
 impl Presenter {
     // ================================================================= сборка разделов
 
-    /// «Недавние плейлисты»: те же плейлисты, что в блоке «Недавние» сайдбара, до 5.
+    /// «Недавние плейлисты»: те же плейлисты, что в блоке «Недавние» сайдбара, до 12.
     pub(super) fn set_home_playlists(&mut self, rows: Vec<(PlaylistId, String, String, Option<CoverKey>)>) {
         let same = self.home.playlist_ids.len() == rows.len()
             && rows.iter().enumerate().all(|(i, (id, name, meta, cover))| {
@@ -203,7 +203,7 @@ impl Presenter {
         self.home.artists.set_vec(data);
     }
 
-    /// «Лайкнутые песни»: последние 5 или (раскрыто) первые `liked_limit` из избранного.
+    /// «Избранное» (бывш. «Лайкнутые песни»): последние 12 или (раскрыто) первые `liked_limit` из избранного.
     pub(super) fn rebuild_home_liked(&mut self) {
         let n = if self.home.liked_open { self.home.liked_limit } else { COLLAPSED_SONGS };
         self.artwork.forget_targets(|t| matches!(t, Target::HomeLiked(_)));
@@ -215,7 +215,7 @@ impl Presenter {
         }
     }
 
-    /// «Недавние песни»: свёрнуто — 5 разных песен, раскрыто — история как есть (`recent_limit`).
+    /// «Недавние песни»: свёрнуто — 12 разных песен, раскрыто — история как есть (`recent_limit`).
     pub(super) fn rebuild_home_recent(&mut self) {
         let index: Vec<usize> = if self.home.recent_open {
             (0..self.history.len().min(self.home.recent_limit)).collect()

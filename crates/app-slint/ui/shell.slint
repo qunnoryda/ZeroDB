@@ -1,8 +1,8 @@
 // Оболочка: сайдбар (208 / рейка 64), транспортная панель (76 / компактная), панель очереди (304).
 
-import { TrackRowData, AlbumData, QueueRowData, PlaylistTileData } from "types.slint";
+import { TrackRowData, AlbumData, QueueRowData, PlaylistTileData, SidebarItemData } from "types.slint";
 import { Palette, Layout, Type, Motion, Fmt, Fonts } from "theme.slint";
-import { ListView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { Icons } from "icons.slint";
 import { IconButton, Button, Cover, Slider, NavItem, QueueItem, Icon, Scroll, ChoiceMenu } from "components.slint";
 
@@ -13,15 +13,24 @@ export component Sidebar inherits Rectangle {
     in property <int> track-count: 0;
     in property <int> favorites-count: 0;
     in property <int> playlist-count: 0;
-    // «Недавние»: до трёх плейлистов (последние открытые/изменённые); пусто — блок скрыт.
-    in property <[PlaylistTileData]> recent;
+    // «Недавние»: плейлисты и альбомы (последние открытые); пусто — блок скрыт.
+    in property <[SidebarItemData]> recent;
+    // «Закреплённое»: плейлисты, альбомы, треки; пусто — блок скрыт.
+    in property <[SidebarItemData]> pinned;
     in property <int> current-playlist: -1;
     // проверка обновлений из шапки
     in property <bool> update-busy: false;
     in property <string> update-status;
     callback navigate(int);
     callback open-playlist(int);
+    callback open-pinned(int);   // индекс в pinned
+    callback unpin(int);         // индекс в pinned
+    callback open-recent(int);   // индекс в recent
     callback update-check();
+    // индекс закреплённого пункта, для которого открыто меню «Открепить»
+    property <int> pin-index: -1;
+    property <length> pin-x: 0px;
+    property <length> pin-y: 0px;
 
     // строка статуса под заголовком: показывается после нажатия и гаснет через несколько секунд
     property <bool> status-shown: false;
@@ -236,7 +245,70 @@ export component Sidebar inherits Rectangle {
             clicked => { root.navigate(15); }
         }
 
-        Rectangle { vertical-stretch: 1; }
+        // «Закреплённое»: в свободном месте после «Статистики»; при многих пунктах — прокрутка
+        if !root.compact && root.pinned.length > 0 : Rectangle { height: 12px; }
+        if !root.compact && root.pinned.length > 0 : Text {
+            height: 24px;
+            text: @tr("ЗАКРЕПЛЁННОЕ");
+            color: Palette.secondary;
+            font-size: Type.cap;
+            font-weight: Type.semibold;
+            vertical-alignment: center;
+        }
+        if !root.compact && root.pinned.length > 0 : ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: root.pinned.length * 36px + (root.pinned.length - 1) * 4px;
+                spacing: 4px;
+                // пункты сверху, сразу под заголовком (а не по центру свободного места)
+                alignment: start;
+                for p[i] in root.pinned : Rectangle {
+                    height: 36px;
+                    border-radius: Layout.radius-s;
+                    property <bool> sel: p.kind == 0 && root.page == 11 && root.current-playlist == p.id;
+                    background: self.sel ? Palette.selected : (pin-ov.has-hover ? Palette.hover : transparent);
+                    animate background { duration: Motion.hover; }
+                    // полоса выбранного пункта слева
+                    Rectangle {
+                        x: 0;
+                        y: (parent.height - self.height) / 2;
+                        width: 3px;
+                        height: parent.sel ? 20px : 0px;
+                        border-radius: 2px;
+                        background: Palette.accent;
+                    }
+                    NavItem {
+                        own-highlight: false;
+                        width: parent.width;
+                        icon: p.kind == 0 ? Icons.list-music : p.kind == 3 ? Icons.music : Icons.disc;
+                        label: p.title;
+                        count: "";
+                        selected: parent.sel;
+                    }
+                    // клик — открыть, правая кнопка — меню «Открепить» (перекрывает пункт)
+                    pin-ov := TouchArea {
+                        width: parent.width;
+                        height: parent.height;
+                        mouse-cursor: pointer;
+                        clicked => { root.open-pinned(i); }
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                                root.pin-index = i;
+                                root.pin-x = self.absolute-position.x + self.mouse-x - root.absolute-position.x;
+                                root.pin-y = self.absolute-position.y + self.mouse-y - root.absolute-position.y;
+                                pin-menu.show();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !root.compact && root.pinned.length > 0 : Rectangle { height: 4px; }
+        if root.compact || root.pinned.length == 0 : Rectangle { vertical-stretch: 1; }
 
         if !root.compact && root.recent.length > 0 : Text {
             height: 24px;
@@ -248,12 +320,12 @@ export component Sidebar inherits Rectangle {
         }
         if !root.compact : VerticalLayout {
             spacing: 4px;
-            for p in root.recent : NavItem {
-                icon: Icons.list-music;
-                label: p.name;
+            for p[i] in root.recent : NavItem {
+                icon: p.kind == 0 ? Icons.list-music : p.kind == 3 ? Icons.music : Icons.disc;
+                label: p.title;
                 count: "";
-                selected: root.page == 11 && root.current-playlist == p.id;
-                clicked => { root.open-playlist(p.id); }
+                selected: p.kind == 0 && root.page == 11 && root.current-playlist == p.id;
+                clicked => { root.open-recent(i); }
             }
         }
         if !root.compact && root.recent.length > 0 : Rectangle { height: 12px; }
@@ -266,6 +338,15 @@ export component Sidebar inherits Rectangle {
             compact: root.compact;
             clicked => { root.navigate(4); }
         }
+    }
+
+    // меню закреплённого пункта (правая кнопка): единственный пункт «Открепить»
+    pin-menu := ChoiceMenu {
+        menu-width: 180px;
+        x: root.pin-x;
+        y: root.pin-y;
+        items: [@tr("Открепить")];
+        picked(k) => { root.unpin(root.pin-index); }
     }
 }
 

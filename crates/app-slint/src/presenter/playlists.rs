@@ -24,18 +24,15 @@ const MOSAIC_SLOTS: usize = 4;
 const UNDO_REMOVE_WINDOW: Duration = Duration::from_secs(8);
 /// Сколько показывается сообщение в снекбаре (результат экспорта).
 const NOTICE_WINDOW: Duration = Duration::from_secs(6);
-/// Сколько плейлистов в блоке «Недавние» сайдбара.
-const RECENT_SLOTS: usize = 3;
 /// Сколько плейлистов в разделе «Недавние плейлисты» на «Главной».
-const HOME_RECENT_SLOTS: usize = 5;
+const HOME_RECENT_SLOTS: usize = 12;
 
 /// Состояние плейлистов и импорта. Поля видны только презентеру.
 pub(super) struct PlaylistState {
-    rows: Vec<PlaylistRow>,
+    pub(super) rows: Vec<PlaylistRow>,
     tiles: Rc<VecModel<PlaylistTileData>>,
-    /// Плейлисты, открытые в этом сеансе (последний — первым); для блока «Недавние».
+    /// Плейлисты, открытые в этом сеансе (последний — первым); для «Недавних» на «Главной».
     opened_order: Vec<PlaylistId>,
-    recent: Rc<VecModel<PlaylistTileData>>,
     /// Открытый плейлист (экран «Плейлист»).
     opened: Option<PlaylistId>,
     detail: Option<PlaylistRow>,
@@ -82,7 +79,6 @@ impl PlaylistState {
             rows: Vec::new(),
             tiles: Rc::new(VecModel::default()),
             opened_order: Vec::new(),
-            recent: Rc::new(VecModel::default()),
             opened: None,
             detail: None,
             items: Vec::new(),
@@ -108,7 +104,6 @@ impl PlaylistState {
             downloading: None,
         };
         ui.set_playlists(ModelRc::from(state.tiles.clone()));
-        ui.set_recent_playlists(ModelRc::from(state.recent.clone()));
         ui.set_playlist_tracks(ModelRc::from(state.tracks.clone()));
         ui.set_playlist_covers(ModelRc::from(state.covers.clone()));
         ui.set_report_rows(ModelRc::from(state.report_rows.clone()));
@@ -287,9 +282,10 @@ impl Presenter {
         self.playlists.tiles.set_vec(data);
         self.playlists.rows = rows;
         self.refresh_recent();
+        self.sidebar_sync_playlists();
     }
 
-    /// «Недавние»: открытые в этом сеансе, затем недавно изменённые (порядок `List`), максимум 3.
+    /// «Недавние» на «Главной»: открытые в этом сеансе, затем недавно изменённые (порядок `List`).
     fn refresh_recent(&mut self) {
         let rows = &self.playlists.rows;
         self.playlists.opened_order.retain(|id| rows.iter().any(|r| r.id == *id));
@@ -307,18 +303,6 @@ impl Presenter {
             .filter_map(|id| rows.iter().find(|r| r.id == *id))
             .map(|r| (r.id, r.name.clone(), playlist_meta(r), r.cover_key.clone()))
             .collect();
-        let data: Vec<PlaylistTileData> = ids
-            .iter()
-            .take(RECENT_SLOTS)
-            .filter_map(|id| rows.iter().find(|r| r.id == *id))
-            .map(|r| PlaylistTileData { id: r.id.0 as i32, name: r.name.clone().into(), ..Default::default() })
-            .collect();
-        let model = &self.playlists.recent;
-        let same = model.row_count() == data.len()
-            && data.iter().enumerate().all(|(i, d)| model.row_data(i).is_some_and(|m| m.id == d.id && m.name == d.name));
-        if !same {
-            model.set_vec(data);
-        }
         self.set_home_playlists(home);
     }
 
@@ -406,6 +390,7 @@ impl Presenter {
         self.playlists.opened_order.retain(|x| *x != id);
         self.playlists.opened_order.insert(0, id);
         self.refresh_recent();
+        self.sidebar_touch_playlist(id);
         ui.set_playlist_id(id.0 as i32);
         self.send_playlist(PlaylistCommand::Open { playlist_id: id });
     }

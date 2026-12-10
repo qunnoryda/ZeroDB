@@ -44,6 +44,11 @@ thread_local! {
 
 /// Выполнить действие с презентером в UI-потоке. Если он уже занят (повторный вход из
 /// колбэка Slint), действие откладывается на следующий оборот цикла событий.
+/// Ответ для чистого колбэка Slint: `false`, если презентер занят (как в `rating_of`).
+fn pin_query(f: impl FnOnce(&Presenter) -> bool) -> bool {
+    PRESENTER.with(|cell| cell.try_borrow().ok().and_then(|p| (*p).as_ref().map(f))).unwrap_or(false)
+}
+
 fn with_presenter(f: impl FnOnce(&mut Presenter) + 'static) {
     PRESENTER.with(|cell| match cell.try_borrow_mut() {
         Ok(mut p) => {
@@ -237,7 +242,8 @@ fn main() -> anyhow::Result<()> {
     let deliver: Arc<dyn Fn(artwork::Decoded) + Send + Sync> = Arc::new(|d| {
         let _ = slint::invoke_from_event_loop(move || with_presenter(move |p| p.on_cover_decoded(d)));
     });
-    let presenter = Presenter::new(&ui, core.clone(), CoverStore::new(&covers_dir)?, artwork::Artwork::new(deliver));
+    let mut presenter = Presenter::new(&ui, core.clone(), CoverStore::new(&covers_dir)?, artwork::Artwork::new(deliver));
+    presenter.load_sidebar(dir.join("sidebar.json"));
     PRESENTER.with(|c| *c.borrow_mut() = Some(presenter));
     wire_callbacks(&ui);
 
@@ -564,6 +570,17 @@ fn wire_callbacks(ui: &AppWindow) {
             .with(|cell| cell.try_borrow().ok().and_then(|p| (*p).as_ref().map(|p| p.rating_of(i64::from(id)))))
             .unwrap_or(-1)
     });
+    // Закрепление в сайдбаре: запросы из Slint — чистые, отвечают по текущему состоянию presenter.
+    let pin = ui.global::<PinActions>();
+    pin.on_track_pinned(|id, _revision| pin_query(|p| p.is_track_pinned(i64::from(id))));
+    pin.on_playlist_pinned(|id, _revision| pin_query(|p| p.is_playlist_pinned(i64::from(id))));
+    pin.on_album_pinned(|_revision| pin_query(|p| p.is_album_pinned()));
+    pin.on_toggle_track(|id| with_presenter(move |p| p.toggle_pin_track(i64::from(id))));
+    pin.on_toggle_playlist(|id| with_presenter(move |p| p.toggle_pin_playlist(i64::from(id))));
+    pin.on_toggle_album(|| with_presenter(|p| p.toggle_pin_album()));
+    ui.on_open_pinned(|i| with_presenter(move |p| p.open_pinned(i as usize)));
+    ui.on_unpin(|i| with_presenter(move |p| p.unpin(i as usize)));
+    ui.on_open_recent(|i| with_presenter(move |p| p.open_recent(i as usize)));
     // Текст песни: смещение, меню «⋯», «Свой текст» (состояние и подписи — в Rust)
     let lyrics = ui.global::<LyricsActions>();
     lyrics.on_offset_step(|ms| with_presenter(move |p| p.lyrics_offset_step(ms)));

@@ -141,6 +141,15 @@ export struct PlaylistTileData {
     has-cover: bool,
 }
 
+// Пункт сайдбара в блоках «Закреплённое» и «Недавние».
+// kind: 0 — плейлист, 1 — альбом фонотеки, 2 — сетевой релиз, 3 — трек.
+export struct SidebarItemData {
+    kind: int,
+    id: int,                 // id плейлиста для kind 0 (подсветка открытого), иначе -1
+    title: string,
+    subtitle: string,        // исполнитель (альбом, релиз, трек); у плейлиста пусто
+}
+
 // Строка плейлиста (экран «Плейлист»).
 export struct PlaylistTrackData {
     item-id: int,

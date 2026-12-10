@@ -30,6 +30,7 @@ mod playlists;
 mod scrobble;
 mod search;
 mod services;
+mod sidebar;
 mod tools;
 mod stats;
 mod smart;
@@ -190,6 +191,8 @@ pub struct Presenter {
     online_artist: artist_online::OnlineArtistState,
     /// Альбомы в поиске и сохранённые релизы (presenter/albums_online.rs).
     albums_online: albums_online::AlbumsState,
+    /// Сайдбар: «Закреплённое» и «Недавние» (presenter/sidebar.rs).
+    sidebar: sidebar::SidebarState,
     /// Адаптеры и аккаунты (presenter/adapters.rs).
     adapters: adapters::AdaptersState,
     eq: equalizer::EqState,
@@ -279,6 +282,7 @@ impl Presenter {
             tools: tools::ToolsState::new(ui),
             stats: stats::StatsState::new(ui),
             smart: smart::SmartState::new(ui),
+            sidebar: sidebar::SidebarState::new(ui),
             adapters: adapters::AdaptersState::new(ui),
             eq: equalizer::EqState::new(ui),
             lang: lang::LangState::default(),
@@ -1814,6 +1818,8 @@ impl Presenter {
         }
         self.open_album = Some(index);
         self.leave_online_album();
+        self.pin_revision_changed();
+        self.sidebar_touch_album(index);
         self.fill_album(&ui, index);
         ui.set_page(2);
     }

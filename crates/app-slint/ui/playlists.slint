@@ -4,7 +4,7 @@
 import { PlaylistTileData, PlaylistTrackData, MatchRowData, MatchOptionData } from "types.slint";
 import { Palette, Layout, Type, Motion, Fmt, Fonts, TrackCols, CoverSync } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Icon, IconButton, Button, Cover, DirectScrollView, WheelForward, Scroll } from "components.slint";
+import { Icon, IconButton, Button, Cover, DirectScrollView, WheelForward, Scroll, PinActions } from "components.slint";
 import { TopBar } from "screens.slint";
 import { SmartStrip } from "smart.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
@@ -701,10 +701,6 @@ component PlTrackRow inherits Rectangle {
         clicked => {
             if (!root.did-drag) {
                 root.select();
-            }
-        }
-        double-clicked => {
-            if (!root.did-drag) {
                 if (root.unavailable) {
                     root.find();
                 } else {
@@ -1415,6 +1411,15 @@ export component PlaylistScreen inherits Rectangle {
                         enabled: root.tracks.length > 0;
                         accessible-label: root.refreshing ? @tr("Остановить обновление информации") : @tr("Обновить информацию о треках: обложки, тексты, исполнители");
                         clicked => { root.refresh-metadata(); }
+                    }
+                    // закрепить плейлист в сайдбаре («Закреплённое»)
+                    IconButton {
+                        size: 36px;
+                        icon: Icons.pin;
+                        active: PinActions.playlist-pinned(root.playlist-id, PinActions.revision);
+                        label: self.active ? @tr("Открепить") : @tr("Закрепить");
+                        base: Palette.selected;
+                        clicked => { PinActions.toggle-playlist(root.playlist-id); }
                     }
                     IconButton {
                         size: 36px;

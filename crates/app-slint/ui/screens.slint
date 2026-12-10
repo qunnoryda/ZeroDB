@@ -3,7 +3,7 @@
 import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, AdapterData, AccountData, ServiceChipData, EqBandData } from "types.slint";
 import { Palette, Layout, Type, Fmt, TrackCols, Fonts, Motion, CoverSync } from "theme.slint";
 import { Icons } from "icons.slint";
-import { LibraryActions, LyricsActions, Button, IconButton, SearchField, TrackRow, CompactTrackRow, AlbumTile, ArtistRow, CircleMask, Badge, Chip, Toggle, EmptyState, Cover, Icon, Slider, VSlider, VolumePopButton, DirectScrollView, WheelForward, Scroll, ChoiceMenu } from "components.slint";
+import { LibraryActions, LyricsActions, PinActions, Button, IconButton, SearchField, TrackRow, CompactTrackRow, AlbumTile, ArtistRow, CircleMask, Badge, Chip, Toggle, EmptyState, Cover, Icon, Slider, VSlider, VolumePopButton, DirectScrollView, WheelForward, Scroll, ChoiceMenu } from "components.slint";
 import { PlayButton } from "shell.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
@@ -123,7 +123,7 @@ export component TrackMenu inherits PopupWindow {
     property <int> rating: LibraryActions.rating-of(root.track-id);
     property <bool> library-track: root.rating >= 0;
     property <int> menu-rows: (root.queue-items ? 2 : 0) + (root.playlist-item ? 1 : 0) + (root.online-metadata ? 1 : 0) + (root.history-item ? 1 : 0)
-        + (root.library-track ? 2 : 0) + (root.track-id != -1 ? 1 : 0);
+        + (root.library-track ? 3 : 0) + (root.track-id != -1 ? 1 : 0);
     width: 216px;
     height: root.menu-rows * 36px + 8px;
     box := MenuBox {
@@ -209,8 +209,17 @@ export component TrackMenu inherits PopupWindow {
                     root.close();
                 }
             }
-            if root.history-item : MenuItem {
+            if root.library-track : MenuItem {
                 order: 5;
+                shown: box.shown;
+                text: PinActions.track-pinned(root.track-id, PinActions.revision) ? @tr("Открепить") : @tr("Закрепить");
+                clicked => {
+                    PinActions.toggle-track(root.track-id);
+                    root.close();
+                }
+            }
+            if root.history-item : MenuItem {
+                order: 6;
                 shown: box.shown;
                 text: @tr("Убрать из истории");
                 clicked => {
@@ -220,7 +229,7 @@ export component TrackMenu inherits PopupWindow {
             }
             // радио от этого трека: похожие треки ставятся в очередь (см. radio в ядре)
             if root.track-id != -1 : MenuItem {
-                order: 6;
+                order: 7;
                 shown: box.shown;
                 text: @tr("Радио по треку");
                 clicked => {
@@ -1046,6 +1055,35 @@ export component AlbumScreen inherits Rectangle {
                                 clicked => { root.toggle-album-saved(); }
                             }
                         }
+                        // закрепить альбом в сайдбаре («Закреплённое»): фонотека и онлайн-релиз
+                        Rectangle {
+                            width: 36px;
+                            height: 36px;
+                            border-radius: 18px;
+                            property <bool> pinned: PinActions.album-pinned(PinActions.revision);
+                            background: pin-area.pressed ? Palette.pressed : (pin-area.has-hover ? Palette.hover : Palette.surface);
+                            border-width: 1px;
+                            border-color: self.pinned ? Palette.accent : Palette.rule;
+                            opacity: Motion.entering ? 0 : 1;
+                            animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(8); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                            animate background, border-color { duration: Motion.hover; }
+                            accessible-role: button;
+                            accessible-label: self.pinned ? @tr("Открепить") : @tr("Закрепить");
+                            accessible-action-default => { PinActions.toggle-album(); }
+                            Icon {
+                                size: 18px;
+                                x: (parent.width - self.size) / 2;
+                                y: (parent.height - self.size) / 2;
+                                width: self.size;
+                                height: self.size;
+                                source: Icons.pin;
+                                colorize: parent.pinned ? Palette.accent : Palette.text;
+                            }
+                            pin-area := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { PinActions.toggle-album(); }
+                            }
+                        }
                     }
                 }
             }
@@ -1626,8 +1664,10 @@ component SearchRecordRow inherits Rectangle {
     accessible-action-default => { root.play(); }
 
     area := TouchArea {
-        clicked => { root.select(); }
-        double-clicked => { root.play(); }
+        clicked => {
+            root.select();
+            root.play();
+        }
     }
 
     // подложка развёрнутых «Копии (N)»: плавно проявляется
@@ -3226,11 +3266,16 @@ export component SettingsScreen inherits Rectangle {
                     HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 4px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
                         spacing: 8px;
                         alignment: stretch;
-                        Icon {
-                            source: Icons.folder;
-                            size: 16px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                source: Icons.folder;
+                                size: 16px;
+                            }
                         }
                         Text {
                             horizontal-stretch: 1;

@@ -323,24 +323,44 @@ export component ProblemsScreen inherits Rectangle {
     clip: true;
 
     VerticalLayout {
+        // назад — над заголовком, как на экране альбома (52 px, ссылка по содержимому)
+        Rectangle {
+            height: Layout.toolbar-h;
+            background: Palette.canvas;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-top: (Layout.toolbar-h - Layout.control-h) / 2;
+                padding-bottom: (Layout.toolbar-h - Layout.control-h) / 2;
+                alignment: stretch;
+                Button {
+                    text: @tr("Настройки");
+                    horizontal-stretch: 0;
+                    kind: 2;
+                    base: Palette.canvas;
+                    has-icon: true;
+                    icon: Icons.chevron-left;
+                    clicked => { root.navigate(4); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+
         TopBar {
             title: @tr("Проверка фонотеки");
             subtitle: root.loading ? @tr("Проверяем…") : root.summary;
-            Button {
-                text: @tr("Настройки");
-                kind: 2;
-                base: Palette.canvas;
-                has-icon: true;
-                icon: Icons.chevron-left;
-                clicked => { root.navigate(4); }
-            }
-            Button {
-                text: @tr("Проверить заново");
-                kind: 1;
-                has-icon: true;
-                icon: Icons.refresh;
-                enabled: !root.loading;
-                clicked => { root.refresh(); }
+            // кнопка по ширине содержимого, по центру высоты заголовка
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Button {
+                    text: @tr("Проверить заново");
+                    horizontal-stretch: 0;
+                    kind: 1;
+                    has-icon: true;
+                    icon: Icons.refresh;
+                    enabled: !root.loading;
+                    clicked => { root.refresh(); }
+                }
             }
         }
 

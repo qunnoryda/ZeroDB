@@ -28,6 +28,19 @@ export global LibraryActions {
     pure callback rating-of(int) -> int;
 }
 
+// Закрепление в сайдбаре (блок «Закреплённое»): треки, плейлисты, альбомы. Обработчики — в Rust.
+// `revision` меняется при каждом изменении списка и при открытии другого альбома: передаётся
+// в *-pinned, чтобы привязки пересчитались.
+export global PinActions {
+    in property <int> revision;
+    pure callback track-pinned(int, int) -> bool;      // id записи, revision
+    pure callback playlist-pinned(int, int) -> bool;   // id плейлиста, revision
+    pure callback album-pinned(int) -> bool;           // открытый на экране «Альбом» (фонотеки или сетевой), revision
+    callback toggle-track(int);                        // id записи (только треки фонотеки)
+    callback toggle-playlist(int);                     // id плейлиста
+    callback toggle-album();                           // открытый на экране «Альбом»
+}
+
 // Текст песни на экране «Сейчас играет»: смещение синхронизации, меню «⋯», окно «Свой текст».
 // Состояние и обработчики — в Rust (presenter). Глобальный, чтобы не тянуть свойства через все экраны.
 export global LyricsActions {
@@ -778,8 +791,20 @@ export component TrackRow inherits Rectangle {
         }
     }
 
+    // фокус для клавиатуры (Enter — играть); ниже TouchArea, чтобы не перехватывать клик
+    keys := FocusScope {
+        enabled: root.focusable;
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                root.play();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
     area := TouchArea {
-        double-clicked => {
+        clicked => {
             keys.focus();
             root.play();
         }
@@ -978,17 +1003,6 @@ export component TrackRow inherits Rectangle {
             vertical-alignment: center;
         }
     }
-
-    keys := FocusScope {
-        enabled: root.focusable;
-        key-pressed(event) => {
-            if (event.text == Key.Return) {
-                root.play();
-                return accept;
-            }
-            return reject;
-        }
-    }
 }
 
 // Компактная строка 40 px (альбом): № · название · меню · время.
@@ -1031,6 +1045,17 @@ export component CompactTrackRow inherits Rectangle {
     in property <bool> wheel-direct: false;
     callback wheel(length);
 
+    // фокус для клавиатуры (Enter — играть); ниже TouchArea, чтобы не перехватывать клик
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                root.play();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
     area := TouchArea {
         scroll-event(ev) => {
             if (root.wheel-direct && ev.delta-y != 0) {
@@ -1039,7 +1064,7 @@ export component CompactTrackRow inherits Rectangle {
             }
             return reject;
         }
-        double-clicked => {
+        clicked => {
             keys.focus();
             root.play();
         }
@@ -1144,16 +1169,6 @@ export component CompactTrackRow inherits Rectangle {
             font-size: Type.cap;
             horizontal-alignment: right;
             vertical-alignment: center;
-        }
-    }
-
-    keys := FocusScope {
-        key-pressed(event) => {
-            if (event.text == Key.Return) {
-                root.play();
-                return accept;
-            }
-            return reject;
         }
     }
 }
