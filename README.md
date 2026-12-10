@@ -37,7 +37,7 @@
 
 ## Установка
 
-1. Скачайте `ZeroDB-Setup-1.4.2.exe` со страницы [Releases](https://github.com/qunnoryda/ZeroDB/releases/latest).
+1. Скачайте `ZeroDB-Setup-1.4.3.exe` со страницы [Releases](https://github.com/qunnoryda/ZeroDB/releases/latest).
 2. Запустите и пройдите мастер. Права администратора не нужны — программа ставится для текущего пользователя в `%LOCALAPPDATA%\Programs\Phonotheque`.
 3. Чтобы обновиться, просто запустите установщик новой версии: если ZeroDB открыт, установщик сам его закроет. Фонотека и настройки сохраняются.
 
