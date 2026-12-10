@@ -17,7 +17,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.4.1"
+version = "1.4.2"
 edition = "2024"
 authors = ["qunnoryda", "Claude (Anthropic)"]
 license = "GPL-3.0-or-later"

@@ -64,6 +64,11 @@ pub fn account_user(cfg: &Value, service: &str) -> Option<String> {
     non_empty_str(account(cfg, service)?, "user").map(str::to_owned)
 }
 
+/// Адрес канала YouTube, подключённого по профилю (`{"user", "channel"}`), без cookies.
+pub fn account_channel(cfg: &Value, service: &str) -> Option<String> {
+    non_empty_str(account(cfg, service)?, "channel").map(str::to_owned)
+}
+
 /// `{connected, display_name?}` для account.status / connect.
 pub fn status(cfg: &Value, service: &str) -> Value {
     let Some(acc) = account(cfg, service) else {

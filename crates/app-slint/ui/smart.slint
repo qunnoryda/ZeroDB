@@ -189,12 +189,14 @@ export component SmartScreen inherits Rectangle {
                 alignment: stretch;
                 Button {
                     text: @tr("Назад");
+                    horizontal-stretch: 0;
                     kind: 2;
                     base: Palette.canvas;
                     has-icon: true;
                     icon: Icons.chevron-left;
                     clicked => { SmartActions.back(); }
                 }
+                Rectangle { horizontal-stretch: 1; }
                 Button {
                     text: @tr("Играть");
                     kind: 0;

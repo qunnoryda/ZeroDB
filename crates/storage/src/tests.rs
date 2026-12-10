@@ -591,18 +591,13 @@ fn list_artists_groups_by_album_artist_then_artist() {
 }
 
 #[test]
-fn list_artists_takes_max_of_local_and_cached_online_counts() {
+fn list_artists_counts_only_library_not_cached_online() {
     let mut db = db_with_root();
     db.upsert_local_tracks("/music", &[track("/music/a.mp3", "One", "Alpha", "Disc", Some(1))]).unwrap();
-    // Кеш хранится без учёта регистра имени; большее значение побеждает, меньшее не уменьшает строку.
+    // Каталог Deezer не подмешивается: в строке ровно то, что есть в фонотеке.
     assert!(db.store_artist_online_counts("alpha", 12, Some(150)).unwrap());
     let artists = db.list_artists().unwrap();
-    assert_eq!((artists[0].album_count, artists[0].track_count), (12, 150));
-
-    // Меньший альбомный счёт не уменьшает строку; неизвестное число треков не стирает прежнее.
-    db.store_artist_online_counts("ALPHA", 0, None).unwrap();
-    let artists = db.list_artists().unwrap();
-    assert_eq!((artists[0].album_count, artists[0].track_count), (1, 150));
+    assert_eq!((artists[0].album_count, artists[0].track_count), (1, 1));
 }
 
 #[test]

@@ -884,6 +884,7 @@ export component AlbumScreen inherits Rectangle {
                 alignment: stretch;
                 Button {
                     text: root.back-page == 9 ? @tr("Исполнитель") : root.back-page == 3 ? @tr("Поиск") : root.back-page == 6 ? @tr("Избранное") : root.back-page == 13 ? @tr("Главная") : @tr("Альбомы");
+                    horizontal-stretch: 0;
                     kind: 2;
                     base: Palette.canvas;
                     has-icon: true;
@@ -1236,6 +1237,7 @@ export component ArtistScreen inherits Rectangle {
                             : root.back-page == 7 ? @tr("История")
                             : root.back-page == 8 ? @tr("Исполнители")
                             : @tr("Назад");
+                        horizontal-stretch: 0;
                         kind: 2;
                         base: Palette.canvas;
                         has-icon: true;
@@ -2722,7 +2724,8 @@ component SettingsRow inherits Rectangle {
     // подсветка строки при наведении; TouchArea первым — кнопки и переключатели поверх него получают клики
     area := TouchArea { }
     HorizontalLayout {
-        // небольшой отступ справа: переключатели и кнопки не прижаты к краю подсветки
+        // небольшие отступы слева и справа: текст, переключатели и кнопки не прижаты к краям подсветки
+        padding-left: 12px;
         padding-right: 12px;
         spacing: 16px;
         alignment: stretch;
@@ -2923,12 +2926,16 @@ component WarningDialog inherits Rectangle {
     }
 }
 
-// Профиль SoundCloud перед входом (протокол 1.3): публичный профиль, без cookies и без риск-галочки
+// Профиль перед входом: SoundCloud (протокол 1.3) и канал YouTube — публичный профиль, без cookies
+// и без риск-галочки. У YouTube есть запасной путь — вход через браузер (cookies), см. use-cookies.
 component ScProfileDialog inherits Rectangle {
     in property <string> title;
+    in property <string> service: "soundcloud";
+    property <bool> youtube: root.service == "youtube";
     property <string> profile;
     callback confirmed(string);
     callback cancelled();
+    callback use-cookies();
     // при появлении: подложка проявляется, окно выезжает снизу
     property <bool> appeared: false;
     init => {
@@ -2972,13 +2979,15 @@ component ScProfileDialog inherits Rectangle {
                 wrap: word-wrap;
             }
             Text {
-                text: @tr("ZeroDB прочитает открытые лайки и плейлисты профиля. Вход и пароль не нужны: адаптер не получает доступ к вашему аккаунту.");
+                text: root.youtube
+                    ? @tr("ZeroDB прочитает открытые плейлисты канала. Вход и пароль не нужны. «Понравившиеся» и закрытые плейлисты видны только при входе через браузер.")
+                    : @tr("ZeroDB прочитает открытые лайки и плейлисты профиля. Вход и пароль не нужны: адаптер не получает доступ к вашему аккаунту.");
                 color: Palette.text;
                 font-size: Type.body;
                 wrap: word-wrap;
             }
             Text {
-                text: @tr("Профиль SoundCloud (ссылка или имя)");
+                text: root.youtube ? @tr("Канал YouTube (ссылка или @имя)") : @tr("Профиль SoundCloud (ссылка или имя)");
                 color: Palette.secondary;
                 font-size: Type.cap;
             }
@@ -2997,13 +3006,13 @@ component ScProfileDialog inherits Rectangle {
                     font-size: Type.body;
                     vertical-alignment: center;
                     single-line: true;
-                    accessible-label: @tr("Профиль SoundCloud (ссылка или имя)");
+                    accessible-label: root.youtube ? @tr("Канал YouTube (ссылка или @имя)") : @tr("Профиль SoundCloud (ссылка или имя)");
                     accepted => { if (root.profile != "") { root.confirmed(root.profile); } }
                 }
                 if root.profile == "" : Text {
                     x: 10px;
                     height: parent.height;
-                    text: "soundcloud.com/…";
+                    text: root.youtube ? "youtube.com/@…" : "soundcloud.com/…";
                     color: Palette.disabled-fg;
                     font-size: Type.body;
                     vertical-alignment: center;
@@ -3011,7 +3020,15 @@ component ScProfileDialog inherits Rectangle {
             }
             HorizontalLayout {
                 spacing: 8px;
-                alignment: end;
+                alignment: stretch;
+                if root.youtube : Button {
+                    text: @tr("Через браузер…");
+                    kind: 2;
+                    base: Palette.surface;
+                    horizontal-stretch: 0;
+                    clicked => { root.use-cookies(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
                 Button {
                     text: @tr("Отмена");
                     kind: 1;
@@ -3724,6 +3741,7 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
                 HorizontalLayout {
+                    padding-left: 12px;
                     padding-right: 12px;
                     spacing: 8px;
                     alignment: stretch;
@@ -3766,6 +3784,7 @@ export component SettingsScreen inherits Rectangle {
 
                 // Navidrome / OpenSubsonic: форма сервера
                 HorizontalLayout {
+                    padding-left: 12px;
                     padding-right: 12px;
                     spacing: 12px;
                     alignment: stretch;
@@ -3843,6 +3862,7 @@ export component SettingsScreen inherits Rectangle {
 
                 // Jamendo: ключ клиента и переключатель
                 HorizontalLayout {
+                    padding-left: 12px;
                     padding-right: 12px;
                     spacing: 12px;
                     alignment: stretch;
@@ -3896,6 +3916,7 @@ export component SettingsScreen inherits Rectangle {
 
                 // Internet Archive и Audius: только переключатели и пометка о лицензиях
                 HorizontalLayout {
+                    padding-left: 12px;
                     padding-right: 12px;
                     spacing: 12px;
                     alignment: stretch;
@@ -3924,6 +3945,7 @@ export component SettingsScreen inherits Rectangle {
                     }
                 }
                 HorizontalLayout {
+                    padding-left: 12px;
                     padding-right: 12px;
                     spacing: 12px;
                     alignment: stretch;
@@ -4095,8 +4117,9 @@ export component SettingsScreen inherits Rectangle {
                                         root.account-disconnect(acc.adapter-id, acc.service);
                                     } else if (acc.state == 2) {
                                         root.account-cancel(acc.adapter-id, acc.service);
-                                    } else if (acc.service == "soundcloud") {
-                                        // SoundCloud: публичный профиль, без предупреждения о cookies
+                                    } else if (acc.service == "soundcloud" || (acc.service == "youtube" && acc.state != 4)) {
+                                        // SoundCloud и YouTube: публичный профиль, без предупреждения о cookies
+                                        // (YouTube может перейти на вход через браузер из окна профиля)
                                         root.connect-adapter = acc.adapter-id;
                                         root.connect-service = acc.service;
                                         root.connect-title = acc.title;
@@ -4285,7 +4308,13 @@ export component SettingsScreen inherits Rectangle {
         width: root.width;
         height: root.height;
         title: @tr("Подключить {}", root.connect-title);
+        service: root.connect-service;
         cancelled => { root.sc-profile-open = false; }
+        use-cookies => {
+            root.sc-profile-open = false;
+            root.connect-risks-ok = false;
+            root.connect-warning-open = true;
+        }
         confirmed(profile) => {
             root.sc-profile-open = false;
             root.account-connect-profile(root.connect-adapter, root.connect-service, profile);

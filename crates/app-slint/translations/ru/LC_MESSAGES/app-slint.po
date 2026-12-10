@@ -117,3 +117,10 @@ msgid_plural "Теги: {n} треков"
 msgstr[0] "Теги: {n} трек"
 msgstr[1] "Теги: {n} трека"
 msgstr[2] "Теги: {n} треков"
+
+#: app-slint/src/presenter/artist_online.rs:77
+msgid "{n} релиз"
+msgid_plural "{n} релизов"
+msgstr[0] "{n} релиз"
+msgstr[1] "{n} релиза"
+msgstr[2] "{n} релизов"

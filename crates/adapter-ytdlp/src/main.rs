@@ -7,6 +7,7 @@ mod files;
 mod logic;
 mod mp4;
 mod rpc;
+mod spotify;
 mod ytdlp;
 mod ytmusic;
 

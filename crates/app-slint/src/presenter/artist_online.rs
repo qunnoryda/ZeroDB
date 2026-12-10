@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use core_model::i18n::{tr, trf};
+use core_model::i18n::{tr, trf, trn};
 use core_model::*;
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
@@ -72,6 +72,19 @@ fn fans_text(n: u64) -> String {
     trf("{} {} слушателей на Deezer", &[&s.replace('.', ","), &unit])
 }
 
+/// Строка под шапкой: слушатели и размер каталога Deezer — «1,2 тыс. слушателей на Deezer · в каталоге: 40 релизов, 90 треков».
+fn online_info_text(a: &ArtistOnline) -> String {
+    let mut catalog = trn(a.releases.len() as i64, "{n} релиз", "{n} релиза", "{n} релизов");
+    if let Some(t) = a.track_count {
+        catalog = format!("{catalog}, {}", trn(i64::from(t), "{n} трек", "{n} трека", "{n} треков"));
+    }
+    let catalog = trf("в каталоге: {}", &[&catalog]);
+    match a.fans {
+        Some(n) => format!("{} · {catalog}", fans_text(n)),
+        None => catalog,
+    }
+}
+
 fn release_subtitle(r: &OnlineRelease) -> String {
     match r.year() {
         "" => r.kind.label().to_owned(),
@@ -114,20 +127,19 @@ impl Presenter {
         self.online_artist.data.as_ref().filter(|d| Some(&d.query) == self.artist_name.as_ref())?.picture_key.clone()
     }
 
-    /// Шапка страницы исполнителя: счётчики фонотеки, а если ответ сети по этому исполнителю уже есть,
-    /// то максимум из фонотеки и каталога Deezer.
+    /// Шапка страницы исполнителя: счётчики фонотеки. Каталог Deezer — отдельной строкой под шапкой
+    /// (`online_info_text`), чтобы «90 треков» каталога не путались с одним скачанным.
     pub(super) fn set_artist_header_counts(&mut self, ui: &AppWindow, albums: usize, tracks: usize) {
         self.online_artist.local_counts = (albums, tracks);
         self.refresh_artist_header_counts(ui);
     }
 
     pub(super) fn refresh_artist_header_counts(&self, ui: &AppWindow) {
-        let (mut albums, mut tracks) = self.online_artist.local_counts;
-        if let Some(d) = self.online_artist.data.as_ref().filter(|d| Some(&d.query) == self.artist_name.as_ref()) {
-            albums = albums.max(d.album_count as usize);
-            tracks = tracks.max(d.track_count.unwrap_or(0) as usize);
-        }
+        let (albums, tracks) = self.online_artist.local_counts;
         ui.set_artist_meta(artist_counts(albums, tracks).into());
+        if let Some(d) = self.online_artist.data.as_ref().filter(|d| Some(&d.query) == self.artist_name.as_ref()) {
+            ui.set_artist_online_text(online_info_text(d).into());
+        }
     }
 
     /// Открыта страница исполнителя: сбросить старые данные и спросить ядро.
@@ -200,8 +212,7 @@ impl Presenter {
         st.albums_model.set_vec(albums.iter().map(|&i| release_tile(&a.releases[i])).collect::<Vec<_>>());
         st.latest = latest;
         st.albums = albums;
-        let text = a.fans.map(fans_text).unwrap_or_default();
-        ui.set_artist_online_text(text.into());
+        ui.set_artist_online_text(online_info_text(&a).into());
         ui.set_artist_online_playable(a.playable);
         ui.set_artist_online_state(2);
         // Своей обложки у исполнителя нет (ничего не скачано): фото из сети.

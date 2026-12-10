@@ -173,11 +173,9 @@ impl Core {
             OnlineMsg::Artist { result: Ok(a), .. } => {
                 let (pid, name, playable) = self.deezer_provider();
                 let top = self.remote.register_tracks(&self.db, a.top, &pid, &name, a.covers);
-                // Счётчики каталога в кеш: список исполнителей покажет их без открытой страницы.
-                match self.db.store_artist_online_counts(&a.query, a.album_count, a.track_count) {
-                    Ok(true) => self.send_artists(),
-                    Ok(false) => {}
-                    Err(e) => log::warn!("счётчики исполнителя не сохранены: {e}"),
+                // Счётчики каталога — в кеш (список исполнителей их не показывает: там только фонотека).
+                if let Err(e) = self.db.store_artist_online_counts(&a.query, a.album_count, a.track_count) {
+                    log::warn!("счётчики исполнителя не сохранены: {e}");
                 }
                 OnlineEvent::Artist(ArtistOnline {
                     query: a.query,
@@ -199,10 +197,8 @@ impl Core {
             }
             OnlineMsg::Albums { query, albums } => OnlineEvent::Albums { query, albums },
             OnlineMsg::ArtistTracks { query, album_count, track_count } => {
-                match self.db.store_artist_online_counts(&query, album_count, Some(track_count)) {
-                    Ok(true) => self.send_artists(),
-                    Ok(false) => {}
-                    Err(e) => log::warn!("счётчики исполнителя не сохранены: {e}"),
+                if let Err(e) = self.db.store_artist_online_counts(&query, album_count, Some(track_count)) {
+                    log::warn!("счётчики исполнителя не сохранены: {e}");
                 }
                 OnlineEvent::ArtistTracks { query, track_count }
             }

@@ -460,7 +460,7 @@ export component PlaylistsScreen inherits Rectangle {
                     clicked => { root.import-clicked(); }
                 }
                 if root.service-import : Button {
-                    text: @tr("Из YouTube, SoundCloud, Deezer…");
+                    text: @tr("Из YouTube, Spotify, SoundCloud…");
                     kind: 1;
                     clicked => { root.service-import-clicked(); }
                 }
@@ -528,7 +528,7 @@ export component PlaylistsScreen inherits Rectangle {
                         clicked => { root.import-clicked(); }
                     }
                     if root.service-import : Button {
-                        text: @tr("Из YouTube, SoundCloud, Deezer…");
+                        text: @tr("Из YouTube, Spotify, SoundCloud…");
                         kind: 1;
                         clicked => { root.service-import-clicked(); }
                     }
@@ -2063,7 +2063,9 @@ export component ImportWizard inherits Rectangle {
     }
 
     width: 560px;
-    height: root.step == 0 ? 450px : 376px;
+    // высота по содержимому плюс подвал 1 + 64: подвал прибит к нижнему краю отдельно от раскладки,
+    // поэтому погрешность расчёта высоты переноса строк не утапливает кнопки
+    height: body.preferred-height + 65px;
     background: Palette.surface;
     border-width: 1px;
     border-color: Palette.outline;
@@ -2084,7 +2086,7 @@ export component ImportWizard inherits Rectangle {
         }
     }
 
-    VerticalLayout {
+    body := VerticalLayout {
         // содержимое выезжает снизу вверх при открытии
         y: root.shown ? 0px : Motion.enter-offset;
         animate y { duration: Motion.enter; easing: ease-out-quint; }
@@ -2093,7 +2095,10 @@ export component ImportWizard inherits Rectangle {
             height: 64px;
             HorizontalLayout {
                 padding-left: 24px;
+                // крестик 36 по центру шапки; значок 20 — на 24 px от правого края, как текст слева
                 padding-right: 16px;
+                padding-top: (64px - 36px) / 2;
+                padding-bottom: (64px - 36px) / 2;
                 spacing: 8px;
                 alignment: stretch;
                 VerticalLayout {
@@ -2201,10 +2206,14 @@ export component ImportWizard inherits Rectangle {
                 }
             }
             // подсказка про Spotify: ссылки на сервисы выгрузки в CSV
+            // высота — по раскладке подсказки с заданной шириной: иначе перенос строки не учитывается
+            // в высоте окна и подвал с кнопками уходит под нижний край
             Rectangle {
                 background: Palette.selected;
                 border-radius: Layout.radius-m;
-                VerticalLayout {
+                height: hint.preferred-height;
+                hint := VerticalLayout {
+                    width: parent.width;
                     padding: 12px;
                     spacing: 8px;
                     Text {
@@ -2395,10 +2404,15 @@ export component ImportWizard inherits Rectangle {
         }
 
         Rectangle { vertical-stretch: 1; }
+    }
 
-        // подвал 64
-        Rectangle { height: 1px; background: Palette.rule; }
+    // подвал 64 — у нижнего края окна
+    Rectangle {
+        y: root.height - 65px;
+        height: 65px;
+        Rectangle { y: 0; height: 1px; background: Palette.rule; }
         Rectangle {
+            y: 1px;
             height: 64px;
             HorizontalLayout {
                 padding-left: 24px;
@@ -3218,7 +3232,7 @@ export component ServiceImportDialog inherits Rectangle {
                     horizontal-stretch: 1;
                     alignment: center;
                     spacing: 2px;
-                    Text { text: @tr("Импорт из YouTube, SoundCloud и Deezer"); color: Palette.text; font-size: Type.h3; font-weight: Type.semibold; }
+                    Text { text: @tr("Импорт из YouTube, Spotify, SoundCloud и Deezer"); color: Palette.text; font-size: Type.h3; font-weight: Type.semibold; }
                     Text { text: @tr("Плейлист появится в ZeroDB; треки играют через адаптер"); color: Palette.secondary; font-size: Type.cap; }
                 }
                 VerticalLayout {
@@ -3364,7 +3378,10 @@ export component ServiceImportDialog inherits Rectangle {
                     if root.link == "" : Text {
                         x: 10px;
                         height: parent.height;
-                        text: root.svc.service == "soundcloud" ? @tr("soundcloud.com/…/sets/… или …/likes") : (root.svc.service == "deezer" ? @tr("deezer.com/playlist/… или deezer.com/album/…") : "youtube.com/playlist?list=…");
+                        text: root.svc.service == "soundcloud" ? @tr("soundcloud.com/…/sets/… или …/likes")
+                            : root.svc.service == "deezer" ? @tr("deezer.com/playlist/… или deezer.com/album/…")
+                            : root.svc.service == "spotify" ? @tr("open.spotify.com/playlist/… или …/album/…")
+                            : "youtube.com/playlist?list=…";
                         color: Palette.disabled-fg;
                         font-size: Type.body;
                         vertical-alignment: center;
@@ -3377,6 +3394,12 @@ export component ServiceImportDialog inherits Rectangle {
                     enabled: root.link != "" && !root.busy;
                     clicked => { root.import-link(root.link); }
                 }
+            }
+            if root.svc.service == "spotify" && root.status == "" && root.error-text == "" : Text {
+                text: @tr("Открытый плейлист или альбом, до 100 треков. Каждый трек ищется в каталоге Deezer, звук — с YouTube.");
+                color: Palette.secondary;
+                font-size: Type.cap;
+                wrap: word-wrap;
             }
             if root.status != "" || root.error-text != "" : Text {
                 text: root.error-text != "" ? root.error-text : root.status;

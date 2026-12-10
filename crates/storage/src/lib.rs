@@ -513,18 +513,15 @@ impl Db {
                 group.2 = cover.map(CoverKey);
             }
         }
-        // Онлайн-счётчики из кеша: в строке показываем максимум из фонотеки и каталога.
-        let online = self.artist_online_counts()?;
+        // Счётчики — только фонотека: каталог Deezer под тем же именем бывает чужим или склеенным
+        // из нескольких артистов, и «90 треков» при одном скачанном вводят в заблуждение.
         let mut artists: Vec<ArtistRow> = groups
             .into_iter()
-            .map(|(name, (track_count, albums, cover_key))| {
-                let (online_albums, online_tracks) = online.get(&name.to_lowercase()).copied().unwrap_or((0, 0));
-                ArtistRow {
-                    album_count: u32::try_from(albums.len()).unwrap_or(u32::MAX).max(online_albums),
-                    track_count: track_count.max(online_tracks),
-                    name,
-                    cover_key,
-                }
+            .map(|(name, (track_count, albums, cover_key))| ArtistRow {
+                album_count: u32::try_from(albums.len()).unwrap_or(u32::MAX),
+                track_count,
+                name,
+                cover_key,
             })
             .collect();
         artists.sort_by(|a, b| {

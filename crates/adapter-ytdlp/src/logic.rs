@@ -49,6 +49,7 @@ pub fn check_service(params: &Value) -> Result<&'static str, RpcError> {
         Some("soundcloud") => Ok("soundcloud"),
         Some("deezer") => Ok("deezer"),
         Some("ytmusic") => Ok("ytmusic"),
+        Some("spotify") => Ok("spotify"),
         other => Err(RpcError::new(
             UNKNOWN_SERVICE,
             format!("неизвестный сервис: {}", other.unwrap_or("None")),
@@ -250,6 +251,7 @@ pub fn classify_playlist_ref(service: &str, s: &str) -> Result<String, RpcError>
     }
     if !s.contains('/') {
         // голый id: только коллекция YouTube
+        // плейлисты канала приходят голыми id (`PL…`), «Понравившиеся» — `LL`
         let known = YT_LIST_PREFIXES.iter().any(|p| s.starts_with(p));
         return if service == "youtube" && known && is_youtube_list_id(s) {
             Ok(youtube_playlist_url(s))
@@ -317,6 +319,55 @@ pub fn soundcloud_user(input: &str) -> Option<String> {
     let path = path.split(['?', '#']).next().unwrap_or("");
     let user = path.split('/').find(|x| !x.is_empty())?;
     is_sc_segment(user).then(|| user.to_owned())
+}
+
+/// Канал YouTube из ссылки или имени (вход по профилю, без cookies) → канонический адрес канала:
+/// `@имя`, `имя`, `youtube.com/@имя[/…]`, `youtube.com/channel/UC…`, `/c/имя`, `/user/имя`
+/// (в том числе `m.` и `music.youtube.com`). Иначе None.
+pub fn youtube_channel(input: &str) -> Option<String> {
+    let s = input.trim();
+    let handle_ok = |h: &str| !h.is_empty() && h.len() <= 100 && h.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c));
+    if !s.contains('/') {
+        let h = s.strip_prefix('@').unwrap_or(s);
+        return handle_ok(h).then(|| format!("https://www.youtube.com/@{h}"));
+    }
+    let rest = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")).unwrap_or(s);
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let (host, path) = rest.split_once('/')?;
+    if !YT_HOSTS.contains(&host.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    let segs: Vec<&str> = path.split('/').filter(|x| !x.is_empty()).collect();
+    match segs.as_slice() {
+        [h, ..] if h.starts_with('@') && handle_ok(&h[1..]) => Some(format!("https://www.youtube.com/{h}")),
+        ["channel", id, ..] if id.starts_with("UC") && is_youtube_list_id(id) => {
+            Some(format!("https://www.youtube.com/channel/{id}"))
+        }
+        [kind @ ("c" | "user"), name, ..] if handle_ok(name) => Some(format!("https://www.youtube.com/{kind}/{name}")),
+        _ => None,
+    }
+}
+
+/// Канал без вкладки «Плейлисты» — не ошибка: у него просто нет открытых плейлистов.
+pub fn is_no_playlists_tab(message: &str) -> bool {
+    message.contains("does not have a playlists tab")
+}
+
+/// Плейлисты канала YouTube из выдачи `<канал>/playlists` (вход по профилю, без «Понравившихся»).
+pub fn youtube_channel_collections(info: &Value) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for e in info.get("entries").and_then(Value::as_array).into_iter().flatten() {
+        let (Some(id), Some(title)) = (str_of(e, "id"), str_of(e, "title")) else {
+            continue;
+        };
+        if !is_youtube_list_id(id) || out.iter().any(|c| c["id"] == youtube_playlist_url(id)) {
+            continue;
+        }
+        let count = e.get("playlist_count").and_then(Value::as_u64);
+        // id коллекции — ссылкой: её принимает `classify_playlist_ref` при любом префиксе id
+        out.push(json!({"id": youtube_playlist_url(id), "title": title, "kind": "playlist", "count": count}));
+    }
+    out
 }
 
 /// Ссылка на понравившиеся треки профиля SoundCloud (она же id коллекции «Лайки»).
@@ -755,5 +806,34 @@ mod tests {
             ["-J", "--no-warnings", "--no-progress", "--flat-playlist", "--playlist-end", "2000",
              "https://www.youtube.com/playlist?list=LL"]
         );
+    }
+
+    #[test]
+    fn youtube_channel_from_link_or_handle() {
+        let ch = |s: &str| youtube_channel(s);
+        assert_eq!(ch("@LofiGirl").as_deref(), Some("https://www.youtube.com/@LofiGirl"));
+        assert_eq!(ch("LofiGirl").as_deref(), Some("https://www.youtube.com/@LofiGirl"));
+        assert_eq!(ch("https://www.youtube.com/@LofiGirl/playlists?x=1").as_deref(), Some("https://www.youtube.com/@LofiGirl"));
+        assert_eq!(ch("m.youtube.com/channel/UCSJ4gkVC6NrvII8umztf0Ow").as_deref(), Some("https://www.youtube.com/channel/UCSJ4gkVC6NrvII8umztf0Ow"));
+        assert_eq!(ch("youtube.com/user/someone").as_deref(), Some("https://www.youtube.com/user/someone"));
+        for bad in ["", "https://example.com/@x", "https://www.youtube.com/watch?v=abc", "a b", "youtube.com/channel/XX1"] {
+            assert!(ch(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn youtube_channel_playlists_are_links() {
+        let info = json!({"entries": [
+            {"id": "PLD4WCKZfeUfs", "title": "lofi rain"},
+            {"id": "PLD4WCKZfeUfs", "title": "дубль"},
+            {"id": "bad id", "title": "x"},
+            {"id": "OLAK5uy_abc", "title": "Album", "playlist_count": 9}
+        ]});
+        let c = youtube_channel_collections(&info);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0]["id"], "https://www.youtube.com/playlist?list=PLD4WCKZfeUfs");
+        assert_eq!(c[1]["count"], 9);
+        assert!(classify_playlist_ref("youtube", c[1]["id"].as_str().unwrap()).is_ok());
+        assert!(is_no_playlists_tab("ERROR: [youtube:tab] @MrBeast: This channel does not have a playlists tab"));
     }
 }

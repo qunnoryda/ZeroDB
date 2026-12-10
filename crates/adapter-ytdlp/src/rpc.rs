@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use serde_json::{Value, json};
 
 use crate::logic::{self, Opts};
-use crate::{config, deezer, files, mp4, ytdlp, ytmusic};
+use crate::{config, deezer, files, mp4, spotify, ytdlp, ytmusic};
 
 pub const NEED_LOGIN: i64 = -32001;
 pub const NOT_FOUND: i64 = -32002;
@@ -16,6 +16,8 @@ pub const UNKNOWN_SERVICE: i64 = -32602;
 pub const GENERAL: i64 = -32000;
 /// Подсказка, если в `adapter.account.connect` для SoundCloud не передан понятный профиль (протокол 1.3).
 const PROFILE_HINT: &str = "Укажите профиль SoundCloud: ссылку вида soundcloud.com/имя или имя пользователя";
+/// То же для канала YouTube (вход по профилю без cookies).
+const CHANNEL_HINT: &str = "Укажите канал YouTube: ссылку вида youtube.com/@имя или @имя";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RpcError {
@@ -104,6 +106,8 @@ fn capabilities() -> Value {
              "collections": false, "playlists": true},
             {"id": "ytmusic", "title": "YouTube Music", "account": false, "search": true,
              "collections": false, "playlists": false},
+            {"id": "spotify", "title": "Spotify", "account": false, "search": false,
+             "collections": false, "playlists": true},
         ],
     })
 }
@@ -118,6 +122,7 @@ fn search(params: &Value) -> Result<Value, RpcError> {
     match service {
         "deezer" => return deezer::search(query, limit),
         "ytmusic" => return ytmusic::search(query, limit),
+        "spotify" => return Ok(json!({"tracks": []})),
         _ => {}
     }
     let exe = ytdlp::exe()?;
@@ -158,7 +163,8 @@ fn resolve(params: &Value) -> Result<Value, RpcError> {
             }
             download(&format!("https://www.youtube.com/watch?v={tid}"), "youtube", &stem)
         }
-        "deezer" => resolve_deezer(tid),
+        // треки плейлистов Spotify найдены в каталоге Deezer: id — это id трека Deezer
+        "deezer" | "spotify" => resolve_deezer(tid),
         _ => download(tid, service, &format!("{service}-%(id)s")),
     }
 }
@@ -252,6 +258,8 @@ fn account_status(params: &Value) -> Result<Value, RpcError> {
 fn account_connect(params: &Value) -> Result<Value, RpcError> {
     match account_service(params)? {
         "soundcloud" => connect_soundcloud(str_field(params, "profile")),
+        // профиль (канал) — открытые плейлисты без cookies; без профиля — cookies браузера
+        _ if !str_field(params, "profile").trim().is_empty() => connect_youtube_channel(str_field(params, "profile")),
         _ => connect_youtube(),
     }
 }
@@ -273,6 +281,31 @@ fn connect_soundcloud(profile: &str) -> Result<Value, RpcError> {
     config::set_account(&mut cfg, "soundcloud", json!({"user": user}));
     config::save(&path, &cfg).map_err(|e| RpcError::new(GENERAL, format!("не удалось сохранить настройки: {e}")))?;
     Ok(config::status(&cfg, "soundcloud"))
+}
+
+/// Канал YouTube проверяется плоским запросом первой записи; сохраняем `{"user": имя канала, "channel": адрес}`.
+fn connect_youtube_channel(profile: &str) -> Result<Value, RpcError> {
+    let channel = logic::youtube_channel(profile).ok_or_else(|| RpcError::new(UNKNOWN_SERVICE, CHANNEL_HINT))?;
+    let exe = ytdlp::exe()?;
+    let opts = Opts {
+        flat: true,
+        extra: vec!["--playlist-items".into(), "1".into()],
+        deno: ytdlp::deno(),
+        ..Default::default()
+    };
+    let info = ytdlp::run_opts(&exe, &opts, &channel)
+        .and_then(|out| parse_output(&out))
+        .map_err(|_| RpcError::new(GENERAL, "Не нашёл такой канал YouTube"))?;
+    let name = ["channel", "uploader"]
+        .iter()
+        .find_map(|k| info.get(*k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()))
+        .map(str::to_owned)
+        .unwrap_or_else(|| channel.rsplit('/').next().unwrap_or("YouTube").to_owned());
+    let path = config::path();
+    let mut cfg = config::load(&path);
+    config::set_account(&mut cfg, "youtube", json!({"user": name, "channel": channel}));
+    config::save(&path, &cfg).map_err(|e| RpcError::new(GENERAL, format!("не удалось сохранить настройки: {e}")))?;
+    Ok(config::status(&cfg, "youtube"))
 }
 
 /// Пробует браузеры по очереди: первый, из которого yt-dlp прочитал cookies YouTube, сохраняем.
@@ -334,7 +367,13 @@ fn soundcloud_collections() -> Result<Value, RpcError> {
 }
 
 fn youtube_collections() -> Result<Value, RpcError> {
-    let cookies = config::cookie_args(&config::load(&config::path()), "youtube");
+    let cfg = config::load(&config::path());
+    let cookies = config::cookie_args(&cfg, "youtube");
+    if cookies.is_empty()
+        && let Some(channel) = config::account_channel(&cfg, "youtube")
+    {
+        return youtube_channel_collections(&channel);
+    }
     if cookies.is_empty() {
         return Err(RpcError::new(NEED_LOGIN, "Нужен вход в аккаунт YouTube"));
     }
@@ -349,11 +388,24 @@ fn youtube_collections() -> Result<Value, RpcError> {
     Ok(json!({"collections": logic::collections_from_info(&info)}))
 }
 
+/// Открытые плейлисты канала (вход по профилю): без cookies, «Понравившихся» нет.
+fn youtube_channel_collections(channel: &str) -> Result<Value, RpcError> {
+    let exe = ytdlp::exe()?;
+    let opts = Opts { flat: true, deno: ytdlp::deno(), ..Default::default() };
+    match ytdlp::run_opts(&exe, &opts, &format!("{channel}/playlists")) {
+        Ok(out) => Ok(json!({"collections": logic::youtube_channel_collections(&parse_output(&out)?)})),
+        Err(e) if logic::is_no_playlists_tab(&e.message) => Ok(json!({"collections": []})),
+        Err(e) => Err(e),
+    }
+}
+
 /// `adapter.playlist` (протокол 1.2): id коллекции или ссылка → `{title, tracks}`.
 fn playlist(params: &Value) -> Result<Value, RpcError> {
     let service = logic::check_service(params)?;
-    if service == "deezer" {
-        return deezer::playlist(str_field(params, "id_or_url"));
+    match service {
+        "deezer" => return deezer::playlist(str_field(params, "id_or_url")),
+        "spotify" => return spotify::playlist(str_field(params, "id_or_url")),
+        _ => {}
     }
     // ссылку проверяем до запуска yt-dlp: мусор отсекается без процесса
     let url = logic::classify_playlist_ref(service, str_field(params, "id_or_url"))?;

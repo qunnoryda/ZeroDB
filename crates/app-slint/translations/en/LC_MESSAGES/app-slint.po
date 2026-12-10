@@ -3449,3 +3449,34 @@ msgstr "Quit"
 #: ui/tray.slint:46
 msgid "ZeroDB — плеер"
 msgstr "ZeroDB — player"
+
+#: app-slint/src/presenter/artist_online.rs:77
+msgid "{n} релиз"
+msgid_plural "{n} релизов"
+msgstr[0] "{n} release"
+msgstr[1] "{n} releases"
+
+#: app-slint/src/presenter/artist_online.rs:81
+msgid "в каталоге: {}"
+msgstr "in catalog: {}"
+
+msgid "Из YouTube, Spotify, SoundCloud…"
+msgstr "From YouTube, Spotify, SoundCloud…"
+
+msgid "Импорт из YouTube, Spotify, SoundCloud и Deezer"
+msgstr "Import from YouTube, Spotify, SoundCloud and Deezer"
+
+msgid "open.spotify.com/playlist/… или …/album/…"
+msgstr "open.spotify.com/playlist/… or …/album/…"
+
+msgid "Открытый плейлист или альбом, до 100 треков. Каждый трек ищется в каталоге Deezer, звук — с YouTube."
+msgstr "A public playlist or album, up to 100 tracks. Each track is looked up in the Deezer catalog; audio comes from YouTube."
+
+msgid "ZeroDB прочитает открытые плейлисты канала. Вход и пароль не нужны. «Понравившиеся» и закрытые плейлисты видны только при входе через браузер."
+msgstr "ZeroDB will read the channel's public playlists. No login or password needed. Liked videos and private playlists are only visible when you sign in through a browser."
+
+msgid "Канал YouTube (ссылка или @имя)"
+msgstr "YouTube channel (link or @handle)"
+
+msgid "Через браузер…"
+msgstr "Via browser…"
