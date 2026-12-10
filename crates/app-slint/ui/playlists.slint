@@ -2518,11 +2518,13 @@ component MatchOptionRow inherits Rectangle {
     in property <bool> can-play: false;
     // номер в каскаде появления панели вариантов
     in property <int> enter-index: 0;
+    // false — строка появляется сразу, без анимации (модель пересоздана новыми результатами)
+    in property <bool> animate-in: true;
     callback play();
     callback choose();
 
     // false в первый кадр после создания: строка проявляется с задержкой по номеру
-    property <bool> shown: false;
+    property <bool> shown: !root.animate-in;
     Timer {
         interval: 16ms;
         running: true;
@@ -2553,6 +2555,9 @@ component MatchOptionRow inherits Rectangle {
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
+        // 6 + 32 + 6 = 44: элементы высотой 32 стоят по центру строки, а не у верха
+        padding-top: 6px;
+        padding-bottom: 6px;
         spacing: 12px;
         alignment: stretch;
         Rectangle {
@@ -2588,9 +2593,13 @@ component MatchOptionRow inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        PlBadge {
-            text: root.source == "Локально" ? @tr("Локально") : root.source;
-            kind: (root.source == "Локально" || root.source == @tr("Локально")) ? 0 : 1;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            PlBadge {
+                text: root.source == "Локально" ? @tr("Локально") : root.source;
+                kind: (root.source == "Локально" || root.source == @tr("Локально")) ? 0 : 1;
+            }
         }
         // предпрослушивание 32, если можно играть
         if root.can-play : Rectangle {
@@ -2757,36 +2766,40 @@ component ReportRow inherits Rectangle {
                         }
                     }
                 }
-                // действия по статусу
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    if root.status == 1 : CompactButton {
-                        text: @tr("Подтвердить");
-                        kind: 0;
-                        clicked => { root.do-confirm(); }
-                    }
-                    if root.status == 1 : CompactButton {
-                        text: @tr("Другая копия");
-                        kind: 1;
-                        clicked => { root.do-find(); }
-                    }
-                    if root.status == 1 : CompactButton {
-                        text: @tr("Отклонить");
-                        kind: 2;
-                        clicked => { root.do-reject(); }
-                    }
-                    if root.status == 2 : CompactButton {
-                        text: @tr("Найти");
-                        kind: 1;
-                        has-icon: true;
-                        icon: Icons.search;
-                        clicked => { root.do-find(); }
-                    }
-                    if root.status == 0 : CompactButton {
-                        text: @tr("Другая копия");
-                        kind: 1;
-                        clicked => { root.do-find(); }
+                // действия по статусу: кнопки 32 по центру строки 64
+                VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        if root.status == 1 : CompactButton {
+                            text: @tr("Подтвердить");
+                            kind: 0;
+                            clicked => { root.do-confirm(); }
+                        }
+                        if root.status == 1 : CompactButton {
+                            text: @tr("Другая копия");
+                            kind: 1;
+                            clicked => { root.do-find(); }
+                        }
+                        if root.status == 1 : CompactButton {
+                            text: @tr("Отклонить");
+                            kind: 2;
+                            clicked => { root.do-reject(); }
+                        }
+                        if root.status == 2 : CompactButton {
+                            text: @tr("Найти");
+                            kind: 1;
+                            has-icon: true;
+                            icon: Icons.search;
+                            clicked => { root.do-find(); }
+                        }
+                        if root.status == 0 : CompactButton {
+                            text: @tr("Другая копия");
+                            kind: 1;
+                            clicked => { root.do-find(); }
+                        }
                     }
                 }
             }
@@ -2812,6 +2825,16 @@ component ReportRow inherits Rectangle {
             }
             opacity: panel.shown ? 1 : 0;
             animate opacity { duration: Motion.expand; easing: ease-out-quad; }
+            // каскад вариантов — только для первой партии результатов в этом открытии панели;
+            // следующие партии пересоздают модель, и строки появляются без повторной анимации
+            property <bool> entered: false;
+            Timer {
+                interval: 60ms;
+                running: root.options.length > 0 && !panel.entered;
+                triggered => {
+                    panel.entered = true;
+                }
+            }
             VerticalLayout {
                 padding: 12px;
                 spacing: 8px;
@@ -2856,6 +2879,7 @@ component ReportRow inherits Rectangle {
                     spacing: 4px;
                     for o[i] in root.options : MatchOptionRow {
                         enter-index: i;
+                        animate-in: !panel.entered;
                         title: o.title;
                         artist: o.artist;
                         album: o.album;
@@ -3144,10 +3168,15 @@ export component ImportReportScreen inherits Rectangle {
                     wrap: word-wrap;
                     vertical-alignment: center;
                 }
-                Button {
-                    text: @tr("Готово");
-                    kind: 0;
-                    clicked => { root.done(); }
+                // кнопка по центру подвала по вертикали (иначе прижимается к верху)
+                VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    Button {
+                        text: @tr("Готово");
+                        kind: 0;
+                        clicked => { root.done(); }
+                    }
                 }
             }
         }

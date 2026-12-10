@@ -58,6 +58,7 @@ component SectionHead inherits Rectangle {
         accessible-action-default => { if (root.toggle) { root.toggled(); } }
         row := HorizontalLayout {
             x: 8px;
+            width: self.preferred-width;
             spacing: 8px;
             alignment: start;
             Text {
@@ -98,6 +99,8 @@ component SectionHead inherits Rectangle {
         accessible-action-default => { root.link-clicked(); }
         link-row := HorizontalLayout {
             x: 8px;
+            // без явной ширины ряд растягивается на всю подложку и со сдвигом x вылезает за неё
+            width: self.preferred-width;
             spacing: 4px;
             Text {
                 text: root.link;
