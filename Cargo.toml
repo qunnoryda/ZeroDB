@@ -14,10 +14,11 @@ members = [
     "crates/app-slint",
     "crates/installer",
     "crates/adapter-ytdlp",
+    "crates/cloud",
 ]
 
 [workspace.package]
-version = "1.4.5"
+version = "1.5.0-rc.1"
 edition = "2024"
 authors = ["qunnoryda", "Claude (Anthropic)"]
 license = "GPL-3.0-or-later"
@@ -33,6 +34,7 @@ metadata = { path = "crates/metadata" }
 playlist-io = { path = "crates/playlist-io" }
 sources = { path = "crates/sources" }
 adapter-host = { path = "crates/adapter-host" }
+cloud = { path = "crates/cloud" }
 anyhow = "1"
 thiserror = "2"
 quick-xml = "0.41"

@@ -107,6 +107,19 @@ export component AppWindow inherits Window {
     callback lb-connect(string);
     callback lb-enabled-changed(bool);
     callback lb-disconnect();
+    // ----- Аккаунт ZeroDB (облако): пустая почта — вход не выполнен
+    in property <string> acc-email;
+    in property <bool> acc-busy: false;
+    in property <string> acc-status-text;
+    in property <bool> acc-error: false;
+    callback acc-sign-in(string, string);
+    callback acc-sign-up(string, string);
+    callback acc-reset(string);
+    callback acc-sign-out();
+    in property <string> acc-sync-text;
+    in property <bool> acc-sync-busy: false;
+    in property <bool> acc-sync-error: false;
+    callback acc-sync-now();
     // ---------- Фонотека 1.4
     in property <[string]> track-sort-items;
     in property <int> track-sort-index: 0;
@@ -706,7 +719,7 @@ export component AppWindow inherits Window {
                     root.toggle-favorite-current();
                     return accept;
                 }
-                if (event.text == "s" || event.text == "S" || event.text == "ы" || event.text == "Ы") {
+                if (event.text == "s" || event.text == "S" || event.text == "ы" || event.text == "Ы" || event.text == "і" || event.text == "І") {
                     root.toggle-shuffle();
                     return accept;
                 }
@@ -1106,6 +1119,18 @@ export component AppWindow inherits Window {
                 lb-connect(t) => { root.lb-connect(t); }
                 lb-enabled-changed(v) => { root.lb-enabled-changed(v); }
                 lb-disconnect => { root.lb-disconnect(); }
+                acc-email: root.acc-email;
+                acc-busy: root.acc-busy;
+                acc-status-text: root.acc-status-text;
+                acc-error: root.acc-error;
+                acc-sign-in(e, p) => { root.acc-sign-in(e, p); }
+                acc-sign-up(e, p) => { root.acc-sign-up(e, p); }
+                acc-reset(e) => { root.acc-reset(e); }
+                acc-sign-out => { root.acc-sign-out(); }
+                acc-sync-text: root.acc-sync-text;
+                acc-sync-busy: root.acc-sync-busy;
+                acc-sync-error: root.acc-sync-error;
+                acc-sync-now => { root.acc-sync-now(); }
                 check-updates-changed(v) => { root.check-updates-changed(v); }
                 update-check => { root.update-check(); }
                 update-install => { root.update-install(); }

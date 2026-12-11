@@ -33,7 +33,7 @@ fn migrations_from_zero_and_reopen() {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(SCHEMA_VERSION, 11);
         db.conn.prepare("SELECT rating FROM recordings").unwrap();
         // Таблицы миграции 3 на месте.
         db.conn.prepare("SELECT service, query_key, response, fetched_at FROM metadata_cache").unwrap();

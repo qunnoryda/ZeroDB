@@ -6,6 +6,7 @@ mod backdrop;
 mod discord;
 #[cfg(windows)]
 mod background;
+mod hotkeys;
 mod lyrics;
 mod media_controls;
 mod presenter;
@@ -27,6 +28,7 @@ use core_model::*;
 use phono_core::{CoreConfig, PlayerEvent, PlayerPort};
 use providers::covers::CoverStore;
 use slint::ComponentHandle;
+use slint::winit_030::winit::keyboard::ModifiersState;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 
 use presenter::Presenter;
@@ -263,7 +265,24 @@ fn main() -> anyhow::Result<()> {
     let minimized = Cell::new(false);
     let ui_weak = ui.as_weak();
     let core_for_window = core.clone();
+    let modifiers = Cell::new(ModifiersState::empty());
     ui.window().on_winit_window_event(move |window, event| {
+        // Ctrl+C/V/X/A/Z/… в любой раскладке: в русской Windows присылает «с», «м»… и Slint
+        // не узнаёт сочетание. Подменяем букву на латинскую той же клавиши.
+        if let WindowEvent::ModifiersChanged(m) = event {
+            modifiers.set(m.state());
+        }
+        if let WindowEvent::KeyboardInput { event: key, .. } = event
+            && let Some(text) = hotkeys::latin_shortcut(&key.physical_key, &key.logical_key, modifiers.get())
+        {
+            let text: slint::SharedString = text.into();
+            let _ = window.dispatch_event_with_result(if key.state.is_pressed() {
+                slint::platform::WindowEvent::KeyPressed { text }
+            } else {
+                slint::platform::WindowEvent::KeyReleased { text }
+            });
+            return EventResult::PreventDefault;
+        }
         // Окно вернулось из фона: Windows мог выбросить содержимое окна, а softbuffer
         // сообщает «старый кадр цел», и рендерер рисует только изменения — то есть ничего.
         // Делаем всё окно «грязным», чтобы следующий кадр был полным.
@@ -604,6 +623,21 @@ fn wire_callbacks(ui: &AppWindow) {
     });
     ui.on_lb_enabled_changed(|on| with_presenter(move |p| p.scrobble_enabled_changed(on)));
     ui.on_lb_disconnect(|| with_presenter(|p| p.scrobble_disconnect()));
+    // Аккаунт ZeroDB: пароль уходит ядру, в интерфейсе не хранится
+    ui.on_acc_sign_in(|email, password| {
+        let (email, password) = (email.to_string(), password.to_string());
+        with_presenter(move |p| p.account_sign_in(email, password))
+    });
+    ui.on_acc_sign_up(|email, password| {
+        let (email, password) = (email.to_string(), password.to_string());
+        with_presenter(move |p| p.account_sign_up(email, password))
+    });
+    ui.on_acc_reset(|email| {
+        let email = email.to_string();
+        with_presenter(move |p| p.account_reset(email))
+    });
+    ui.on_acc_sign_out(|| with_presenter(|p| p.account_sign_out()));
+    ui.on_acc_sync_now(|| with_presenter(|p| p.account_sync_now()));
     ui.on_update_check(|| with_presenter(|p| p.check_updates_now(true)));
     ui.on_update_install(|| with_presenter(|p| p.install_update()));
     ui.on_update_notes(|| with_presenter(|p| p.open_update_notes()));

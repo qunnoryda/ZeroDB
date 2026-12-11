@@ -32,6 +32,8 @@ use crate::remote_search::{RemoteOutcome, RemoteSearch, SEARCH_TIMEOUT};
 use crate::sources_cfg::{ConfigSourceBuilder, CredentialStore, KeyringStore, SourceBuilder, SourcesRuntime, TestOutcome};
 use transfer::{DbCacheIndex, TransferEvent};
 use crate::replaygain::{parse_preamp_db, replay_gain_factor, sanitize_preamp_db};
+use crate::account::{AccountMsg, AccountRuntime};
+use crate::sync::{SyncMsg, SyncRuntime};
 use crate::scrobble::{ScrobbleMsg, ScrobbleRuntime};
 
 mod library;
@@ -43,6 +45,7 @@ mod smart;
 mod stats;
 mod home;
 mod substitute;
+mod sync;
 use library::LibraryState;
 use online::OnlineMsg;
 use radio::{RadioMsg, RadioState};
@@ -197,6 +200,12 @@ enum Msg {
     Home(home::HomeMsg),
     /// Ответ рабочих потоков скробблинга (`scrobble.rs`).
     Scrobble(ScrobbleMsg),
+    /// Ответ рабочих потоков аккаунта ZeroDB (`account.rs`).
+    Account(AccountMsg),
+    /// Ответ рабочих потоков синхронизации коллекции (`sync.rs`).
+    Sync(SyncMsg),
+    /// Найдена (или нет) копия для записи «только метаданные» с другого устройства.
+    CopyFound(sync::CopyMsg),
     /// Ответ рабочего потока радио (`service/radio.rs`).
     Radio(RadioMsg),
     /// Поиск замены для загрузки из источника «только слушать» (`service/substitute.rs`).
@@ -279,6 +288,8 @@ pub struct SourcesOptions {
     pub builder: Arc<dyn SourceBuilder>,
     /// Срок ответа одного источника на поиск.
     pub search_timeout: Duration,
+    /// Сервер синхронизации; `None` — облако ZeroDB (тесты подставляют сервер в памяти).
+    pub sync_api: Option<Arc<dyn cloud::SyncApi>>,
 }
 
 impl SourcesOptions {
@@ -288,6 +299,7 @@ impl SourcesOptions {
             credentials: Arc::new(KeyringStore),
             builder: Arc::new(ConfigSourceBuilder),
             search_timeout: SEARCH_TIMEOUT,
+            sync_api: None,
         }
     }
 }
@@ -459,6 +471,12 @@ struct Core {
     library: LibraryState,
     /// Скробблинг в ListenBrainz (1.5).
     scrobble: ScrobbleRuntime,
+    /// Аккаунт ZeroDB (облако Supabase).
+    account: AccountRuntime,
+    /// Синхронизация коллекции через аккаунт ZeroDB.
+    sync: SyncRuntime,
+    /// Поиск копий для записей «только метаданные», пришедших синхронизацией.
+    copy_search: sync::CopySearch,
     /// Радио 2.0: сессия бесконечной очереди (service/radio.rs).
     radio: RadioState,
     /// «Главная» 2.0: состояние загрузки новых релизов (service/home.rs).
@@ -478,6 +496,7 @@ impl Core {
         options: SourcesOptions,
     ) -> Self {
         let test_tx = self_tx.clone();
+        let account_credentials = Arc::clone(&options.credentials);
         let sources = SourcesRuntime::new(
             &db,
             options.credentials,
@@ -546,6 +565,23 @@ impl Core {
                 let _ = scrobble_tx.send(Msg::Scrobble(msg));
             }),
         );
+        let account_tx = self_tx.clone();
+        let account = AccountRuntime::new(
+            &db,
+            cloud::Config::from_env(),
+            account_credentials,
+            Arc::new(move |msg: AccountMsg| {
+                let _ = account_tx.send(Msg::Account(msg));
+            }),
+        );
+        let sync_tx = self_tx.clone();
+        let sync = SyncRuntime::new(
+            &db,
+            options.sync_api.unwrap_or_else(|| Arc::new(cloud::RestSync::new(cloud::Config::from_env()))),
+            Arc::new(move |msg: SyncMsg| {
+                let _ = sync_tx.send(Msg::Sync(msg));
+            }),
+        );
         Self {
             db,
             cover_store: CoverStore::new(&covers_dir).ok(),
@@ -607,6 +643,9 @@ impl Core {
             online_memo: crate::online::CoverMemo::default(),
             library: LibraryState::default(),
             scrobble,
+            account,
+            sync,
+            copy_search: sync::CopySearch::default(),
             radio: RadioState::default(),
             home: home::HomeRuntime::default(),
         }
@@ -635,6 +674,8 @@ impl Core {
         self.emit(adapters);
         let scrobble = self.scrobble.state_event();
         self.emit(scrobble);
+        self.emit_account_state();
+        self.seed_saved_release_sync();
         // Неотправленная очередь скробблинга с прошлого запуска уходит сразу.
         self.scrobble.flush();
         self.library_init();
@@ -651,6 +692,9 @@ impl Core {
                     self.flush_transfers(false);
                     self.library_tick();
                     self.scrobble.flush();
+                    self.account.tick();
+                    self.sync_tick();
+                    self.copy_tick();
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -658,6 +702,8 @@ impl Core {
             // Поток событий может не давать тайм-аута (идёт воспроизведение): проверяем и здесь.
             self.library_tick();
             self.scrobble.flush();
+            self.account.tick();
+            self.sync_tick();
             match msg {
                 Msg::Ui(UiCommand::Shutdown) => break,
                 Msg::Ui(cmd) => self.handle_ui(cmd),
@@ -698,6 +744,16 @@ impl Core {
                     let events = self.scrobble.on_msg(&self.db, msg);
                     self.emit_all(events);
                 }
+                Msg::Account(msg) => {
+                    let _ = self.account.on_msg(&self.db, msg);
+                    if self.account.user_id().is_none() {
+                        self.sync.stop();
+                    }
+                    self.sync_tick();
+                    self.emit_account_state();
+                }
+                Msg::Sync(msg) => self.finish_sync(msg),
+                Msg::CopyFound(msg) => self.finish_copy(msg),
                 Msg::Adapter(msg) => {
                     let (events, changed) = self.adapters.on_msg(msg);
                     if changed {
@@ -1082,6 +1138,18 @@ impl Core {
             C::Scrobble(cmd) => {
                 let events = self.scrobble.handle(&self.db, cmd);
                 self.emit_all(events);
+            }
+            C::Account(AccountCommand::SyncNow) => {
+                self.sync.request_now();
+                self.sync_tick();
+                self.emit_account_state();
+            }
+            C::Account(cmd) => {
+                let _ = self.account.handle(&self.db, cmd);
+                if self.account.user_id().is_none() {
+                    self.sync.stop();
+                }
+                self.emit_account_state();
             }
             C::SetRepeatMode { mode } => {
                 self.queue.set_repeat(mode);

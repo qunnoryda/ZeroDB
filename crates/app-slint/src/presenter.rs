@@ -27,6 +27,7 @@ mod home;
 mod lang;
 mod playback;
 mod playlists;
+mod account;
 mod scrobble;
 mod search;
 mod services;
@@ -403,6 +404,10 @@ impl Presenter {
             CoreEvent::AdaptersState { adapters } => {
                 self.lang.adapters = Some(adapters.clone());
                 self.set_adapters(&ui, adapters);
+            }
+            CoreEvent::Account(s) => {
+                self.lang.account = Some(s.clone());
+                self.set_account(&ui, s);
             }
             CoreEvent::Scrobble(s) => {
                 self.lang.scrobble = Some(s.clone());

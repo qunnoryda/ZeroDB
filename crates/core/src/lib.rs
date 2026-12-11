@@ -1,5 +1,6 @@
 //! CoreService: очередь, библиотека, воспроизведение.
 
+pub mod account;
 pub mod adapters;
 pub mod downloads;
 pub mod enrich;
@@ -9,6 +10,7 @@ pub mod queue;
 pub mod remote_search;
 pub mod replaygain;
 pub mod scrobble;
+pub mod sync;
 pub mod service;
 pub mod sources_cfg;
 pub mod substitute;

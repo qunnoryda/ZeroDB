@@ -15,6 +15,7 @@ pub(super) struct LangState {
     pub(super) sources: Option<Vec<SourceState>>,
     pub(super) adapters: Option<Vec<AdapterRow>>,
     pub(super) scrobble: Option<ScrobbleStatus>,
+    pub(super) account: Option<AccountStatus>,
     /// (проверено, обновлено, удалено, готово)
     pub(super) scan: Option<(u32, u32, u32, bool)>,
     /// Результат последней проверки обновлений и была ли она ручной.
@@ -42,6 +43,9 @@ impl Presenter {
         }
         if let Some(s) = self.lang.scrobble.clone() {
             self.set_scrobble(&ui, s);
+        }
+        if let Some(s) = self.lang.account.clone() {
+            self.set_account(&ui, s);
         }
         if let Some((scanned, added, removed, done)) = self.lang.scan {
             ui.set_scan_status(scan_status(scanned, added, removed, done).into());

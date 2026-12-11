@@ -141,7 +141,8 @@ impl Db {
             "DELETE FROM recordings WHERE id = ?1
              AND NOT EXISTS (SELECT 1 FROM audio_candidates WHERE recording_id = ?1)
              AND NOT EXISTS (SELECT 1 FROM playlist_items WHERE recording_id = ?1)
-             AND NOT EXISTS (SELECT 1 FROM favorites WHERE recording_id = ?1)",
+             AND NOT EXISTS (SELECT 1 FROM favorites WHERE recording_id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM play_history WHERE recording_id = ?1)",
             params![recording.0],
         )?;
         tx.commit()?;

@@ -1,0 +1,80 @@
+//! Облако ZeroDB на Supabase.
+//!
+//! Сейчас — вход в аккаунт (Supabase Auth, REST `…/auth/v1`): регистрация, вход по почте и паролю,
+//! продление сессии, выход, письмо для сброса пароля. Позже здесь же будет синхронизация коллекции
+//! (REST `…/rest/v1`, таблицы с `uid` из ADR 0002).
+//!
+//! Публичный ключ проекта (`sb_publishable_…`) хранится в программе: он открыт по замыслу Supabase,
+//! данные защищают правила доступа в базе (Row Level Security). Секретный ключ сюда не попадает никогда.
+//!
+//! Все вызовы блокирующие: ядро делает их из рабочих потоков. Тексты для пользователя здесь не
+//! пишутся — ошибки типизированы ([`AuthError`]), перевод на язык интерфейса делает ядро.
+
+pub mod auth;
+pub mod sync;
+
+pub use auth::{AuthClient, AuthError, Session, SignUpOutcome};
+pub use sync::{MemoryServer, RestSync, SyncApi, SyncError, SyncRow};
+
+/// Адрес проекта Supabase ZeroDB.
+pub const PROJECT_URL: &str = "https://ycqrkheponoxuyypmxau.supabase.co";
+/// Публичный ключ проекта (открытый, для заголовка `apikey`).
+pub const PUBLISHABLE_KEY: &str = "sb_publishable_kaRelZ18zru8AghLMEKTWg_PGiAG96z";
+
+/// Куда и с каким ключом обращаться.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// Адрес проекта без завершающего `/`.
+    pub url: String,
+    /// Публичный ключ проекта.
+    pub key: String,
+}
+
+impl Config {
+    /// Проект ZeroDB. Переменные окружения `ZERODB_SUPABASE_URL` и `ZERODB_SUPABASE_KEY`
+    /// подменяют его (тестовый проект, свой сервер Supabase).
+    pub fn from_env() -> Self {
+        let env = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        Self::new(
+            env("ZERODB_SUPABASE_URL").as_deref().unwrap_or(PROJECT_URL),
+            env("ZERODB_SUPABASE_KEY").as_deref().unwrap_or(PUBLISHABLE_KEY),
+        )
+    }
+
+    pub fn new(url: &str, key: &str) -> Self {
+        Self { url: url.trim().trim_end_matches('/').to_owned(), key: key.trim().to_owned() }
+    }
+
+    /// Адрес метода Supabase Auth, например `token?grant_type=password`.
+    pub fn auth_url(&self, path: &str) -> String {
+        format!("{}/auth/v1/{}", self.url, path.trim_start_matches('/'))
+    }
+}
+
+/// Текущее время, unix-секунды.
+pub fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_trims_url_and_builds_auth_paths() {
+        let c = Config::new(" https://x.supabase.co/ ", " key ");
+        assert_eq!(c.url, "https://x.supabase.co");
+        assert_eq!(c.key, "key");
+        assert_eq!(c.auth_url("/signup"), "https://x.supabase.co/auth/v1/signup");
+        assert_eq!(c.auth_url("token?grant_type=password"), "https://x.supabase.co/auth/v1/token?grant_type=password");
+    }
+
+    #[test]
+    fn built_in_key_is_publishable_not_secret() {
+        assert!(PUBLISHABLE_KEY.starts_with("sb_publishable_"));
+        assert!(PROJECT_URL.starts_with("https://"));
+    }
+}

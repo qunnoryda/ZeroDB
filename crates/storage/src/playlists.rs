@@ -325,7 +325,8 @@ impl Db {
                    AND NOT EXISTS (SELECT 1 FROM audio_candidates c WHERE c.recording_id = recordings.id)
                    AND NOT EXISTS (SELECT 1 FROM playlist_items pi WHERE pi.recording_id = recordings.id)
                    AND NOT EXISTS (SELECT 1 FROM favorites f WHERE f.recording_id = recordings.id)
-                   AND NOT EXISTS (SELECT 1 FROM play_queue q WHERE q.recording_id = recordings.id)",
+                   AND NOT EXISTS (SELECT 1 FROM play_queue q WHERE q.recording_id = recordings.id)
+                   AND NOT EXISTS (SELECT 1 FROM play_history h WHERE h.recording_id = recordings.id)",
             )?;
             for rid in recordings {
                 stmt.execute(params![rid])?;

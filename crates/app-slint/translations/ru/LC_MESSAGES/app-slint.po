@@ -111,7 +111,7 @@ msgstr[1] "{n} трека"
 msgstr[2] "{n} треков"
 
 #: ui/theme.slint:181
-#: app-slint/src/presenter.rs:2893
+#: app-slint/src/presenter.rs:2898
 msgid "{n} альбом"
 msgid_plural "{n} альбомов"
 msgstr[0] "{n} альбом"

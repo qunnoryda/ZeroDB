@@ -10,6 +10,7 @@ mod remote;
 mod schema;
 mod smart;
 mod stats;
+mod sync;
 mod home;
 #[cfg(test)]
 mod tests;
@@ -25,6 +26,8 @@ mod tests_cache;
 mod tests_identity;
 #[cfg(test)]
 mod tests_sync;
+#[cfg(test)]
+mod tests_sync_apply;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -43,6 +46,10 @@ pub use playlists::{
 };
 pub use remote::{CandidateRow, NewRemoteCandidate, NewRemoteRecording, PromotedRecording};
 pub use schema::SCHEMA_VERSION;
+pub use sync::{
+    ApplyOutcome, SYNCED_SETTINGS, SyncFavorite, SyncHistory, SyncItem, SyncPlaylist, SyncRecording, SyncSavedRelease,
+    SyncSetting, SyncTombstone,
+};
 
 /// ReplayGain-теги записи из `recordings`. Gain в дБ, peak линейный (как в тегах).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -1383,8 +1390,13 @@ fn delete_local_files(conn: &Connection, root_id: i64, keep: &HashSet<String>) -
 
     let mut del_candidate = conn.prepare_cached("DELETE FROM audio_candidates WHERE id = ?1")?;
     let mut del_recording = conn.prepare_cached(
+        // Запись, на которую ссылаются плейлисты, избранное или история, остаётся «только
+        // метаданные»: иначе каскад удалил бы её отовсюду, а синхронизация — и с других устройств.
         "DELETE FROM recordings WHERE id = ?1
-         AND NOT EXISTS (SELECT 1 FROM audio_candidates c WHERE c.recording_id = ?1)",
+         AND NOT EXISTS (SELECT 1 FROM audio_candidates c WHERE c.recording_id = ?1)
+         AND NOT EXISTS (SELECT 1 FROM playlist_items pi WHERE pi.recording_id = ?1)
+         AND NOT EXISTS (SELECT 1 FROM favorites f WHERE f.recording_id = ?1)
+         AND NOT EXISTS (SELECT 1 FROM play_history h WHERE h.recording_id = ?1)",
     )?;
     for (candidate, recording) in &doomed {
         del_candidate.execute(params![candidate])?;

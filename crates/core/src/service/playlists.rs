@@ -53,7 +53,7 @@ pub(super) struct PlaylistState {
     next_job: u64,
     job: Option<ImportJob>,
     /// Открытый в UI плейлист: после изменений ему шлётся `Detail`.
-    open: Option<PlaylistId>,
+    pub(super) open: Option<PlaylistId>,
     /// Поиск вариантов для строки отчёта.
     match_search: Option<(SearchRequestId, PlaylistItemId)>,
     next_search: u64,
@@ -538,7 +538,7 @@ impl Core {
     }
 
     /// После изменения плейлиста: список и (если открыт) содержимое.
-    fn playlist_changed(&self, id: PlaylistId) {
+    pub(super) fn playlist_changed(&self, id: PlaylistId) {
         self.send_playlists();
         if self.playlists.open == Some(id) {
             self.send_playlist_detail(id);

@@ -3156,6 +3156,19 @@ export component SettingsScreen inherits Rectangle {
     callback lb-connect(string);
     callback lb-enabled-changed(bool);
     callback lb-disconnect();
+    // ----- Аккаунт ZeroDB (облако): пустая почта — вход не выполнен
+    in property <string> acc-email;
+    in property <bool> acc-busy: false;
+    in property <string> acc-status-text;
+    in property <bool> acc-error: false;
+    callback acc-sign-in(string, string);
+    callback acc-sign-up(string, string);
+    callback acc-reset(string);
+    callback acc-sign-out();
+    in property <string> acc-sync-text;
+    in property <bool> acc-sync-busy: false;
+    in property <bool> acc-sync-error: false;
+    callback acc-sync-now();
     callback update-check();
     callback update-install();
     callback update-notes();
@@ -3243,7 +3256,7 @@ export component SettingsScreen inherits Rectangle {
     clip: true;
 
     VerticalLayout {
-        TopBar { title: @tr("Настройки"); subtitle: @tr("Папки, внешний вид, доступность"); }
+        TopBar { title: @tr("Настройки"); subtitle: @tr("Аккаунт, папки, внешний вид, доступность"); }
 
         DirectScrollView {
             changed content-y => { Motion.scroll-tick += 1; }
@@ -3260,6 +3273,119 @@ export component SettingsScreen inherits Rectangle {
                 width: root.width - 48px;
                 height: self.preferred-height;
                 spacing: 8px;
+
+                // ----- Аккаунт ZeroDB (облако Supabase)
+                SectionTitle { text: @tr("Аккаунт ZeroDB"); }
+                Text {
+                    text: root.acc-email == ""
+                        ? @tr("Войдите, чтобы плейлисты, избранное и история были одинаковыми на всех ваших устройствах. Аккаунт необязателен: без него всё работает как раньше.")
+                        : @tr("Плейлисты, избранное и история синхронизируются между устройствами, где вы вошли. Файлы музыки не переносятся: на другом устройстве трек находится заново — в фонотеке или в сетевых источниках.");
+                    color: Palette.secondary;
+                    font-size: Type.cap;
+                    wrap: word-wrap;
+                }
+                if root.acc-email == "" : VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: stretch;
+                        acc-mail := FormField {
+                            horizontal-stretch: 1;
+                            placeholder: @tr("Почта");
+                        }
+                        acc-pass := FormField {
+                            horizontal-stretch: 1;
+                            secret: true;
+                            placeholder: @tr("Пароль");
+                        }
+                        Button {
+                            text: @tr("Войти");
+                            kind: 0;
+                            width: 128px;
+                            enabled: !root.acc-busy;
+                            clicked => {
+                                root.acc-sign-in(acc-mail.text, acc-pass.text);
+                                // пароль не остаётся в интерфейсе
+                                acc-pass.text = "";
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        Button {
+                            text: @tr("Забыли пароль?");
+                            kind: 2;
+                            width: 160px;
+                            enabled: !root.acc-busy;
+                            clicked => { root.acc-reset(acc-mail.text); }
+                        }
+                        Button {
+                            text: @tr("Создать аккаунт");
+                            kind: 1;
+                            width: 160px;
+                            enabled: !root.acc-busy;
+                            clicked => {
+                                root.acc-sign-up(acc-mail.text, acc-pass.text);
+                                acc-pass.text = "";
+                            }
+                        }
+                    }
+                }
+                if root.acc-email != "" : HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    alignment: stretch;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: @tr("Вы вошли: {}", root.acc-email);
+                        color: Palette.text;
+                        font-size: Type.body;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Button {
+                        text: @tr("Выйти");
+                        kind: 2;
+                        width: 128px;
+                        enabled: !root.acc-busy;
+                        clicked => { root.acc-sign-out(); }
+                    }
+                }
+                if root.acc-email != "" : HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    alignment: stretch;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.acc-sync-text;
+                        color: root.acc-sync-error ? Palette.error : Palette.secondary;
+                        font-size: Type.body;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                        accessible-label: root.acc-sync-text;
+                    }
+                    Button {
+                        text: @tr("Синхронизировать");
+                        kind: 1;
+                        width: 176px;
+                        enabled: !root.acc-sync-busy;
+                        clicked => { root.acc-sync-now(); }
+                    }
+                }
+                if root.acc-status-text != "" : Text {
+                    text: root.acc-status-text;
+                    color: root.acc-error ? Palette.error : Palette.secondary;
+                    font-size: Type.body;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: root.acc-status-text;
+                }
+
+                Rectangle { height: 16px; }
 
                 // ----- Папки
                 SectionTitle { text: @tr("Папки"); }

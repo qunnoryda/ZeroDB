@@ -16,6 +16,7 @@ providers.workspace = true
 metadata.workspace = true
 sources.workspace = true
 adapter-host.workspace = true
+cloud.workspace = true
 playlist-io.workspace = true
 keyring = { version = "3", features = ["windows-native"] }
 anyhow.workspace = true

@@ -513,6 +513,8 @@ pub enum UiCommand {
     Home(HomeCommand),
     /// Скробблинг в ListenBrainz (1.5).
     Scrobble(ScrobbleCommand),
+    /// Аккаунт ZeroDB (облако Supabase): вход, регистрация, выход.
+    Account(AccountCommand),
     /// Корректное завершение ядра.
     Shutdown,
 }
@@ -653,6 +655,8 @@ pub enum CoreEvent {
     AdapterImport { adapter_id: String, service: String, state: AdapterImportState },
     /// Скробблинг в ListenBrainz: состояние после старта и после каждого действия.
     Scrobble(ScrobbleStatus),
+    /// Аккаунт ZeroDB: состояние после старта и после каждого действия.
+    Account(AccountStatus),
     /// Ошибка, которую стоит показать пользователю.
     Error { message: String },
 }
@@ -1041,6 +1045,18 @@ mod sources_command_debug_tests {
         assert!(!text.contains("hunter2-secret"));
         assert!(text.contains("<скрыт>"));
     }
+
+    #[test]
+    fn account_debug_never_prints_the_password() {
+        for cmd in [
+            AccountCommand::SignIn { email: "a@b.c".into(), password: "hunter2-secret".into() },
+            AccountCommand::SignUp { email: "a@b.c".into(), password: "hunter2-secret".into() },
+        ] {
+            let text = format!("{cmd:?}");
+            assert!(!text.contains("hunter2-secret"), "{text}");
+            assert!(text.contains("a@b.c"));
+        }
+    }
 }
 
 /// Команды скробблинга в ListenBrainz. `Debug` написан вручную: токен в выводе скрыт.
@@ -1077,6 +1093,65 @@ pub struct ScrobbleStatus {
     pub message: String,
     /// Прослушиваний в очереди на отправку.
     pub pending: u32,
+}
+
+/// Команды аккаунта ZeroDB. `Debug` написан вручную: пароль в выводе скрыт.
+#[derive(Clone)]
+pub enum AccountCommand {
+    /// Вход по почте и паролю; итог придёт в `CoreEvent::Account`.
+    SignIn { email: String, password: String },
+    /// Регистрация; обычно после неё нужно подтвердить почту по ссылке из письма.
+    SignUp { email: String, password: String },
+    /// Письмо со ссылкой для нового пароля.
+    ResetPassword { email: String },
+    /// Выйти на этом устройстве.
+    SignOut,
+    /// Синхронизировать коллекцию сейчас (не дожидаясь очередного раза).
+    SyncNow,
+}
+
+impl std::fmt::Debug for AccountCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SignIn { email, password } => {
+                f.debug_struct("SignIn").field("email", email).field("password_len", &password.len()).finish()
+            }
+            Self::SignUp { email, password } => {
+                f.debug_struct("SignUp").field("email", email).field("password_len", &password.len()).finish()
+            }
+            Self::ResetPassword { email } => f.debug_struct("ResetPassword").field("email", email).finish(),
+            Self::SignOut => f.write_str("SignOut"),
+            Self::SyncNow => f.write_str("SyncNow"),
+        }
+    }
+}
+
+/// Состояние аккаунта ZeroDB для настроек.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountStatus {
+    /// Почта, если вход выполнен (в том числе без связи: сессия сохранена на устройстве).
+    pub email: Option<String>,
+    /// Идёт запрос к серверу.
+    pub busy: bool,
+    /// Итог последнего действия (на языке интерфейса); пусто — показать состояние.
+    pub message: String,
+    /// `message` — ошибка (показывается акцентным цветом).
+    pub error: bool,
+    /// Синхронизация коллекции.
+    pub sync: SyncStatus,
+}
+
+/// Состояние синхронизации коллекции (плейлисты, избранное, история).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncStatus {
+    /// Идёт обмен с сервером.
+    pub running: bool,
+    /// Время последней удачной синхронизации, мс Unix.
+    pub last_ok_ms: Option<i64>,
+    /// Ошибка последней попытки (на языке интерфейса); пусто — всё в порядке.
+    pub error: String,
+    /// Сколько строк пришло с других устройств в последний раз.
+    pub received: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

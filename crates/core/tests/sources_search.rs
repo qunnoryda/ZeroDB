@@ -187,6 +187,7 @@ fn start(fakes: Vec<(ProviderId, Arc<dyn Source>)>, search_timeout: Duration) ->
         credentials: creds.clone(),
         builder: Arc::new(FakeBuilder { fakes: fakes.into_iter().collect() }),
         search_timeout,
+        sync_api: None,
     };
     let (core, join) = spawn_with_sources(
         config,

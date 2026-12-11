@@ -47,6 +47,19 @@ fn kind_code(k: ReleaseKind) -> &'static str {
     }
 }
 
+/// `uid` сохранённого альбома для синхронизации.
+fn release_uid(id: u64) -> String {
+    format!("deezer:{id}")
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
 pub(super) fn parse_saved(json: &str) -> Vec<OnlineAlbum> {
     let list: Vec<SavedRelease> = serde_json::from_str(json).unwrap_or_default();
     list.into_iter()
@@ -90,6 +103,55 @@ impl Core {
     }
 
     fn set_saved_releases(&mut self, list: Vec<OnlineAlbum>) {
+        // Что добавили и что убрали здесь — для синхронизации (по одному альбому).
+        let old = self.saved_releases();
+        let now = now_ms();
+        for a in &list {
+            if !old.iter().any(|o| o.release.id == a.release.id) {
+                self.record_saved_release(a, false, now);
+            }
+        }
+        for o in &old {
+            if !list.iter().any(|a| a.release.id == o.release.id) {
+                self.record_saved_release(o, true, now);
+            }
+        }
+        self.save_setting(SAVED_RELEASES_KEY, &saved_json(&list));
+        self.emit(CoreEvent::Online(OnlineEvent::SavedReleases(list)));
+    }
+
+    fn record_saved_release(&self, album: &OnlineAlbum, deleted: bool, at: i64) {
+        let data = saved_json(std::slice::from_ref(album));
+        let one = data.trim_start_matches('[').trim_end_matches(']');
+        if let Err(e) = self.db.sync_record_saved_release(&release_uid(album.release.id), one, deleted, at) {
+            log::warn!("сохранённый альбом не отмечен для синхронизации: {e}");
+        }
+    }
+
+    /// Альбомы, сохранённые до синхронизации: отмечаются временем 1 — уйдут при первой синхронизации,
+    /// но уступят любому настоящему изменению на другом устройстве.
+    pub(super) fn seed_saved_release_sync(&self) {
+        let known: Vec<String> = self.db.sync_saved_releases().unwrap_or_default().into_iter().map(|r| r.uid).collect();
+        for a in self.saved_releases() {
+            if !known.contains(&release_uid(a.release.id)) {
+                self.record_saved_release(&a, false, 1);
+            }
+        }
+    }
+
+    /// Альбомы с других устройств: добавленные — в начало списка, убранные — из списка.
+    pub(super) fn apply_synced_releases(&mut self, changes: Vec<crate::sync::SavedChange>) {
+        let mut list = self.saved_releases();
+        for c in changes {
+            let Some(id) = c.uid.strip_prefix("deezer:").and_then(|v| v.parse::<u64>().ok()) else { continue };
+            if c.deleted {
+                list.retain(|a| a.release.id != id);
+            } else if !list.iter().any(|a| a.release.id == id)
+                && let Some(album) = parse_saved(&format!("[{}]", c.data)).into_iter().next()
+            {
+                list.insert(0, album);
+            }
+        }
         self.save_setting(SAVED_RELEASES_KEY, &saved_json(&list));
         self.emit(CoreEvent::Online(OnlineEvent::SavedReleases(list)));
     }

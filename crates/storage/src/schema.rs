@@ -5,7 +5,7 @@
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 pub const MIGRATIONS: &[&str] =
-    &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9];
+    &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11];
 
 /// Миграция 1: полная схема (13 таблиц, индексы, FTS5 и триггеры).
 const MIGRATION_1: &str = r#"
@@ -374,3 +374,56 @@ CREATE TABLE artist_online_counts (
     updated_at  INTEGER NOT NULL
 );
 "#;
+
+/// Миграция 10: связь записей с сервера синхронизации со своими. Если запись, пришедшая с другого
+/// устройства, нашлась в своей фонотеке под другим `uid`, здесь хранится, какой своей записи
+/// соответствует чужой `uid` (ADR 0003). Пути и файлы сюда не попадают.
+const MIGRATION_10: &str = r#"
+CREATE TABLE sync_recording_alias (
+    uid           TEXT PRIMARY KEY,
+    recording_id  INTEGER NOT NULL REFERENCES recordings(id) ON DELETE CASCADE
+);
+CREATE INDEX idx_sync_alias_recording ON sync_recording_alias(recording_id);
+"#;
+
+/// Миграция 11: синхронизация настроек, сохранённых альбомов и поиск копий (ADR 0003, третья партия).
+/// - `sync_settings_state` — когда менялась каждая синхронизируемая настройка (у `kv_settings` своего
+///   времени нет). Список ключей — `crate::sync::SYNCED_SETTINGS`, он же в триггерах ниже. Уже заданные
+///   настройки получают время 1: уйдут при первой синхронизации, но уступят любому настоящему изменению.
+/// - `sync_saved_releases` — сохранённые альбомы по одному (сам список с порядком — в kv
+///   `online.saved_releases`), с меткой удаления.
+/// - `sync_copy_attempts` — когда последний раз искали копию для записи «только метаданные».
+const MIGRATION_11: &str = r#"
+CREATE TABLE sync_settings_state (
+    key         TEXT PRIMARY KEY,
+    updated_at  INTEGER NOT NULL
+);
+INSERT INTO sync_settings_state (key, updated_at)
+    SELECT key, 1 FROM kv_settings WHERE key IN ('ui.theme', 'ui.reduce_motion', 'ui.discord', 'ui.check_updates', 'playback.eq', 'playback.rg_mode', 'playback.rg_preamp_db', 'playback.speed', 'playback.crossfade_ms', 'metadata.online', 'lyrics.transliterate');
+
+CREATE TRIGGER kv_settings_sync_ai AFTER INSERT ON kv_settings
+WHEN NEW.key IN ('ui.theme', 'ui.reduce_motion', 'ui.discord', 'ui.check_updates', 'playback.eq', 'playback.rg_mode', 'playback.rg_preamp_db', 'playback.speed', 'playback.crossfade_ms', 'metadata.online', 'lyrics.transliterate') BEGIN
+    -- upsert, а не OR REPLACE: внутри триггера правило конфликта подменяется правилом внешнего запроса.
+    INSERT INTO sync_settings_state (key, updated_at) VALUES (NEW.key, CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER))
+        ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at;
+END;
+CREATE TRIGGER kv_settings_sync_au AFTER UPDATE OF value ON kv_settings
+WHEN NEW.key IN ('ui.theme', 'ui.reduce_motion', 'ui.discord', 'ui.check_updates', 'playback.eq', 'playback.rg_mode', 'playback.rg_preamp_db', 'playback.speed', 'playback.crossfade_ms', 'metadata.online', 'lyrics.transliterate') AND NEW.value IS NOT OLD.value BEGIN
+    -- upsert, а не OR REPLACE: внутри триггера правило конфликта подменяется правилом внешнего запроса.
+    INSERT INTO sync_settings_state (key, updated_at) VALUES (NEW.key, CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER))
+        ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at;
+END;
+
+CREATE TABLE sync_saved_releases (
+    uid         TEXT PRIMARY KEY,
+    data        TEXT NOT NULL,
+    deleted     INTEGER NOT NULL DEFAULT 0,
+    updated_at  INTEGER NOT NULL
+);
+
+CREATE TABLE sync_copy_attempts (
+    recording_id  INTEGER PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
+    tried_at      INTEGER NOT NULL
+);
+"#;
+
