@@ -3,7 +3,7 @@
 // Состояние и обработчики — в Rust (presenter/smart.rs); глобальный объект, как LibraryActions.
 
 import { TrackRowData } from "types.slint";
-import { Palette, Layout, Type, Fmt, TrackCols } from "theme.slint";
+import { Palette, Layout, Type, Fmt, TrackCols, Motion } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Button, IconButton, ChoiceMenu, TrackRow } from "components.slint";
 import { TopBar, TrackTableHead } from "screens.slint";
@@ -67,12 +67,18 @@ export global SmartActions {
 // Плитка умного плейлиста в разделе.
 component SmartTile inherits Rectangle {
     in property <SmartRowData> data;
+    in property <int> enter-index: 0;
     callback clicked();
 
     border-radius: Layout.radius-s;
     background: ta.has-hover ? Palette.hover : Palette.surface;
+    animate background { duration: Motion.hover; easing: linear; }
     border-width: 1px;
-    border-color: Palette.rule;
+    border-color: ta.has-hover ? Palette.outline : Palette.rule;
+    animate border-color { duration: Motion.hover; easing: ease-out-quad; }
+    // плитки появляются лесенкой при открытии экрана
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: button;
     accessible-label: root.data.name;
 
@@ -154,6 +160,7 @@ export component SmartStrip inherits Rectangle {
                 width: 200px;
                 height: 80px;
                 data: item;
+                enter-index: i;
                 clicked => { SmartActions.open(item.uid); }
             }
         }
@@ -374,6 +381,11 @@ export component SmartEditorDialog inherits DialogFrame {
         // одно меню видов на всё окно: PopupWindow нельзя вкладывать в повторяемые строки
         for rule[i] in SmartActions.ed-rules : Rectangle {
             height: Layout.control-h;
+            // новое правило проявляется плавно (строки пересоздаются при добавлении, удалении и смене вида)
+            property <bool> shown: false;
+            init => { shown = true; }
+            opacity: shown ? 1 : 0;
+            animate opacity { duration: Motion.pop; easing: ease-out-quad; }
             HorizontalLayout {
                 spacing: 8px;
                 Button {

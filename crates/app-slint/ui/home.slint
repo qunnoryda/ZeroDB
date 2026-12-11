@@ -467,55 +467,66 @@ export struct HomeSummaryData {
 component SummaryCard inherits Rectangle {
     in property <string> title;
     in property <HomeSummaryData> summary;
+    in property <int> enter-index: 0;
 
     min-width: 240px;
     horizontal-stretch: 1;
     height: 132px;
     border-radius: Layout.radius-m;
     background: Palette.surface;
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: groupbox;
     accessible-label: root.title + ", " + root.summary.caption;
 
-    VerticalLayout {
-        padding: 16px;
-        spacing: 4px;
-        alignment: start;
-        Text {
-            text: root.title;
-            color: Palette.secondary;
-            font-size: Type.cap;
-            overflow: elide;
-        }
-        Text {
-            text: root.summary.caption;
-            color: Palette.text;
-            font-size: Type.h3;
-            font-weight: Type.semibold;
-            overflow: elide;
-        }
-        if root.summary.empty : Text {
-            text: @tr("Пока нет прослушиваний");
-            color: Palette.secondary;
-            font-size: Type.body;
-            overflow: elide;
-        }
-        if !root.summary.empty : Text {
-            text: @tr("Слушали {} · прослушиваний: {}", root.summary.listened, root.summary.plays);
-            color: Palette.text;
-            font-size: Type.body;
-            overflow: elide;
-        }
-        if !root.summary.empty && root.summary.top-artist != "" : Text {
-            text: @tr("Топ исполнитель: {}", root.summary.top-artist);
-            color: Palette.secondary;
-            font-size: Type.body;
-            overflow: elide;
-        }
-        if !root.summary.empty && root.summary.top-track != "" : Text {
-            text: @tr("Топ трек: {}", root.summary.top-track);
-            color: Palette.secondary;
-            font-size: Type.body;
-            overflow: elide;
+    // содержимое выезжает снизу при появлении экрана (сама карточка — в ряду, у неё нет y)
+    body := Rectangle {
+        width: root.width;
+        height: root.height;
+        y: Motion.entering ? Motion.enter-offset : 0px;
+        animate y { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 4px;
+            alignment: start;
+            Text {
+                text: root.title;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                overflow: elide;
+            }
+            Text {
+                text: root.summary.caption;
+                color: Palette.text;
+                font-size: Type.h3;
+                font-weight: Type.semibold;
+                overflow: elide;
+            }
+            if root.summary.empty : Text {
+                text: @tr("Пока нет прослушиваний");
+                color: Palette.secondary;
+                font-size: Type.body;
+                overflow: elide;
+            }
+            if !root.summary.empty : Text {
+                text: @tr("Слушали {} · прослушиваний: {}", root.summary.listened, root.summary.plays);
+                color: Palette.text;
+                font-size: Type.body;
+                overflow: elide;
+            }
+            if !root.summary.empty && root.summary.top-artist != "" : Text {
+                text: @tr("Топ исполнитель: {}", root.summary.top-artist);
+                color: Palette.secondary;
+                font-size: Type.body;
+                overflow: elide;
+            }
+            if !root.summary.empty && root.summary.top-track != "" : Text {
+                text: @tr("Топ трек: {}", root.summary.top-track);
+                color: Palette.secondary;
+                font-size: Type.body;
+                overflow: elide;
+            }
         }
     }
 }
@@ -636,6 +647,9 @@ export component HomeScreen inherits Rectangle {
             font-size: Type.h2;
             font-weight: Type.semibold;
             vertical-alignment: center;
+            // заголовок мягко въезжает снизу вверх и проявляется
+            y: Motion.entering ? Motion.enter-offset / 2 : 0px;
+            animate y { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
             opacity: Motion.entering ? 0 : 1;
             animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
         }
@@ -869,8 +883,8 @@ export component HomeScreen inherits Rectangle {
                 HorizontalLayout {
                     spacing: 16px;
                     alignment: start;
-                    SummaryCard { title: @tr("Итоги месяца"); summary: root.month; }
-                    SummaryCard { title: @tr("Итоги года"); summary: root.year; }
+                    SummaryCard { title: @tr("Итоги месяца"); summary: root.month; enter-index: 4; }
+                    SummaryCard { title: @tr("Итоги года"); summary: root.year; enter-index: 5; }
                 }
             }
 

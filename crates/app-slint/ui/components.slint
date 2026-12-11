@@ -234,8 +234,8 @@ export component Button inherits Rectangle {
     area := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
+        // мышью фокус не забираем: иначе Space нажимал бы эту кнопку, а не «играть/пауза» (Tab — фокус как обычно)
         clicked => {
-            keys.focus();
             root.clicked();
         }
     }
@@ -324,8 +324,8 @@ export component IconButton inherits Rectangle {
     area := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
+        // мышью фокус не забираем: иначе Space нажимал бы эту кнопку, а не «играть/пауза» (Tab — фокус как обычно)
         clicked => {
-            keys.focus();
             root.clicked();
         }
     }
@@ -442,7 +442,8 @@ export component Slider inherits Rectangle {
 
     property <bool> dragging: false;
     property <float> drag-value: 0;
-    property <length> track-h: root.thick ? 6px : 4px;
+    // дорожка утолщается при наведении (4 → 6 px); заливка и track.y следуют за высотой (анимируется)
+    property <length> track-h: 4px + ((root.thick || root.hovered) ? Motion.hover-grow : 0px);
     property <length> thumb: root.thick ? 16px : 12px;
     // бегунок крупнее при наведении и перетаскивании (+4 px, центр остаётся на месте)
     property <length> thumb-d: root.thumb + (root.hovered ? 4px : 0px);
@@ -456,7 +457,7 @@ export component Slider inherits Rectangle {
         height: root.track-h;
         border-radius: root.track-h / 2;
         background: Palette.rule;
-        animate height { duration: Motion.hover; }
+        animate height, border-radius { duration: Motion.hover; }
     }
 
     fill := Rectangle {
@@ -468,7 +469,7 @@ export component Slider inherits Rectangle {
         background: root.enabled ? Palette.accent : Palette.disabled-fg;
         // цвет плавно меняется при включении/выключении; ширину не анимируем — она идёт за тиками
         animate background { duration: Motion.hover; }
-        animate height { duration: Motion.hover; }
+        animate height, border-radius { duration: Motion.hover; }
     }
 
     thumb := Rectangle {
@@ -531,13 +532,15 @@ export component VSlider inherits Rectangle {
     accessible-label: root.label;
     accessible-value: Math.round(root.value * 24 - 12);
 
+    // дорожка утолщается при наведении (4 → 6 px)
     track := Rectangle {
         x: (root.width - self.width) / 2;
         y: 6px;
-        width: 4px;
+        width: 4px + (root.hovered ? Motion.hover-grow : 0px);
         height: root.height - 12px;
-        border-radius: 2px;
+        border-radius: self.width / 2;
         background: Palette.rule;
+        animate width { duration: Motion.hover; }
     }
 
     // риска 0 дБ
@@ -552,11 +555,11 @@ export component VSlider inherits Rectangle {
     // заливка от середины до бегунка
     Rectangle {
         x: track.x;
-        width: 4px;
+        width: track.width;
         y: track.y + track.height * (1 - Math.max(root.shown, 0.5));
         height: track.height * Math.abs(root.shown - 0.5);
         background: root.enabled ? Palette.accent : Palette.disabled-fg;
-        animate background { duration: Motion.hover; }
+        animate background, width { duration: Motion.hover; }
     }
 
     Rectangle {
@@ -607,6 +610,7 @@ export component Badge inherits Rectangle {
     max-width: 88px;
     border-radius: 11px;
     background: kind == 0 ? Palette.success-soft : (kind == 1 ? Palette.selected : Palette.pressed);
+    animate background { duration: Motion.hover; }
 
     // появление: один раз после первого кадра проявляется (pop)
     property <bool> shown: false;
@@ -632,6 +636,7 @@ export component Badge inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
+        animate color { duration: Motion.hover; }
     }
 }
 
@@ -643,10 +648,15 @@ export component Chip inherits Rectangle {
 
     height: 32px;
     border-radius: 16px;
-    background: root.selected ? Palette.accent : (area.has-hover ? Palette.hover : Palette.surface);
+    background: root.selected
+        ? (area.pressed ? Palette.accent-down : Palette.accent)
+        : (area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : Palette.surface));
     border-width: root.selected ? 0px : 1px;
     border-color: Palette.outline;
     animate background, border-color { duration: Motion.hover; }
+    // при нажатии чип сдвигается на 1 px вниз (как кнопки)
+    y: area.pressed ? 1px : 0px;
+    animate y { duration: Motion.press; }
     accessible-role: button;
     accessible-label: root.text;
 
@@ -681,19 +691,22 @@ export component Toggle inherits Rectangle {
     animate background { duration: Motion.pop; easing: ease-out-quad; }
     border-width: root.checked ? 0px : 1px;
     border-color: Palette.outline;
+    animate border-color { duration: Motion.pop; }
     accessible-role: switch;
     accessible-checkable: true;
     accessible-checked: root.checked;
 
-    // бегунок выезжает с небольшим «перелётом» (ease-out-back)
+    // бегунок выезжает с небольшим «перелётом» (ease-out-back); при нажатии немного растёт
     Rectangle {
-        x: root.checked ? parent.width - 18px : 3px;
+        property <bool> pressed: area.pressed && root.enabled;
+        x: root.checked ? parent.width - self.width - 3px : 3px;
         y: 3px;
-        width: 14px;
+        width: self.pressed ? 17px : 14px;
         height: 14px;
-        border-radius: 7px;
+        border-radius: self.height / 2;
         background: root.checked ? Palette.on-accent : Palette.outline;
         animate x { duration: Motion.pop; easing: ease-out-back; }
+        animate width { duration: Motion.press; easing: ease-out-quad; }
         animate background { duration: Motion.pop; }
     }
 
@@ -1274,6 +1287,29 @@ export component AlbumTile inherits Rectangle {
                 max-height: 18px;
             }
         }
+
+        // кнопка «играть» в правом нижнем углу обложки: проявляется при наведении и едет вместе с подъёмом.
+        // Декоративная: клик по плитке по-прежнему открывает альбом (accessible-role не задан намеренно).
+        Rectangle {
+            width: 40px;
+            height: 40px;
+            x: root.width - 56px;
+            y: root.width - 56px - (area.has-hover ? Motion.lift : 0px);
+            border-radius: 20px;
+            background: Palette.accent;
+            opacity: area.has-hover ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: Motion.hover; }
+            animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+            Image {
+                source: Icons.play;
+                colorize: Palette.on-accent;
+                width: 18px;
+                height: 18px;
+                x: (parent.width - self.width) / 2 + 2px;
+                y: (parent.height - self.height) / 2;
+            }
+        }
     }
 }
 
@@ -1438,6 +1474,9 @@ export component ArtistRow inherits Rectangle {
 // Пункт навигации 36 px. compact — рейка 48×36 только с иконкой.
 export component NavItem inherits Rectangle {
     in property <image> icon;
+    // обложка вместо значка (закреплённое и недавнее в сайдбаре); пока её нет — значок
+    in property <image> cover;
+    in property <bool> has-cover: false;
     in property <string> label;
     in property <string> count;
     in property <bool> selected: false;
@@ -1476,9 +1515,45 @@ export component NavItem inherits Rectangle {
         spacing: 12px;
         alignment: root.compact ? center : start;
 
-        Icon {
-            source: root.icon;
-            colorize: root.selected ? Palette.accent : Palette.secondary;
+        // место значка 20 px; обложка 24 px выступает на 2 px по краям, чтобы текст не сдвигался
+        Rectangle {
+            min-width: Layout.icon;
+            max-width: Layout.icon;
+            Icon {
+                width: parent.width;
+                height: parent.height;
+                source: root.icon;
+                colorize: root.selected ? Palette.accent : Palette.secondary;
+                opacity: root.has-cover ? 0 : 1;
+                animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+            }
+            if root.has-cover : Rectangle {
+                x: -2px;
+                y: (parent.height - 24px) / 2;
+                width: 24px;
+                height: 24px;
+                border-radius: Layout.radius-s;
+                clip: true;
+                background: Palette.pressed;
+                property <bool> shown: false;
+                init => { self.shown = true; }
+                opacity: self.shown ? 1 : 0;
+                animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.cover;
+                    image-fit: ImageFit.cover;
+                }
+                // выбранный пункт — тонкая акцентная рамка вокруг обложки
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    border-radius: Layout.radius-s;
+                    border-width: root.selected ? 1px : 0px;
+                    border-color: Palette.accent;
+                }
+            }
         }
         if !root.compact : Text {
             text: root.label;
@@ -1487,6 +1562,7 @@ export component NavItem inherits Rectangle {
             font-weight: root.selected ? Type.semibold : Type.regular;
             vertical-alignment: center;
             overflow: elide;
+            animate color { duration: Motion.hover; }
         }
         if !root.compact && root.count != "" : Text {
             min-width: 24px;
@@ -1642,64 +1718,72 @@ export component EmptyState inherits Rectangle {
     in property <string> title;
     in property <string> body;
 
-    VerticalLayout {
-        alignment: center;
-        spacing: 16px;
-        padding: 24px;
+    // весь блок въезжает снизу (Motion.enter-offset → 0); элементы внутри проявляются со стаггером
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        y: Motion.entering ? Motion.enter-offset : 0px;
+        animate y { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
 
-        HorizontalLayout {
+        VerticalLayout {
             alignment: center;
-            Rectangle {
-                min-width: 80px;
-                max-width: 80px;
-                min-height: 80px;
-                max-height: 80px;
-                border-radius: 40px;
-                border-width: 1px;
-                border-color: Palette.rule;
-                background: Palette.surface;
-                // появление: 1-й шаг лесенки
-                opacity: Motion.entering ? 0 : 1;
-                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
-                Image {
-                    source: root.icon;
-                    colorize: Palette.secondary;
-                    width: 32px;
-                    height: 32px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
+            spacing: 16px;
+            padding: 24px;
+
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    min-width: 80px;
+                    max-width: 80px;
+                    min-height: 80px;
+                    max-height: 80px;
+                    border-radius: 40px;
+                    border-width: 1px;
+                    border-color: Palette.rule;
+                    background: Palette.surface;
+                    // появление: 1-й шаг лесенки
+                    opacity: Motion.entering ? 0 : 1;
+                    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    Image {
+                        source: root.icon;
+                        colorize: Palette.secondary;
+                        width: 32px;
+                        height: 32px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
                 }
             }
-        }
-        Text {
-            text: root.title;
-            font-family: Fonts.meta;
-            color: Palette.text;
-            font-size: 24px;
-            font-weight: Type.semibold;
-            horizontal-alignment: center;
-            opacity: Motion.entering ? 0 : 1;
-            animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
-        }
-        HorizontalLayout {
-            alignment: center;
             Text {
-                text: root.body;
-                color: Palette.secondary;
-                font-size: Type.body;
+                text: root.title;
+                font-family: Fonts.meta;
+                color: Palette.text;
+                font-size: 24px;
+                font-weight: Type.semibold;
                 horizontal-alignment: center;
-                wrap: word-wrap;
-                min-width: 200px;
-                preferred-width: 460px;
-                max-width: 460px;
                 opacity: Motion.entering ? 0 : 1;
-                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
             }
-        }
-        HorizontalLayout {
-            alignment: center;
-            spacing: 8px;
-            @children
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: root.body;
+                    color: Palette.secondary;
+                    font-size: Type.body;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    min-width: 200px;
+                    preferred-width: 460px;
+                    max-width: 460px;
+                    opacity: Motion.entering ? 0 : 1;
+                    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                @children
+            }
         }
     }
 }

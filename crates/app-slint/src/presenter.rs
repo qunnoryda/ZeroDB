@@ -756,6 +756,8 @@ impl Presenter {
             .collect();
         self.albums = albums;
         self.albums_model.set_vec(data);
+        // альбомы и треки пришли: закреплённые альбомы и треки получают обложки
+        self.sidebar_request_covers();
     }
 
     /// Избранное: модель и счётчик в сайдбаре. Обложки строки запрашивают сами (`request-favorite-cover`).
@@ -1687,6 +1689,7 @@ impl Presenter {
             Target::SearchAlbumTile(i) => self.album_tile_key(i),
             Target::SavedAlbum(i) => self.saved_album_key(i),
             Target::OnlineTop(_) | Target::OnlineLatest(_) | Target::OnlineAlbum(_) => self.online_target_key(t),
+            Target::SidebarPinned(_) | Target::SidebarRecent(_) => self.sidebar_target_key(t),
         };
         k.map(|k| k.0)
     }
@@ -1781,6 +1784,7 @@ impl Presenter {
             Target::SearchAlbumTile(i) => self.set_album_tile_image(i, img, has),
             Target::SavedAlbum(i) => self.set_saved_album_image(i, img, has),
             Target::OnlineTop(_) | Target::OnlineLatest(_) | Target::OnlineAlbum(_) => self.set_online_image(t, img, has),
+            Target::SidebarPinned(_) | Target::SidebarRecent(_) => self.set_sidebar_image(t, img, has),
         }
     }
 
@@ -2325,6 +2329,8 @@ impl Presenter {
         for t in reload {
             self.reload_cover(t);
         }
+        // закреплённый трек или альбом мог получить обложку впервые
+        self.sidebar_request_covers();
         if self.active_recording == Some(recording_id) {
             self.refresh_now(ui);
         }

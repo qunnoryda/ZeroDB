@@ -588,6 +588,25 @@ impl Db {
         Ok(())
     }
 
+    /// Добавить несколько записей в «Избранное» одной транзакцией. Первая запись в списке
+    /// получает самое позднее время (в «Избранном» она окажется выше остальных). Уже избранные
+    /// не трогаются. Возвращает число добавленных.
+    pub fn add_favorites(&mut self, ids: &[RecordingId]) -> Result<u32> {
+        let base = now_ms();
+        let n = ids.len() as i64;
+        let tx = self.conn.transaction()?;
+        let mut added = 0u32;
+        {
+            let mut stmt =
+                tx.prepare_cached("INSERT OR IGNORE INTO favorites (recording_id, created_at) VALUES (?1, ?2)")?;
+            for (i, id) in ids.iter().enumerate() {
+                added += stmt.execute(params![id.0, base + (n - i as i64)])? as u32;
+            }
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
     pub fn is_favorite(&self, id: RecordingId) -> Result<bool> {
         let yes: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM favorites WHERE recording_id = ?1)",

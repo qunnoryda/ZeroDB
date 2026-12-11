@@ -239,6 +239,24 @@ fn favorites_list_newest_first() {
 }
 
 #[test]
+fn add_favorites_keeps_list_order_and_skips_existing() {
+    let mut db = db_with_root();
+    let mut ids = Vec::new();
+    for (file, title) in [("a", "Alpha"), ("b", "Beta"), ("c", "Gamma")] {
+        let (rid, _) = db
+            .upsert_local_track("/music", &track(&format!("/music/{file}.mp3"), title, "X", "", None))
+            .unwrap();
+        ids.push(rid);
+    }
+    db.set_favorite(ids[1], true).unwrap();
+    // первая в списке — самая новая; уже избранная не считается
+    assert_eq!(db.add_favorites(&[ids[2], ids[0], ids[1]]).unwrap(), 2);
+    let titles: Vec<_> = db.list_favorites().unwrap().into_iter().map(|t| t.title).collect();
+    assert_eq!(titles, ["Gamma", "Alpha", "Beta"]);
+    assert_eq!(db.add_favorites(&ids).unwrap(), 0);
+}
+
+#[test]
 fn history_newest_first_with_limit_and_clear() {
     let mut db = db_with_root();
     let (a, _) = db

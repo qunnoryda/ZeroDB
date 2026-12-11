@@ -80,7 +80,7 @@ component MenuItem inherits Rectangle {
     callback clicked();
     height: 36px;
     border-radius: 4px;
-    background: area.has-hover ? Palette.hover : Palette.surface;
+    background: area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : Palette.surface);
     animate background { duration: Motion.hover; }
     accessible-role: button;
     accessible-label: root.text;
@@ -1662,6 +1662,10 @@ component SearchRecordRow inherits Rectangle {
     accessible-role: list-item;
     accessible-label: root.title;
     accessible-action-default => { root.play(); }
+    // выдача поиска: строка проявляется лесенкой по своему номеру (первые ~12 строк)
+    in property <int> enter-index: 0;
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
 
     area := TouchArea {
         clicked => {
@@ -2020,9 +2024,12 @@ component SearchArtistRow inherits Rectangle {
     in property <bool> selected: false;
     callback clicked();
 
+    in property <int> enter-index: 0;
     height: 56px;
     background: root.selected ? Palette.selected : (area.has-hover ? Palette.hover : Palette.canvas);
     animate background { duration: Motion.hover; easing: linear; }
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: list-item;
     accessible-label: root.name;
     accessible-action-default => { root.clicked(); }
@@ -2617,6 +2624,7 @@ export component SearchScreen inherits Rectangle {
                         cover: item.cover;
                         has-cover: item.has-cover;
                         selected: i == root.selected-index;
+                        enter-index: i;
                         clicked => { root.selected-index = i; root.artist-clicked(item.title); }
                     }
 
@@ -2630,11 +2638,14 @@ export component SearchScreen inherits Rectangle {
                             font-size: Type.cap;
                             font-weight: Type.semibold;
                             vertical-alignment: center;
+                            opacity: Motion.entering ? 0 : 1;
+                            animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                         }
                     }
                     if item.kind == 0 : SearchRecordRow {
                         width: parent.width;
                         height: parent.height;
+                        enter-index: i;
                         recording-id: item.recording-id;
                         title: item.title;
                         artist: item.artist;
@@ -2693,8 +2704,8 @@ component ThemeCard inherits Rectangle {
     height: 124px;
     border-radius: 8px;
     border-width: root.current == root.value ? 2px : 1px;
-    border-color: root.current == root.value ? Palette.accent : Palette.rule;
-    // рамка выбранной темы плавно меняет цвет и толщину; наведение подсвечивает фон
+    border-color: root.current == root.value ? Palette.accent : (area.has-hover ? Palette.outline : Palette.rule);
+    // рамка выбранной темы плавно меняет цвет и толщину; наведение подсвечивает фон и рамку
     animate border-color { duration: Motion.pop; easing: ease-out-quad; }
     animate border-width { duration: Motion.pop; easing: ease-out-quad; }
     animate background { duration: Motion.hover; easing: linear; }
@@ -2759,7 +2770,7 @@ component SettingsRow inherits Rectangle {
     in property <string> title;
     in property <string> description;
     height: 64px;
-    background: area.has-hover ? Palette.hover : Palette.canvas;
+    background: area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : Palette.canvas);
     animate background { duration: Motion.hover; easing: linear; }
     // подсветка строки при наведении; TouchArea первым — кнопки и переключатели поверх него получают клики
     area := TouchArea { }
@@ -4474,12 +4485,18 @@ component LyricsChip inherits Rectangle {
     in property <string> text;
     callback clicked();
     height: 24px;
-    min-width: 48px;
+    // ширина — по тексту (раньше кнопки растягивались на всю строку)
+    min-width: label.preferred-width + 16px;
+    max-width: label.preferred-width + 16px;
+    horizontal-stretch: 0;
     border-radius: Layout.radius-s;
+    border-width: 1px;
+    border-color: area.has-hover ? Palette.outline : Palette.rule;
     background: area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : transparent);
+    animate background, border-color { duration: Motion.hover; }
     accessible-role: button;
     accessible-label: root.text;
-    Text {
+    label := Text {
         x: 0;
         width: parent.width;
         height: parent.height;
@@ -4496,6 +4513,8 @@ component LyricsChip inherits Rectangle {
 }
 
 component LyricsPane inherits Rectangle {
+    // широкий экран «Сейчас играет»: группа под текстом ровно по центру (в узкой панели — нет места)
+    in property <bool> wide-bar: false;
     in property <int> lyrics-state: 0;
     in property <[string]> lyrics-lines;
     in property <int> lyrics-index: -1;
@@ -4589,9 +4608,14 @@ component LyricsPane inherits Rectangle {
         }
 
         // строка под текстом: смещение синхронизации (только для синхронного текста), подпись и меню «⋯»
+        // кнопки сдвига стоят вплотную к подписи источника, вся группа — по центру
         if root.show-bar : HorizontalLayout {
             height: 28px;
-            spacing: 4px;
+            spacing: 6px;
+            // противовес кнопке «⋯» справа, чтобы группа стояла ровно по центру; в узкой панели
+            // его нет — иначе не помещается подпись источника
+            if root.show-menu && root.wide-bar : Rectangle { width: 28px; }
+            Rectangle { horizontal-stretch: 1; }
             if root.lyrics-state == 1 : LyricsChip {
                 text: @tr("−0,5 с");
                 clicked => { LyricsActions.offset-step(-500); }
@@ -4605,7 +4629,7 @@ component LyricsPane inherits Rectangle {
                 clicked => { LyricsActions.offset-reset(); }
             }
             Text {
-                horizontal-stretch: 1;
+                horizontal-stretch: 0;
                 text: root.lyrics-caption;
                 color: Palette.secondary;
                 font-size: Type.cap;
@@ -4613,6 +4637,7 @@ component LyricsPane inherits Rectangle {
                 vertical-alignment: center;
                 overflow: elide;
             }
+            Rectangle { horizontal-stretch: 1; }
             if root.show-menu : IconButton {
                 size: 28px;
                 icon-size: 16px;
@@ -4993,6 +5018,7 @@ export component NowPlayingScreen inherits Rectangle {
                         line-end: root.lyrics-line-end;
                         position-ms: root.position-ms;
                         lyrics-plain: root.lyrics-plain;
+                        wide-bar: true;
                         lyrics-caption: root.lyrics-caption;
                     }
                 }
@@ -5041,6 +5067,7 @@ export component NowPlayingScreen inherits Rectangle {
                         line-end: root.lyrics-line-end;
                         position-ms: root.position-ms;
                         lyrics-plain: root.lyrics-plain;
+                        wide-bar: true;
                         lyrics-caption: root.lyrics-caption;
                     }
                 }

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
-use core_model::i18n::{tr, trf};
+use core_model::i18n::{tr, trf, trn};
 use core_model::*;
 use std::time::Duration;
 
@@ -71,6 +71,8 @@ pub(super) struct PlaylistState {
     refreshing: Option<PlaylistId>,
     /// Идущее «Скачать всё»: плейлист, готово, всего.
     downloading: Option<(PlaylistId, u32, u32)>,
+    /// Плейлист лайков, для которого открыто «Добавить в Избранное?».
+    fav_offer: Option<PlaylistId>,
 }
 
 impl PlaylistState {
@@ -102,6 +104,7 @@ impl PlaylistState {
             scroll: HashMap::new(),
             refreshing: None,
             downloading: None,
+            fav_offer: None,
         };
         ui.set_playlists(ModelRc::from(state.tiles.clone()));
         ui.set_playlist_tracks(ModelRc::from(state.tracks.clone()));
@@ -113,6 +116,24 @@ impl PlaylistState {
 }
 
 impl Presenter {
+    /// Предложить добавить импортированные лайки (`count` треков) в «Избранное».
+    pub(super) fn offer_favorites(&mut self, ui: &AppWindow, playlist_id: PlaylistId, count: u32) {
+        self.playlists.fav_offer = Some(playlist_id);
+        let n = trn(count as i64, "{n} трек", "{n} трека", "{n} треков");
+        ui.set_fav_offer_text(
+            trf("Похоже, это ваши лайки из другого сервиса ({}). Добавить их в «Избранное» ZeroDB? Треки без копии для воспроизведения пропустятся.", &[&n]).into(),
+        );
+        ui.set_fav_offer_open(true);
+    }
+
+    /// Ответ на «Добавить в Избранное?».
+    pub fn fav_offer_answer(&mut self, yes: bool) {
+        let Some(playlist_id) = self.playlists.fav_offer.take() else { return };
+        if yes {
+            self.core.send(UiCommand::Playlist(PlaylistCommand::AddToFavorites { playlist_id }));
+        }
+    }
+
     // ================================================================= события ядра
 
     pub(super) fn apply_playlist(&mut self, ui: &AppWindow, event: PlaylistEvent) {
@@ -154,7 +175,13 @@ impl Presenter {
                 ui.set_import_step(0);
                 ui.set_import_file("".into());
                 let id = report.playlist_id;
+                // файл лайков (Exportify «Liked Songs» и т. п.): предложить «Избранное»
+                let found = report.found + report.doubtful;
+                let likes = looks_like_likes(&report.playlist_name) || looks_like_likes(&self.playlists.import_path);
                 self.show_report(ui, report, None);
+                if likes && found > 0 {
+                    self.offer_favorites(ui, id, found);
+                }
                 self.select_playlist(ui, id);
                 ui.set_page(12);
             }
@@ -179,6 +206,16 @@ impl Presenter {
                 if skipped > 0 {
                     text.push_str(&trf(", без локального файла пропущено: {}", &[&skipped]));
                 }
+                self.show_playlist_notice(ui, text);
+            }
+            PlaylistEvent::AddedToFavorites { added, total, .. } => {
+                let text = if total == 0 {
+                    tr("Нечего добавить: у треков нет копий для воспроизведения")
+                } else if added == 0 {
+                    tr("Эти треки уже в «Избранном»")
+                } else {
+                    trn(added as i64, "В «Избранное» добавлен {n} трек", "В «Избранное» добавлено {n} трека", "В «Избранное» добавлено {n} треков")
+                };
                 self.show_playlist_notice(ui, text);
             }
             PlaylistEvent::DownloadAllQueued { queued, already, .. } => {
@@ -1039,5 +1076,29 @@ fn playlist_track_data(t: &PlaylistTrackRow, active: Option<RecordingId>) -> Pla
         playing: Some(t.recording_id) == active,
         cover: Image::default(),
         has_cover: false,
+    }
+}
+
+/// Похоже на лайки из другого сервиса: «Лайки», «Понравившиеся», «Liked Songs», «Favorites»…
+/// (по названию плейлиста или имени файла импорта).
+pub(super) fn looks_like_likes(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["liked", "likes", "лайк", "понравивш", "favorite", "favourite", "избранное", "любимое", "loved"]
+        .iter()
+        .any(|w| n.contains(w))
+}
+
+#[cfg(test)]
+mod likes_name_tests {
+    use super::looks_like_likes;
+
+    #[test]
+    fn likes_names() {
+        for n in ["Лайки", "Понравившиеся", "Liked Songs", "C:\\Downloads\\Liked_Songs.csv", "Мои любимое", "Favorites"] {
+            assert!(looks_like_likes(n), "{n}");
+        }
+        for n in ["киберпук", "Road Trip", "Stars Intertwined"] {
+            assert!(!looks_like_likes(n), "{n}");
+        }
     }
 }

@@ -102,10 +102,11 @@ export component TrayPlayer inherits Window {
         shown-timer.running = true;
     }
 
-    // смена трека: заголовок ненадолго гаснет и проявляется
+    // смена трека: заголовок и обложка плавно гаснут, затем проявляются с новыми данными
+    // (таймер ждёт окончания затухания, иначе проявление начнётся посреди него)
     property <bool> title-shown: true;
     title-timer := Timer {
-        interval: 16ms;
+        interval: Motion.reduced ? 16ms : Motion.press;
         running: false;
         triggered => {
             self.running = false;
@@ -113,6 +114,10 @@ export component TrayPlayer inherits Window {
         }
     }
     changed now-title => {
+        root.title-shown = false;
+        title-timer.running = true;
+    }
+    changed now-cover => {
         root.title-shown = false;
         title-timer.running = true;
     }
@@ -124,17 +129,24 @@ export component TrayPlayer inherits Window {
     }
 
     // ---------- верх: обложка, название, исполнитель, «⋯»
-    Cover {
+    cover-box := Rectangle {
         x: 14px;
         y: 14px;
         width: 52px;
         height: 52px;
-        source: root.now-cover;
-        has-image: root.now-has-cover;
-        icon-size: 20px;
-        radius: 4px;
-        opacity: root.shown ? 1 : 0;
-        animate opacity { delay: root.shown ? Motion.stagger(0) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quad; }
+        // смена трека: обложка гаснет и проявляется вместе с подписями
+        opacity: root.title-shown ? 1 : 0;
+        animate opacity { duration: root.title-shown ? Motion.pop : Motion.press; easing: ease-out-quad; }
+        Cover {
+            width: parent.width;
+            height: parent.height;
+            source: root.now-cover;
+            has-image: root.now-has-cover;
+            icon-size: 20px;
+            radius: 4px;
+            opacity: root.shown ? 1 : 0;
+            animate opacity { delay: root.shown ? Motion.stagger(0) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quad; }
+        }
     }
     VerticalLayout {
         x: 78px;

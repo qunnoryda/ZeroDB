@@ -11,7 +11,7 @@ import { Sidebar, TransportBar, QueuePanel, MiniPlayer } from "shell.slint";
 import { TracksScreen, FavoritesScreen, HistoryScreen, AlbumsScreen, AlbumScreen, ArtistsScreen, ArtistScreen, SearchScreen, SettingsScreen, EmptyLibrary, NowPlayingScreen, NowPanel } from "screens.slint";
 import { AddToPlaylistPopup, PlaylistsScreen, PlaylistScreen, ImportWizard, ImportReportScreen, ServiceImportDialog, ImportServiceData, CollectionData } from "playlists.slint";
 import { IconButton, WheelForward, Scroll, Button, LibraryActions, LyricsActions, PinActions } from "components.slint";
-import { TagEditorDialog, DropDialog, ProblemsScreen, LyricsPasteDialog } from "tools.slint";
+import { TagEditorDialog, DropDialog, ProblemsScreen, LyricsPasteDialog, FavoritesOfferDialog } from "tools.slint";
 import { HomeScreen, HomeSummaryData } from "home.slint";
 import { Icons } from "icons.slint";
 import { SmartScreen, SmartEditorDialog, SmartActions, SmartRowData, SmartRuleData } from "smart.slint";
@@ -156,6 +156,10 @@ export component AppWindow inherits Window {
     in property <string> drop-summary;
     in property <bool> drop-has-folders: false;
     callback drop-action(int);
+    // после импорта лайков: предложить добавить треки в «Избранное» (true — «Добавить»)
+    in-out property <bool> fav-offer-open: false;
+    in property <string> fav-offer-text;
+    callback fav-offer-answer(bool);
 
     in-out property <bool> check-updates: true;
     // найденная новая версия (пусто — нет), плашка о ней, ход проверки/загрузки
@@ -644,8 +648,14 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Горячие клавиши: Space — воспроизведение, Ctrl+F / Ctrl+K — поиск.
+    // Горячие клавиши: Space — воспроизведение, Ctrl+F / Ctrl+K — поиск, стрелки — перемотка и громкость, M/L/S/R, Esc (подробно — ниже).
+    // FocusScope — предок всего содержимого окна: клавиши, которые не приняли кнопки и поля,
+    // всплывают сюда (раньше он стоял рядом, и после клика по кнопке горячие клавиши не работали).
     key-scope := FocusScope {
+    x: 0;
+    y: 0;
+    width: root.width;
+    height: root.height;
         init => {
             key-scope.focus();
         }
@@ -658,9 +668,60 @@ export component AppWindow inherits Window {
                 root.page = 3;
                 return accept;
             }
+            // Ctrl+← / Ctrl+→ — предыдущий / следующий трек; ← / → — перемотка на 5 с (Shift — 15 с)
+            if (event.text == Key.RightArrow || event.text == Key.LeftArrow) {
+                let forward = event.text == Key.RightArrow;
+                if (event.modifiers.control) {
+                    if (forward) {
+                        Motion.track-dir = 1;
+                        root.next();
+                    } else {
+                        Motion.track-dir = -1;
+                        root.previous();
+                    }
+                    return accept;
+                }
+                if (root.has-track && root.duration-ms > 0) {
+                    let step = event.modifiers.shift ? 15000 : 5000;
+                    let target = Math.max(0, Math.min(root.duration-ms - 500, root.position-ms + (forward ? step : -step)));
+                    root.position-ms = target;
+                    root.seek(target);
+                    return accept;
+                }
+                return reject;
+            }
+            // ↑ / ↓ — громкость шагом 5 %
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                let delta = event.text == Key.UpArrow ? 0.05 : -0.05;
+                root.set-volume(Math.max(0, Math.min(1, root.volume + delta)));
+                return accept;
+            }
+            // M — звук вкл/выкл, L — «в избранное», S — перемешать, R — повтор (и в русской раскладке)
+            if (!event.modifiers.control && !event.modifiers.alt) {
+                if (event.text == "m" || event.text == "M" || event.text == "ь" || event.text == "Ь") {
+                    root.toggle-mute();
+                    return accept;
+                }
+                if (root.has-track && (event.text == "l" || event.text == "L" || event.text == "д" || event.text == "Д")) {
+                    root.toggle-favorite-current();
+                    return accept;
+                }
+                if (event.text == "s" || event.text == "S" || event.text == "ы" || event.text == "Ы") {
+                    root.toggle-shuffle();
+                    return accept;
+                }
+                if (event.text == "r" || event.text == "R" || event.text == "к" || event.text == "К") {
+                    root.cycle-repeat();
+                    return accept;
+                }
+            }
+            // Esc — закрыть «Сейчас играет»
+            if (event.text == Key.Escape && root.now-playing-open) {
+                root.page = root.return-page == 5 ? 0 : root.return-page;
+                return accept;
+            }
             return reject;
         }
-    }
 
     Sidebar {
         x: 0;
@@ -1498,7 +1559,7 @@ export component AppWindow inherits Window {
     }
 
     // ---------- 1.4: редактор тегов и перетащенные файлы (поверх страницы)
-    if root.tag-editor-open || root.drop-open || LyricsActions.paste-open || SmartActions.editor-open : TouchArea {
+    if root.tag-editor-open || root.drop-open || root.fav-offer-open || LyricsActions.paste-open || SmartActions.editor-open : TouchArea {
         x: 0;
         y: 0;
         width: root.width;
@@ -1532,6 +1593,19 @@ export component AppWindow inherits Window {
         choose-cover => { root.tag-choose-cover(); }
         save => { root.tag-save(); }
         cancel => { root.tag-editor-open = false; }
+    }
+    if root.fav-offer-open : FavoritesOfferDialog {
+        x: (root.width - self.width) / 2;
+        y: Math.max(8px, (root.height - self.height) / 2);
+        summary: root.fav-offer-text;
+        accept => {
+            root.fav-offer-open = false;
+            root.fav-offer-answer(true);
+        }
+        cancel => {
+            root.fav-offer-open = false;
+            root.fav-offer-answer(false);
+        }
     }
     if root.drop-open : DropDialog {
         x: (root.width - self.width) / 2;
@@ -1711,4 +1785,5 @@ export component AppWindow inherits Window {
         height: root.height;
         background: root.repaint-tick ? #00000001 : #00000002;
     }
+    } // key-scope
 }

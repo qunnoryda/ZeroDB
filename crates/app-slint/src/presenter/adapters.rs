@@ -21,6 +21,8 @@ pub(super) struct AdaptersState {
     /// Импорт из сервисов: сервисы с плейлистами и лайки/плейлисты выбранного.
     import_services: Rc<VecModel<ImportServiceData>>,
     collections: Rc<VecModel<CollectionData>>,
+    /// Идёт импорт лайков (выбрана строка «Лайки»/«Понравившиеся»): после него предложить «Избранное».
+    pending_likes: bool,
 }
 
 impl AdaptersState {
@@ -32,6 +34,7 @@ impl AdaptersState {
             chip_providers: Vec::new(),
             import_services: Rc::new(VecModel::default()),
             collections: Rc::new(VecModel::default()),
+            pending_likes: false,
         };
         ui.set_svc_import_services(ModelRc::from(s.import_services.clone()));
         ui.set_svc_import_collections(ModelRc::from(s.collections.clone()));
@@ -181,6 +184,7 @@ impl Presenter {
             return;
         }
         ui.set_svc_import_error("".into());
+        self.adapters.pending_likes = self.adapters.collections.iter().any(|c| c.likes && c.id.as_str() == id_or_url);
         self.send_adapters(AdapterCommand::ImportPlaylist {
             adapter_id: s.adapter_id.to_string(),
             service: s.service.to_string(),
@@ -240,8 +244,13 @@ impl Presenter {
                 self.open_playlist(playlist_id.0 as i32);
                 ui.set_page(11);
                 self.show_playlist_notice(ui, trf("Импортировано: «{}», {}", &[&title, &trn(count as i64, "{n} трек", "{n} трека", "{n} треков")]));
+                let likes = std::mem::take(&mut self.adapters.pending_likes) || super::playlists::looks_like_likes(&title);
+                if likes && count > 0 {
+                    self.offer_favorites(ui, playlist_id, count);
+                }
             }
             AdapterImportState::Failed { message } => {
+                self.adapters.pending_likes = false;
                 ui.set_svc_import_busy(false);
                 ui.set_svc_import_status("".into());
                 ui.set_svc_import_error(trf("Не получилось: {}", &[&message]).into());

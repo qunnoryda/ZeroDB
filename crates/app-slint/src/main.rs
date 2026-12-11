@@ -529,6 +529,7 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_tag_save(|| with_presenter(|p| p.tag_save()));
     ui.on_edit_album_tags(|| with_presenter(|p| p.edit_album_tags()));
     ui.on_drop_action(|a| with_presenter(move |p| p.drop_action(a)));
+    ui.on_fav_offer_answer(|yes| with_presenter(move |p| p.fav_offer_answer(yes)));
     ui.on_tag_choose_cover(|| {
         let picked = rfd::FileDialog::new()
             .set_title(tr("Картинка для обложки"))

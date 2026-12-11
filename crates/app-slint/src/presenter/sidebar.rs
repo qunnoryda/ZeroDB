@@ -9,7 +9,8 @@ use core_model::{CoverKey, EnqueueMode, OnlineAlbum, OnlineRelease, PlaylistId, 
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use super::Presenter;
+use super::{Presenter, ROW_COVER_PX};
+use crate::artwork::Target;
 use crate::{AppWindow, PinActions, SidebarItemData};
 
 /// Сколько последних открытых плейлистов и альбомов хранится и показывается в «Недавних».
@@ -212,7 +213,14 @@ fn item(e: &Entry) -> SidebarItemData {
         SidebarRef::Release { .. } => (2, -1),
         SidebarRef::Track { .. } => (3, -1),
     };
-    SidebarItemData { kind, id, title: e.title.clone().into(), subtitle: e.subtitle.clone().into() }
+    SidebarItemData {
+        kind,
+        id,
+        title: e.title.clone().into(),
+        subtitle: e.subtitle.clone().into(),
+        cover: Default::default(),
+        has_cover: false,
+    }
 }
 
 /// Состояние сайдбара (presenter/sidebar.rs).
@@ -243,11 +251,17 @@ impl SidebarState {
     }
 }
 
-/// Заменяет содержимое модели, если оно изменилось (чтобы не сбрасывать список без нужды).
-fn set_items(model: &VecModel<SidebarItemData>, items: Vec<SidebarItemData>) {
-    if !model.iter().eq(items.iter().cloned()) {
+/// Заменяет содержимое модели, если изменились сами записи (обложки не сравниваются: их
+/// подставляет `sidebar_request_covers`). Возвращает true, если модель заменена.
+fn set_items(model: &VecModel<SidebarItemData>, items: Vec<SidebarItemData>) -> bool {
+    let same = |a: &SidebarItemData, b: &SidebarItemData| {
+        a.kind == b.kind && a.id == b.id && a.title == b.title && a.subtitle == b.subtitle
+    };
+    let unchanged = model.row_count() == items.len() && model.iter().zip(items.iter()).all(|(a, b)| same(&a, b));
+    if !unchanged {
         model.set_vec(items);
     }
+    !unchanged
 }
 
 impl Presenter {
@@ -278,8 +292,85 @@ impl Presenter {
         self.sidebar.shown_recent = shown_recent(&self.sidebar.data.recent, fallback);
         let pinned: Vec<SidebarItemData> = self.sidebar.data.pinned.iter().map(item).collect();
         let recent: Vec<SidebarItemData> = self.sidebar.shown_recent.iter().map(item).collect();
-        set_items(&self.sidebar.pinned_model, pinned);
-        set_items(&self.sidebar.recent_model, recent);
+        let pinned_changed = set_items(&self.sidebar.pinned_model, pinned);
+        let recent_changed = set_items(&self.sidebar.recent_model, recent);
+        if pinned_changed {
+            self.artwork.forget_targets(|t| matches!(t, Target::SidebarPinned(_)));
+        }
+        if recent_changed {
+            self.artwork.forget_targets(|t| matches!(t, Target::SidebarRecent(_)));
+        }
+        self.sidebar_request_covers();
+    }
+
+    /// Ключ обложки записи: плейлист — его обложка, альбом фонотеки — по названию и исполнителю,
+    /// сетевой релиз — сохранённый ключ, трек — обложка записи в фонотеке.
+    fn entry_cover_key(&self, e: &Entry) -> Option<CoverKey> {
+        match &e.r {
+            SidebarRef::Playlist { id } => self.playlists.rows.iter().find(|r| r.id.0 == *id)?.cover_key.clone(),
+            SidebarRef::Album { title, artist } => {
+                self.albums.iter().find(|a| &a.title == title && &a.artist == artist)?.cover_key.clone()
+            }
+            SidebarRef::Release { cover, .. } => cover.clone().map(CoverKey),
+            SidebarRef::Track { recording_id } => {
+                let &i = self.track_index.get(recording_id)?;
+                self.tracks.get(i)?.cover_key.clone()
+            }
+        }
+    }
+
+    /// Ключ обложки для цели сайдбара (вызывается из `target_key`).
+    pub(super) fn sidebar_target_key(&self, t: Target) -> Option<CoverKey> {
+        match t {
+            Target::SidebarPinned(i) => self.entry_cover_key(self.sidebar.data.pinned.get(i)?),
+            Target::SidebarRecent(i) => self.entry_cover_key(self.sidebar.shown_recent.get(i)?),
+            _ => None,
+        }
+    }
+
+    /// Запросить обложки пунктов, у которых их ещё нет (из кеша — сразу, иначе после декодирования).
+    /// Вызывается при пересборке сайдбара и когда пришли треки или плейлисты.
+    pub(super) fn sidebar_request_covers(&mut self) {
+        self.sidebar_request_covers_all(false);
+    }
+
+    /// `all` — запросить и те пункты, у которых обложка уже есть (её ключ мог смениться).
+    fn sidebar_request_covers_all(&mut self, all: bool) {
+        if all {
+            self.artwork.forget_targets(|t| matches!(t, Target::SidebarPinned(_) | Target::SidebarRecent(_)));
+        }
+        let mut targets = Vec::new();
+        for i in 0..self.sidebar.pinned_model.row_count() {
+            if all || !self.sidebar.pinned_model.row_data(i).is_some_and(|d| d.has_cover) {
+                targets.push(Target::SidebarPinned(i));
+            }
+        }
+        for i in 0..self.sidebar.recent_model.row_count() {
+            if all || !self.sidebar.recent_model.row_data(i).is_some_and(|d| d.has_cover) {
+                targets.push(Target::SidebarRecent(i));
+            }
+        }
+        for t in targets {
+            if let Some(key) = self.sidebar_target_key(t)
+                && let Some((img, _)) = self.request(&key, ROW_COVER_PX, t)
+            {
+                self.set_sidebar_image(t, img, true);
+            }
+        }
+    }
+
+    /// Поставить (или убрать) обложку пункта сайдбара.
+    pub(super) fn set_sidebar_image(&mut self, t: Target, img: slint::Image, has: bool) {
+        let (model, i) = match t {
+            Target::SidebarPinned(i) => (&self.sidebar.pinned_model, i),
+            Target::SidebarRecent(i) => (&self.sidebar.recent_model, i),
+            _ => return,
+        };
+        if let Some(mut d) = model.row_data(i) {
+            d.cover = img;
+            d.has_cover = has;
+            model.set_row_data(i, d);
+        }
     }
 
     /// Меняет `PinActions.revision`: кнопки «Закрепить» пересчитываются.
@@ -302,6 +393,8 @@ impl Presenter {
             self.pin_revision_changed();
         }
         self.sidebar_rebuild();
+        // обложка плейлиста могла смениться: запросить заново все (старая видна до новой)
+        self.sidebar_request_covers_all(true);
     }
 
     /// Плейлист открыт: он становится первым в «Недавних».

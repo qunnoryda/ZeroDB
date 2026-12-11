@@ -268,6 +268,10 @@ pub enum PlaylistCommand {
     RefreshMetadata { playlist_id: PlaylistId },
     /// Скачать и закрепить офлайн все сетевые копии плейлиста (строки с локальным файлом и «только метаданные» пропускаются). Придут `DownloadAllQueued` и `DownloadProgress`; повторная команда во время загрузки её отменяет.
     DownloadAll { playlist_id: PlaylistId },
+    /// Добавить в «Избранное» все играбельные треки плейлиста (строки «только метаданные»
+    /// пропускаются). Порядок как в плейлисте: первая строка — самая новая в «Избранном».
+    /// Предлагается после импорта лайков из сервиса. Придёт `AddedToFavorites`.
+    AddToFavorites { playlist_id: PlaylistId },
 }
 
 #[derive(Clone, Debug)]
@@ -312,6 +316,9 @@ pub enum PlaylistEvent {
         running: bool,
         downloaded: Vec<CandidateId>,
     },
+    /// Ответ на `AddToFavorites`: `added` новых в «Избранном» из `total` играбельных треков
+    /// (остальные уже были там).
+    AddedToFavorites { playlist_id: PlaylistId, added: u32, total: u32 },
 }
 
 #[cfg(test)]

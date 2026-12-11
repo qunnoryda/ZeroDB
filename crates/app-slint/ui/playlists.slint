@@ -2614,6 +2614,7 @@ component MatchOptionRow inherits Rectangle {
             border-width: 1px;
             border-color: Palette.outline;
             background: play-area.has-hover ? Palette.hover : Palette.surface;
+            animate background { duration: Motion.hover; }
             accessible-role: button;
             accessible-label: @tr("Прослушать");
             Icon {
@@ -3298,6 +3299,7 @@ export component ServiceImportDialog inherits Rectangle {
                     width: s-label.preferred-width + 32px;
                     border-radius: 16px;
                     background: root.selected == i ? Palette.accent : (s-ta.has-hover ? Palette.hover : Palette.surface);
+                    animate background { duration: Motion.hover; }
                     border-width: root.selected == i ? 0px : 1px;
                     border-color: Palette.outline;
                     s-label := Text {

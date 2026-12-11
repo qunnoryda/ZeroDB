@@ -120,6 +120,9 @@ export global Motion {
     // Подъём карточки при наведении (сдвиг содержимого на lift вверх).
     out property <duration> lift-time: (reduced || scrolling) ? 0ms : 160ms;
     out property <length> lift: reduced ? 0px : 3px;
+    // Утолщение дорожки слайдера при наведении (4 → 6 px). Это состояние, не движение,
+    // поэтому не зависит от «Уменьшить движение»; плавность даёт Motion.hover.
+    out property <length> hover-grow: 2px;
     out property <length> enter-offset: reduced ? 0px : 16px;
     out property <length> slide-offset: reduced ? 0px : 28px;
 

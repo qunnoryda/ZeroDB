@@ -73,10 +73,13 @@ export component StatsScreen inherits Rectangle {
             content-width: root.width;
             content-height: Math.max(root.height, root.rows-y + Math.max(root.tracks.length, root.artists.length) * root.row-h + 24px);
 
-            // карточка времени прослушивания
+            // карточка времени прослушивания: выезжает снизу и проявляется (первая в лесенке)
             Rectangle {
                 x: 24px;
-                y: root.cards-y;
+                y: root.cards-y + (Motion.entering ? Motion.enter-offset : 0px);
+                animate y { delay: Motion.entering ? 0ms : Motion.stagger(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.half-w;
                 height: root.card-h;
                 background: Palette.surface;
@@ -99,6 +102,9 @@ export component StatsScreen inherits Rectangle {
                         font-size: Type.h2;
                         font-weight: Type.semibold;
                         overflow: elide;
+                        // крупное число проявляется чуть позже карточки
+                        opacity: Motion.entering ? 0 : 1;
+                        animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                     }
                 }
             }
@@ -106,7 +112,10 @@ export component StatsScreen inherits Rectangle {
             // карточка числа прослушиваний
             Rectangle {
                 x: 24px + root.half-w + 16px;
-                y: root.cards-y;
+                y: root.cards-y + (Motion.entering ? Motion.enter-offset : 0px);
+                animate y { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.half-w;
                 height: root.card-h;
                 background: Palette.surface;
@@ -129,6 +138,8 @@ export component StatsScreen inherits Rectangle {
                         font-size: Type.h2;
                         font-weight: Type.semibold;
                         overflow: elide;
+                        opacity: Motion.entering ? 0 : 1;
+                        animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                     }
                 }
             }
@@ -136,7 +147,10 @@ export component StatsScreen inherits Rectangle {
             // график: последние 7 локальных дней, столбики по доле от самого большого дня
             Rectangle {
                 x: 24px;
-                y: root.chart-y;
+                y: root.chart-y + (Motion.entering ? Motion.enter-offset : 0px);
+                animate y { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.width - 48px;
                 height: root.chart-h;
                 background: Palette.surface;
@@ -158,29 +172,42 @@ export component StatsScreen inherits Rectangle {
                     y: 40px;
                     width: parent.width - 32px;
                     height: parent.height - 72px;
-                    for day[i] in root.days : Rectangle {
+                    // столбик: вырастает снизу при открытии экрана (и при смене периода), лесенкой по дням;
+                    // при наведении — подсветка и подпись значения
+                    for day[i] in root.days : col := Rectangle {
                         x: i * plot.width / 7;
                         width: plot.width / 7;
                         height: plot.height;
                         property <length> bar-h: day.ratio > 0 ? Math.max(3px, (plot.height - 22px) * day.ratio) : 0px;
+                        property <bool> grown: false;
+                        init => { col.grown = true; }
+                        // вся колонка дня — зона наведения
+                        col-area := TouchArea { }
                         Rectangle {
                             x: 8px;
                             width: parent.width - 16px;
-                            y: parent.height - parent.bar-h;
-                            height: parent.bar-h;
+                            y: parent.height - self.height;
+                            height: col.grown ? col.bar-h : 0px;
+                            animate height { delay: Motion.stagger(i); duration: Motion.expand; easing: ease-out-quint; }
                             border-radius: Layout.radius-s;
-                            background: Palette.accent;
+                            background: col-area.has-hover ? Palette.accent-hover : Palette.accent;
+                            animate background { duration: Motion.hover; easing: linear; }
                         }
                         Text {
                             x: 0;
                             width: parent.width;
-                            y: parent.height - parent.bar-h - 20px;
+                            y: parent.height - (col.grown ? col.bar-h : 0px) - 20px;
+                            animate y { delay: Motion.stagger(i); duration: Motion.expand; easing: ease-out-quint; }
                             height: 18px;
                             text: day.value;
-                            color: Palette.secondary;
+                            color: col-area.has-hover ? Palette.text : Palette.secondary;
                             font-size: Type.cap;
+                            font-weight: col-area.has-hover ? Type.semibold : Type.regular;
                             horizontal-alignment: center;
                             overflow: elide;
+                            // подпись видна при наведении и у самого большого дня
+                            opacity: (col-area.has-hover || day.ratio >= 1) ? 1 : 0;
+                            animate opacity { duration: Motion.pop; easing: ease-out-quad; }
                         }
                     }
                 }
@@ -208,6 +235,8 @@ export component StatsScreen inherits Rectangle {
                 font-size: Type.h3;
                 font-weight: Type.semibold;
                 vertical-alignment: center;
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(3); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
             }
             Text {
                 x: 24px + root.half-w + 16px;
@@ -219,16 +248,22 @@ export component StatsScreen inherits Rectangle {
                 font-size: Type.h3;
                 font-weight: Type.semibold;
                 vertical-alignment: center;
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(3); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
             }
 
-            // топ треков: клик — играет этот трек
+            // топ треков: клик — играет этот трек; строки появляются лесенкой, hover — плавная подсветка
             for t[i] in root.tracks : Rectangle {
                 x: 24px;
-                y: root.rows-y + i * root.row-h;
+                y: root.rows-y + i * root.row-h + (Motion.entering ? Motion.enter-offset / 2 : 0px);
+                animate y { delay: Motion.entering ? 0ms : Motion.stagger(i + 4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(i + 4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.half-w;
                 height: root.row-h;
                 border-radius: Layout.radius-s;
                 background: t-area.has-hover ? Palette.hover : transparent;
+                animate background { duration: Motion.hover; easing: linear; }
                 t-area := TouchArea {
                     clicked => { root.play-track(t.recording-id); }
                 }
@@ -273,11 +308,15 @@ export component StatsScreen inherits Rectangle {
             // топ исполнителей: клик — страница исполнителя
             for a[i] in root.artists : Rectangle {
                 x: 24px + root.half-w + 16px;
-                y: root.rows-y + i * root.row-h;
+                y: root.rows-y + i * root.row-h + (Motion.entering ? Motion.enter-offset / 2 : 0px);
+                animate y { delay: Motion.entering ? 0ms : Motion.stagger(i + 4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(i + 4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.half-w;
                 height: root.row-h;
                 border-radius: Layout.radius-s;
                 background: a-area.has-hover ? Palette.hover : transparent;
+                animate background { duration: Motion.hover; easing: linear; }
                 a-area := TouchArea {
                     clicked => { root.open-artist(a.name); }
                 }

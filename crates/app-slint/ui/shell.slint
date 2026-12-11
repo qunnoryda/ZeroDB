@@ -270,6 +270,11 @@ export component Sidebar inherits Rectangle {
                     height: 36px;
                     border-radius: Layout.radius-s;
                     property <bool> sel: p.kind == 0 && root.page == 11 && root.current-playlist == p.id;
+                    // появление лесенкой (как у «Недавних»): прозрачность и сдвиг слева
+                    property <bool> shown: false;
+                    init => { self.shown = true; }
+                    opacity: self.shown ? 1 : 0;
+                    animate opacity { delay: self.shown ? Motion.stagger(i) : 0ms; duration: self.shown ? Motion.pop : 0ms; easing: ease-out-quad; }
                     background: self.sel ? Palette.selected : (pin-ov.has-hover ? Palette.hover : transparent);
                     animate background { duration: Motion.hover; }
                     // полоса выбранного пункта слева
@@ -284,7 +289,11 @@ export component Sidebar inherits Rectangle {
                     NavItem {
                         own-highlight: false;
                         width: parent.width;
+                        x: parent.shown ? 0px : -8px;
+                        animate x { delay: parent.shown ? Motion.stagger(i) : 0ms; duration: parent.shown ? Motion.enter : 0ms; easing: ease-out-quint; }
                         icon: p.kind == 0 ? Icons.list-music : p.kind == 3 ? Icons.music : Icons.disc;
+                        cover: p.cover;
+                        has-cover: p.has-cover;
                         label: p.title;
                         count: "";
                         selected: parent.sel;
@@ -320,12 +329,25 @@ export component Sidebar inherits Rectangle {
         }
         if !root.compact : VerticalLayout {
             spacing: 4px;
-            for p[i] in root.recent : NavItem {
-                icon: p.kind == 0 ? Icons.list-music : p.kind == 3 ? Icons.music : Icons.disc;
-                label: p.title;
-                count: "";
-                selected: p.kind == 0 && root.page == 11 && root.current-playlist == p.id;
-                clicked => { root.open-recent(i); }
+            // пункты появляются лесенкой: прозрачность и сдвиг слева (Motion.stagger(i))
+            for p[i] in root.recent : Rectangle {
+                height: 36px;
+                property <bool> shown: false;
+                init => { self.shown = true; }
+                opacity: self.shown ? 1 : 0;
+                animate opacity { delay: self.shown ? Motion.stagger(i) : 0ms; duration: self.shown ? Motion.pop : 0ms; easing: ease-out-quad; }
+                NavItem {
+                    width: parent.width;
+                    x: parent.shown ? 0px : -8px;
+                    animate x { delay: parent.shown ? Motion.stagger(i) : 0ms; duration: parent.shown ? Motion.enter : 0ms; easing: ease-out-quint; }
+                    icon: p.kind == 0 ? Icons.list-music : p.kind == 3 ? Icons.music : Icons.disc;
+                    cover: p.cover;
+                    has-cover: p.has-cover;
+                    label: p.title;
+                    count: "";
+                    selected: p.kind == 0 && root.page == 11 && root.current-playlist == p.id;
+                    clicked => { root.open-recent(i); }
+                }
             }
         }
         if !root.compact && root.recent.length > 0 : Rectangle { height: 12px; }
@@ -363,7 +385,7 @@ export component PlayButton inherits Rectangle {
     height: root.size;
     border-radius: root.size / 2;
     background: !root.enabled ? Palette.disabled-bg
-        : (area.pressed ? Palette.accent-down : (area.has-hover ? Palette.accent-hover : Palette.accent));
+        : (area.pressed ? Palette.accent-down : Palette.accent);
     animate background { duration: Motion.hover; easing: linear; }
     accessible-role: button;
     accessible-label: root.playing ? @tr("Пауза") : @tr("Играть");
@@ -402,6 +424,14 @@ export component PlayButton inherits Rectangle {
         animate width, height, x, y, border-radius { duration: root.ring-go ? Motion.expand : 0ms; easing: ease-out-quad; }
     }
 
+    // наведение: круг светлеет белой вуалью (одинаково в светлой и тёмной теме); при нажатии вуали нет
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: root.size / 2;
+        background: !root.enabled || area.pressed ? transparent : (area.has-hover ? #ffffff2e : transparent);
+        animate background { duration: Motion.hover; easing: linear; }
+    }
     // значки «играть» и «пауза» перекрестно проявляются; при нажатии — сдвиг на 1 px вниз
     Image {
         source: Icons.pause;
@@ -533,6 +563,36 @@ component VolumeControl inherits Rectangle {
     }
 }
 
+// Кнопка-режим (перемешивание, повтор): точка под значком плавно проявляется, пока режим включён.
+component ModeButton inherits Rectangle {
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback clicked();
+
+    width: 36px;
+    height: 36px;
+    IconButton {
+        icon: root.icon;
+        active: root.active;
+        enabled: root.enabled;
+        label: root.label;
+        base: Palette.surface;
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height + 1px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Palette.accent;
+        opacity: root.active ? 1 : 0;
+        animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+    }
+}
+
 // ---------- Транспорт
 export component TransportBar inherits Rectangle {
     in property <bool> compact: false;
@@ -621,6 +681,10 @@ export component TransportBar inherits Rectangle {
     }
 
     property <float> progress: root.duration-ms > 0 ? (root.position-ms / 1.0) / root.duration-ms : 0;
+    // перемотка мышью: во время перетаскивания позиция за курсором; seek-pos — где показывать подсказку
+    property <bool> seek-drag: false;
+    property <float> seek-v: 0;
+    property <bool> seek-ok: root.has-track && root.duration-ms > 0 && !root.waiting;
 
     background: Palette.surface;
 
@@ -804,12 +868,11 @@ export component TransportBar inherits Rectangle {
                     spacing: 8px;
                     VerticalLayout {
                         alignment: center;
-                        IconButton {
+                        ModeButton {
                             icon: Icons.shuffle;
                             active: root.shuffle;
                             enabled: root.has-track;
                             label: @tr("Перемешать");
-                            base: Palette.surface;
                             clicked => { root.toggle-shuffle(); }
                         }
                     }
@@ -840,12 +903,11 @@ export component TransportBar inherits Rectangle {
                     }
                     VerticalLayout {
                         alignment: center;
-                        IconButton {
+                        ModeButton {
                             icon: root.repeat-mode == 2 ? Icons.repeat-1 : Icons.repeat;
                             active: root.repeat-mode != 0;
                             enabled: root.has-track;
                             label: @tr("Повтор");
-                            base: Palette.surface;
                             clicked => { root.cycle-repeat(); }
                         }
                     }
@@ -854,23 +916,70 @@ export component TransportBar inherits Rectangle {
                 HorizontalLayout {
                     alignment: center;
                     spacing: 8px;
-                    Text {
+                    // ширина подписи фиксирована, иначе текст при наведении замыкает раскладку на себя
+                    Rectangle {
                         min-width: 40px;
                         max-width: 40px;
-                        text: Fmt.time(root.position-ms);
-                        color: Palette.secondary;
-                        font-size: Type.cap;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
+                        Text {
+                            width: parent.width;
+                            height: parent.height;
+                            // при наведении на полосу — время под курсором (акцентом), иначе текущая позиция
+                            text: root.seek-ok && (seek-ta.has-hover || root.seek-drag) ? Fmt.time(Math.round(seek-box.seek-pos * root.duration-ms)) : Fmt.time(root.position-ms);
+                            color: root.seek-ok && (seek-ta.has-hover || root.seek-drag) ? Palette.accent : Palette.secondary;
+                            animate color { duration: Motion.pop; }
+                            font-size: Type.cap;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
                     }
-                    Slider {
+                    // полоса перемотки: при наведении дорожка и бегунок крупнее, время под курсором — в левой подписи;
+                    // перетаскивание и клик обрабатывает seek-ta (стоит поверх слайдера)
+                    seek-box := Rectangle {
                         horizontal-stretch: 1;
+                        min-height: 16px;
                         min-width: 120px;
                         preferred-width: 420px;
                         max-width: 420px;
-                        value: root.progress;
-                        enabled: root.has-track && root.duration-ms > 0 && !root.waiting;
-                        committed(v) => { root.seek(Math.round(v * root.duration-ms)); }
+                        // позиция под курсором (0..1) или позиция перетаскивания — для подсказки
+                        // hover-v пишется из changed mouse-x (не привязкой): иначе подпись времени замыкает раскладку на себя
+                        property <float> hover-v: 0;
+                        property <float> seek-pos: root.seek-drag ? root.seek-v : self.hover-v;
+                        seek-slider := Slider {
+                            x: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            thick: seek-ta.has-hover || root.seek-drag;
+                            value: root.seek-drag ? root.seek-v : root.progress;
+                            enabled: root.seek-ok;
+                        }
+                        seek-ta := TouchArea {
+                            x: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            enabled: root.seek-ok;
+                            mouse-cursor: pointer;
+                            changed mouse-x => {
+                                seek-box.hover-v = self.width > 0 ? Math.clamp(self.mouse-x / self.width, 0, 1) : 0;
+                            }
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                                    root.seek-drag = true;
+                                    root.seek-v = Math.clamp(self.mouse-x / self.width, 0, 1);
+                                }
+                                if (e.kind == PointerEventKind.up && root.seek-drag) {
+                                    root.seek-drag = false;
+                                    root.seek(Math.round(root.seek-v * root.duration-ms));
+                                }
+                                if (e.kind == PointerEventKind.cancel) {
+                                    root.seek-drag = false;
+                                }
+                            }
+                            moved => {
+                                if (root.seek-drag) {
+                                    root.seek-v = Math.clamp(self.mouse-x / self.width, 0, 1);
+                                }
+                            }
+                        }
                     }
                     Text {
                         min-width: 40px;
@@ -960,7 +1069,8 @@ export component TransportBar inherits Rectangle {
                     clicked => { root.queue-open = !root.queue-open; }
                 }
                 IconButton {
-                    icon: root.muted ? Icons.volume-x : Icons.volume-2;
+                    // без звука (или ползунок в нуле) — перечёркнутый динамик
+                    icon: root.muted || root.volume <= 0 ? Icons.volume-x : Icons.volume-2;
                     label: root.muted ? @tr("Включить звук") : @tr("Выключить звук");
                     base: Palette.surface;
                     clicked => { root.toggle-mute(); }
@@ -1121,6 +1231,21 @@ export component MiniPlayer inherits Rectangle {
     // кнопки проявляются при наведении на окно (в покое — полупрозрачные)
     property <bool> revealed: hover-ta.has-hover || fav.hovered || prev-btn.hovered || next-btn.hovered || mp-play.hovered || restore-btn.hovered || pin-btn.hovered;
 
+    // смена трека: обложка и тексты уезжают за край со стороны нового трека и возвращаются (как в TransportBar)
+    property <bool> track-fade: false;
+    changed now-title => {
+        root.track-fade = true;
+        track-fade-timer.running = true;
+    }
+    track-fade-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.track-fade = false;
+        }
+    }
+
     // прогресс по верхней кромке; полоса 8 px для щелчка
     Rectangle {
         x: 0;
@@ -1153,34 +1278,63 @@ export component MiniPlayer inherits Rectangle {
 
         HorizontalLayout {
             spacing: 12px;
-            Cover {
+            // обложка: въезжает со стороны нового трека
+            Rectangle {
                 min-width: 72px;
                 max-width: 72px;
                 min-height: 72px;
                 max-height: 72px;
-                source: root.now-cover;
-                has-image: root.now-has-cover;
-                icon-size: 24px;
-                radius: 4px;
+                Cover {
+                    x: root.track-fade ? Motion.track-dir * Motion.slide-offset : 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.now-cover;
+                    has-image: root.now-has-cover;
+                    icon-size: 24px;
+                    radius: 4px;
+                    opacity: root.track-fade ? 0 : 1;
+                    animate opacity { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
+                    animate x { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
+                }
             }
             VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: center;
                 spacing: 2px;
-                Text {
-                    text: root.has-track ? root.now-title : @tr("Ничего не играет");
-                    font-family: Fonts.meta;
-                    color: root.has-track ? Palette.text : Palette.secondary;
-                    font-size: Type.body;
-                    font-weight: Type.semibold;
-                    overflow: elide;
+                Rectangle {
+                    height: 20px;
+                    Text {
+                        x: root.track-fade ? Motion.track-dir * Motion.slide-offset : 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.has-track ? root.now-title : @tr("Ничего не играет");
+                        font-family: Fonts.meta;
+                        color: root.has-track ? Palette.text : Palette.secondary;
+                        font-size: Type.body;
+                        font-weight: Type.semibold;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        opacity: root.track-fade ? 0 : 1;
+                        animate opacity { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
+                        animate x { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
+                    }
                 }
-                Text {
-                    text: root.wait-text == "" ? root.now-artist : root.wait-text;
-                    font-family: Fonts.meta;
-                    color: root.wait-text != "" ? Palette.accent : Palette.secondary;
-                    font-size: Type.cap;
-                    overflow: elide;
+                Rectangle {
+                    height: 16px;
+                    Text {
+                        x: root.track-fade ? Motion.track-dir * Motion.slide-offset : 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.wait-text == "" ? root.now-artist : root.wait-text;
+                        font-family: Fonts.meta;
+                        color: root.wait-text != "" ? Palette.accent : Palette.secondary;
+                        font-size: Type.cap;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        opacity: root.track-fade ? 0 : 1;
+                        animate opacity { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
+                        animate x { duration: root.track-fade ? 0ms : Motion.enter; easing: ease-out-quint; }
+                    }
                 }
                 Text {
                     text: root.has-track ? Fmt.time(root.position-ms) + " / " + Fmt.time(root.duration-ms) : "";

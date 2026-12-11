@@ -56,6 +56,9 @@ pub enum Target {
     OnlineTop(usize),
     OnlineLatest(usize),
     OnlineAlbum(usize),
+    /// Сайдбар: обложка закреплённого и недавнего пункта (64 px, показывается 24 px).
+    SidebarPinned(usize),
+    SidebarRecent(usize),
 }
 
 pub type Key = (String, u16);

@@ -306,6 +306,60 @@ export component DropDialog inherits DialogFrame {
     }
 }
 
+// После импорта лайков из сервиса: «Добавить эти треки в Избранное?»
+export component FavoritesOfferDialog inherits DialogFrame {
+    in property <string> summary;
+    callback accept();
+
+    width: 440px;
+    height: body.preferred-height;
+
+    body := VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            Image {
+                source: Icons.heart-filled;
+                colorize: Palette.accent;
+                width: 24px;
+                height: 24px;
+                y: 2px;
+            }
+            Text {
+                text: @tr("Добавить в «Избранное»?");
+                color: Palette.text;
+                font-size: Type.h3;
+                font-weight: Type.semibold;
+                wrap: word-wrap;
+            }
+        }
+        Text {
+            text: root.summary;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 8px; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button {
+                text: @tr("Не надо");
+                kind: 2;
+                base: Palette.surface;
+                clicked => { root.cancel(); }
+            }
+            Button {
+                text: @tr("Добавить");
+                kind: 0;
+                clicked => { root.accept(); }
+            }
+        }
+    }
+}
+
 // ---------- 14: Проверка фонотеки
 export component ProblemsScreen inherits Rectangle {
     in property <[ProblemRowData]> rows;
@@ -377,9 +431,17 @@ export component ProblemsScreen inherits Rectangle {
 
         if root.rows.length > 0 : list := ListView {
             vertical-stretch: 1;
-            for row in root.rows : Rectangle {
+            for row[i] in root.rows : Rectangle {
                 height: row.kind == 0 ? 52px : row.kind == 1 ? 36px : 52px;
                 background: row.kind == 2 && area.has-hover ? Palette.hover : Palette.canvas;
+                animate background { duration: Motion.hover; }
+                // появление списка лесенкой: первые строки выезжают по номеру
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity {
+                    delay: Motion.entering ? 0ms : Motion.stagger(i);
+                    duration: Motion.entering ? 0ms : Motion.enter;
+                    easing: ease-out-quad;
+                }
                 area := TouchArea { }
                 if row.kind == 0 : Text {
                     x: 24px;

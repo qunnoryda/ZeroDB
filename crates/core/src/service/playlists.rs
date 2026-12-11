@@ -214,6 +214,33 @@ impl Core {
             }
             P::RefreshMetadata { playlist_id } => self.start_playlist_refresh(playlist_id),
             P::DownloadAll { playlist_id } => self.download_all(playlist_id),
+            P::AddToFavorites { playlist_id } => self.add_playlist_to_favorites(playlist_id),
+        }
+    }
+
+    /// «Добавить в Избранное» для всего плейлиста (после импорта лайков): только строки с копией.
+    fn add_playlist_to_favorites(&mut self, id: PlaylistId) {
+        let rows = match self.db.playlist_tracks(id) {
+            Ok(rows) => rows,
+            Err(e) => {
+                self.error(trf("Не удалось изменить избранное: {}", &[&e]));
+                return;
+            }
+        };
+        let mut seen = std::collections::HashSet::new();
+        let ids: Vec<RecordingId> = rows
+            .iter()
+            .filter(|r| r.candidate_id.is_some() && r.recording_id.0 > 0)
+            .map(|r| r.recording_id)
+            .filter(|id| seen.insert(*id))
+            .collect();
+        match self.db.add_favorites(&ids) {
+            Ok(added) => {
+                self.send_favorites();
+                self.playlist_changed(id);
+                self.emit_playlist(PlaylistEvent::AddedToFavorites { playlist_id: id, added, total: ids.len() as u32 });
+            }
+            Err(e) => self.error(trf("Не удалось изменить избранное: {}", &[&e])),
         }
     }
 
