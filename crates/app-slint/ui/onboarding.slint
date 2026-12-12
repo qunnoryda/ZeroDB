@@ -1,0 +1,492 @@
+// Первоначальная настройка: три шага поверх всего окна (Onboarding). Показывается один раз
+// (флаг onboarding.json, см. presenter/onboarding.rs). Язык, тема, папки, обложки и аккаунт —
+// те же свойства и обратные вызовы, что в «Настройках» и окне «Аккаунт» (app.slint).
+
+import { Palette, Layout, Type, Motion } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, Chip, Toggle, IconButton, Icon } from "components.slint";
+import { AccountPanel } from "account.slint";
+
+// Карточка темы: превью и подпись. Такая же, как в «Настройках» (там компонент не экспортируется).
+component OnboardingThemeCard inherits Rectangle {
+    in property <string> label;
+    in property <int> value;
+    in property <int> current;
+    callback clicked();
+
+    width: 168px;
+    height: 112px;
+    border-radius: Layout.radius-m;
+    border-width: root.current == root.value ? 2px : 1px;
+    border-color: root.current == root.value ? Palette.accent : (area.has-hover ? Palette.outline : Palette.rule);
+    animate border-color { duration: Motion.pop; easing: ease-out-quad; }
+    animate background { duration: Motion.hover; easing: linear; }
+    background: area.has-hover ? Palette.hover : Palette.surface;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 8px;
+
+        Rectangle {
+            height: 72px;
+            border-radius: 4px;
+            clip: true;
+            background: root.value == 2 ? #181A19 : #F6F4EF;
+            Rectangle {
+                x: 12px;
+                y: 12px;
+                width: parent.width - 24px;
+                height: parent.height - 24px;
+                border-radius: 4px;
+                background: root.value == 2 ? #232624 : #FFFFFF;
+            }
+            if root.value == 0 : Rectangle {
+                x: parent.width / 2;
+                width: parent.width / 2;
+                height: parent.height;
+                background: #232624;
+            }
+            if root.value == 0 : Rectangle {
+                x: parent.width / 2 + 12px;
+                y: 12px;
+                width: parent.width / 2 - 24px;
+                height: parent.height - 24px;
+                border-radius: 4px;
+                background: #232624;
+            }
+        }
+        Text {
+            text: root.label;
+            color: Palette.text;
+            font-size: Type.cap;
+            font-weight: Type.semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Onboarding inherits Rectangle {
+    // ----- язык, тема, папки и обложки: те же свойства, что в «Настройках»
+    in-out property <int> language-index: 0;
+    callback language-changed(int);
+    in-out property <int> theme-mode: 0;
+    callback theme-changed(int);
+    in property <[string]> roots;
+    in property <bool> scanning: false;
+    in property <string> scan-status;
+    callback add-folder();
+    callback remove-folder(string);
+    in-out property <bool> online-metadata: false;
+    callback online-metadata-changed(bool);
+
+    // ----- аккаунт: те же свойства, что в окне «Аккаунт»
+    in property <string> acc-email;
+    in property <string> acc-display-name;
+    in property <string> acc-initial;
+    in property <image> acc-avatar;
+    in property <bool> acc-has-avatar: false;
+    in property <bool> acc-busy: false;
+    in property <bool> acc-waiting-browser: false;
+    in property <string> acc-status-text;
+    in property <bool> acc-error: false;
+    in property <string> acc-sync-text;
+    in property <bool> acc-sync-busy: false;
+    in property <bool> acc-sync-error: false;
+    callback sign-in-with(int);      // 0 — Google, 1 — GitHub
+    callback cancel-sign-in();
+    callback sign-in(string, string);
+    callback sign-up(string, string);
+    callback reset(string);
+    callback sign-out();
+    callback sync-now();
+    callback pick-avatar();
+    callback remove-avatar();
+    callback set-name(string);
+
+    // пройден или пропущен онбординг
+    callback finished();
+
+    // текущий шаг: 0 — приветствие, 1 — музыка, 2 — аккаунт
+    property <int> step: 0;
+    // направление последней смены: 1 — вперёд (новый шаг приезжает справа), −1 — назад
+    property <int> step-dir: 1;
+    // true на один кадр после смены шага: новый шаг мгновенно прозрачен и сдвинут, затем выезжает
+    property <bool> stepping: false;
+
+    function go(n: int) {
+        root.step-dir = n > root.step ? 1 : -1;
+        root.stepping = true;
+        root.step = n;
+        step-timer.running = true;
+    }
+
+    step-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.stepping = false;
+        }
+    }
+
+    background: Palette.canvas;
+    // перехватывает клики по фону, чтобы они не дошли до окна под онбордингом
+    TouchArea { }
+
+    // карточка по центру: не шире 640 px и не выше 720 px, с отступами от краёв окна
+    Rectangle {
+        width: Math.max(0px, Math.min(640px, root.width - 96px));
+        height: Math.max(0px, Math.min(720px, root.height - 96px));
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Palette.surface;
+        border-radius: Layout.radius-m;
+        border-width: 1px;
+        border-color: Palette.rule;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000050;
+
+        VerticalLayout {
+            padding: 32px;
+            spacing: 20px;
+
+            // индикатор шагов: три полоски, текущая — акцентом
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for i in [0, 1, 2] : Rectangle {
+                    width: 28px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: i == root.step ? Palette.accent : Palette.rule;
+                    animate background { duration: Motion.hover; easing: linear; }
+                }
+            }
+
+            // шаги лежат друг на друге; виден только текущий
+            Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+
+                // ----- шаг 1: приветствие, язык и тема
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.step == 0;
+                    x: root.stepping ? (root.step-dir == 1 ? Motion.slide-offset : -Motion.slide-offset) : 0px;
+                    opacity: root.stepping ? 0 : 1;
+                    animate opacity { duration: root.stepping ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    animate x { duration: root.stepping ? 0ms : Motion.enter; easing: ease-out-quint; }
+
+                    VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        spacing: 12px;
+
+                        Text {
+                            text: @tr("Добро пожаловать в ZeroDB");
+                            color: Palette.text;
+                            font-size: Type.h2;
+                            font-weight: Type.semibold;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: @tr("Настроим плеер за минуту. Всё это потом можно поменять в настройках (Ctrl+,).");
+                            color: Palette.secondary;
+                            font-size: Type.body;
+                            wrap: word-wrap;
+                        }
+                        Rectangle { height: 8px; }
+                        Text {
+                            text: @tr("Язык интерфейса");
+                            color: Palette.text;
+                            font-size: Type.body;
+                            font-weight: Type.semibold;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Chip {
+                                text: @tr("Как в системе");
+                                width: 128px;
+                                selected: root.language-index == 0;
+                                clicked => { root.language-index = 0; root.language-changed(0); }
+                            }
+                            Chip {
+                                text: @tr("Русский");
+                                width: 96px;
+                                selected: root.language-index == 1;
+                                clicked => { root.language-index = 1; root.language-changed(1); }
+                            }
+                            Chip {
+                                text: "English";
+                                width: 96px;
+                                selected: root.language-index == 2;
+                                clicked => { root.language-index = 2; root.language-changed(2); }
+                            }
+                        }
+                        Rectangle { height: 8px; }
+                        Text {
+                            text: @tr("Тема");
+                            color: Palette.text;
+                            font-size: Type.body;
+                            font-weight: Type.semibold;
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            OnboardingThemeCard {
+                                label: @tr("Светлая");
+                                value: 1;
+                                current: root.theme-mode;
+                                clicked => {
+                                    root.theme-mode = 1;
+                                    root.theme-changed(1);
+                                }
+                            }
+                            OnboardingThemeCard {
+                                label: @tr("Тёмная");
+                                value: 2;
+                                current: root.theme-mode;
+                                clicked => {
+                                    root.theme-mode = 2;
+                                    root.theme-changed(2);
+                                }
+                            }
+                            OnboardingThemeCard {
+                                label: @tr("Как в системе");
+                                value: 0;
+                                current: root.theme-mode;
+                                clicked => {
+                                    root.theme-mode = 0;
+                                    root.theme-changed(0);
+                                }
+                            }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+
+                // ----- шаг 2: папки с музыкой и сведения из интернета
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.step == 1;
+                    x: root.stepping ? (root.step-dir == 1 ? Motion.slide-offset : -Motion.slide-offset) : 0px;
+                    opacity: root.stepping ? 0 : 1;
+                    animate opacity { duration: root.stepping ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    animate x { duration: root.stepping ? 0ms : Motion.enter; easing: ease-out-quint; }
+
+                    VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        spacing: 12px;
+
+                        Text {
+                            text: @tr("Где ваша музыка?");
+                            color: Palette.text;
+                            font-size: Type.h2;
+                            font-weight: Type.semibold;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: @tr("Укажите папки, где лежат ваши песни. Приложение найдёт в них всё и будет следить за изменениями.");
+                            color: Palette.secondary;
+                            font-size: Type.body;
+                            wrap: word-wrap;
+                        }
+                        for folder[i] in root.roots : Rectangle {
+                            height: 40px;
+                            border-radius: Layout.radius-s;
+                            background: Palette.surface;
+                            border-width: 1px;
+                            border-color: Palette.rule;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 4px;
+                                padding-top: 6px;
+                                padding-bottom: 6px;
+                                spacing: 8px;
+                                alignment: stretch;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Icon {
+                                        source: Icons.folder;
+                                        size: 16px;
+                                    }
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: folder;
+                                    color: Palette.text;
+                                    font-size: Type.body;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                IconButton {
+                                    size: 28px;
+                                    icon-size: 16px;
+                                    icon: Icons.x;
+                                    label: @tr("Удалить папку");
+                                    base: Palette.surface;
+                                    clicked => { root.remove-folder(folder); }
+                                }
+                            }
+                        }
+                        if root.roots.length == 0 : Text {
+                            text: @tr("Можно пропустить: слушать музыку можно и из интернета.");
+                            color: Palette.secondary;
+                            font-size: Type.body;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Button {
+                                text: @tr("Добавить папку");
+                                kind: 0;
+                                has-icon: true;
+                                icon: Icons.folder-plus;
+                                width: 216px;
+                                enabled: !root.scanning;
+                                clicked => { root.add-folder(); }
+                            }
+                        }
+                        if root.scanning : Text {
+                            text: root.scan-status;
+                            color: Palette.secondary;
+                            font-size: Type.cap;
+                            wrap: word-wrap;
+                        }
+                        Rectangle { height: 8px; }
+                        HorizontalLayout {
+                            spacing: 16px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: @tr("Подгружать обложки, тексты и сведения из интернета");
+                                    color: Palette.text;
+                                    font-size: Type.body;
+                                    font-weight: Type.semibold;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: @tr("Обложки, тексты песен и сведения об исполнителях. Без этого всё работает и без сети.");
+                                    color: Palette.secondary;
+                                    font-size: Type.cap;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle {
+                                    checked <=> root.online-metadata;
+                                    toggled(on) => { root.online-metadata-changed(on); }
+                                }
+                            }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+
+                // ----- шаг 3: аккаунт (необязательно), форма — общая с окном «Аккаунт»
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.step == 2;
+                    x: root.stepping ? (root.step-dir == 1 ? Motion.slide-offset : -Motion.slide-offset) : 0px;
+                    opacity: root.stepping ? 0 : 1;
+                    animate opacity { duration: root.stepping ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    animate x { duration: root.stepping ? 0ms : Motion.enter; easing: ease-out-quint; }
+
+                    VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        spacing: 12px;
+
+                        Text {
+                            text: @tr("Аккаунт ZeroDB");
+                            color: Palette.text;
+                            font-size: Type.h2;
+                            font-weight: Type.semibold;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: @tr("Аккаунт необязателен. С ним плейлисты, избранное и история одинаковы на всех ваших устройствах.");
+                            color: Palette.secondary;
+                            font-size: Type.body;
+                            wrap: word-wrap;
+                        }
+                        AccountPanel {
+                            show-header: false;
+                            inner-padding: 0px;
+                            width: parent.width;
+                            vertical-stretch: 1;
+                            acc-email: root.acc-email;
+                            acc-display-name: root.acc-display-name;
+                            acc-initial: root.acc-initial;
+                            acc-avatar: root.acc-avatar;
+                            acc-has-avatar: root.acc-has-avatar;
+                            acc-busy: root.acc-busy;
+                            acc-waiting-browser: root.acc-waiting-browser;
+                            acc-status-text: root.acc-status-text;
+                            acc-error: root.acc-error;
+                            acc-sync-text: root.acc-sync-text;
+                            acc-sync-busy: root.acc-sync-busy;
+                            acc-sync-error: root.acc-sync-error;
+                            sign-in-with(p) => { root.sign-in-with(p); }
+                            cancel-sign-in => { root.cancel-sign-in(); }
+                            sign-in(e, p) => { root.sign-in(e, p); }
+                            sign-up(e, p) => { root.sign-up(e, p); }
+                            reset(e) => { root.reset(e); }
+                            sign-out => { root.sign-out(); }
+                            sync-now => { root.sync-now(); }
+                            pick-avatar => { root.pick-avatar(); }
+                            remove-avatar => { root.remove-avatar(); }
+                            set-name(n) => { root.set-name(n); }
+                        }
+                    }
+                }
+            }
+
+            // нижняя строка: пропуск слева, «Назад» и «Далее» справа
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: @tr("Пропустить настройку");
+                    kind: 2;
+                    base: Palette.surface;
+                    clicked => { root.finished(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.step > 0 : Button {
+                    text: @tr("Назад");
+                    kind: 1;
+                    clicked => { root.go(root.step - 1); }
+                }
+                Button {
+                    text: root.step == 2 ? @tr("Начать слушать") : @tr("Далее");
+                    kind: 0;
+                    clicked => {
+                        if (root.step == 2) {
+                            root.finished();
+                        } else {
+                            root.go(root.step + 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

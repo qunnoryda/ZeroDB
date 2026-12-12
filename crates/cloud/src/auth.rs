@@ -24,6 +24,8 @@ pub struct Session {
     /// Идентификатор пользователя Supabase (UUID).
     pub user_id: String,
     pub email: String,
+    /// Имя из профиля провайдера (Google/GitHub): `user_metadata`. Пусто, если в профиле его нет.
+    pub display_name: String,
 }
 
 impl std::fmt::Debug for Session {
@@ -76,8 +78,17 @@ pub enum AuthError {
     SignupDisabled,
     /// Сервер временно недоступен (5xx).
     Unavailable(u16),
-    /// Прочее: код ответа и текст сервера (для журнала).
+    /// Прочее: код ответа и текст сервера (для журнала). Код 0 — ошибка на этой машине
+    /// (например, не открылся приёмник входа), не ответ сервера.
     Other(u16, String),
+    /// Вход через браузер отменён пользователем.
+    Cancelled,
+    /// Вход через браузер не завершён в отведённое время.
+    BrowserTimeout,
+    /// Провайдер (Google, GitHub) отказал во входе; в строке — его пояснение (для журнала).
+    ProviderDenied(String),
+    /// Этот способ входа не включён в проекте Supabase.
+    ProviderDisabled,
 }
 
 impl AuthError {
@@ -137,12 +148,19 @@ pub fn parse_session(body: &str, now: i64) -> Option<Session> {
         .or_else(|| v["expires_in"].as_i64().map(|s| now + s))
         .unwrap_or(now + 3600);
     let user = &v["user"];
+    let meta = &user["user_metadata"];
+    let display_name = ["full_name", "name", "user_name", "preferred_username"]
+        .iter()
+        .find_map(|key| meta[*key].as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or("")
+        .to_owned();
     Some(Session {
         access_token,
         refresh_token,
         expires_at,
         user_id: user["id"].as_str().unwrap_or("").to_owned(),
         email: user["email"].as_str().unwrap_or("").to_owned(),
+        display_name,
     })
 }
 
@@ -230,13 +248,51 @@ impl AuthClient {
         let (status, body) = self.post("recover", &json!({ "email": email }), None)?;
         if (200..300).contains(&status) { Ok(()) } else { Err(parse_error(status, &body)) }
     }
+
+    /// Обмен кода из браузера на сессию (вход через Google/GitHub, PKCE). `verifier` — тот, чей
+    /// `challenge` ушёл в адрес входа.
+    pub fn exchange_code(&self, auth_code: &str, verifier: &str) -> Result<Session, AuthError> {
+        let (status, body) = self.post(
+            "token?grant_type=pkce",
+            &json!({ "auth_code": auth_code, "code_verifier": verifier }),
+            None,
+        )?;
+        self.session_from(status, &body)
+    }
+
+    /// Включён ли способ входа `provider` (`google`, `github`) в проекте: `GET …/auth/v1/settings`.
+    pub fn provider_enabled(&self, provider: &str) -> Result<bool, AuthError> {
+        let url = self.config.auth_url("settings");
+        let mut resp = self
+            .agent
+            .get(url.as_str())
+            .header("apikey", self.config.key.as_str())
+            .call()
+            .map_err(|e| AuthError::Network(e.to_string()))?;
+        let status = resp.status().as_u16();
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        if !(200..300).contains(&status) {
+            return Err(parse_error(status, &body));
+        }
+        let v: Value = serde_json::from_str(&body).map_err(|e| AuthError::Other(status, e.to_string()))?;
+        Ok(v["external"][provider].as_bool().unwrap_or(false))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Read, Write};
+    use crate::testutil::serve_once;
     use std::net::TcpListener;
+
+    #[test]
+    fn display_name_comes_from_first_non_empty_metadata_field() {
+        let body = r#"{"access_token":"a","refresh_token":"r","expires_in":60,"user":{"id":"u","email":"e@x.y",
+            "user_metadata":{"full_name":"  ","name":"Анна","user_name":"anna"}}}"#;
+        assert_eq!(parse_session(body, 0).unwrap().display_name, "Анна");
+        let bare = r#"{"access_token":"a","refresh_token":"r","expires_in":60,"user":{"id":"u"}}"#;
+        assert_eq!(parse_session(bare, 0).unwrap().display_name, "");
+    }
 
     #[test]
     fn parses_session_with_expires_at() {
@@ -270,6 +326,7 @@ mod tests {
             expires_at: 5,
             user_id: "u".into(),
             email: "e".into(),
+            display_name: String::new(),
         };
         let text = format!("{s:?}");
         assert!(!text.contains("secret-access") && !text.contains("secret-refresh"));
@@ -303,40 +360,6 @@ mod tests {
         assert_eq!(parse_error(418, r#"{"msg":"teapot"}"#), AuthError::Other(418, "teapot".into()));
         assert!(AuthError::Network("x".into()).is_transient());
         assert!(!AuthError::InvalidCredentials.is_transient());
-    }
-
-    /// Один ответ локального сервера; возвращает адрес и поток, который отдаст запрос (строка + заголовки + тело).
-    fn serve_once(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = format!("http://{}", listener.local_addr().unwrap());
-        let join = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut head = String::new();
-            let mut len = 0usize;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    len = v.trim().parse().unwrap();
-                }
-                if line == "\r\n" || line.is_empty() {
-                    break;
-                }
-                head.push_str(&line);
-            }
-            let mut body_in = vec![0u8; len];
-            reader.read_exact(&mut body_in).unwrap();
-            let mut out = stream;
-            write!(
-                out,
-                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-            head + &String::from_utf8(body_in).unwrap()
-        });
-        (addr, join)
     }
 
     #[test]
@@ -376,6 +399,37 @@ mod tests {
         let req = join.join().unwrap();
         assert!(req.starts_with("POST /auth/v1/logout?scope=local "));
         assert!(req.to_ascii_lowercase().contains("authorization: bearer user-jwt"));
+    }
+
+    #[test]
+    fn pkce_exchange_and_provider_settings_over_http() {
+        let (addr, join) = serve_once(
+            200,
+            r#"{"access_token":"at","refresh_token":"rt","expires_in":3600,"user":{"id":"u-2","email":"g@x.y"}}"#,
+        );
+        let client = AuthClient::new(Config::new(&addr, "k"));
+        let s = client.exchange_code("code-1", "verifier-1").unwrap();
+        assert_eq!(s.user_id, "u-2");
+        let req = join.join().unwrap();
+        assert!(req.starts_with("POST /auth/v1/token?grant_type=pkce "), "{req}");
+        assert!(req.contains(r#""auth_code":"code-1""#) && req.contains(r#""code_verifier":"verifier-1""#));
+
+        let settings = r#"{"external":{"google":true,"github":false}}"#;
+        let (addr, join) = serve_once(200, settings);
+        let client = AuthClient::new(Config::new(&addr, "k"));
+        assert!(client.provider_enabled("google").unwrap());
+        let req = join.join().unwrap();
+        assert!(req.starts_with("GET /auth/v1/settings "), "{req}");
+
+        let (addr, join) = serve_once(200, settings);
+        let client = AuthClient::new(Config::new(&addr, "k"));
+        assert!(!client.provider_enabled("github").unwrap());
+        join.join().unwrap();
+
+        let (addr, join) = serve_once(200, settings);
+        let client = AuthClient::new(Config::new(&addr, "k"));
+        assert!(!client.provider_enabled("apple").unwrap(), "нет поля — способ выключен");
+        join.join().unwrap();
     }
 
     #[test]

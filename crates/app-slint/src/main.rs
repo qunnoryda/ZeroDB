@@ -246,6 +246,8 @@ fn main() -> anyhow::Result<()> {
     });
     let mut presenter = Presenter::new(&ui, core.clone(), CoverStore::new(&covers_dir)?, artwork::Artwork::new(deliver));
     presenter.load_sidebar(dir.join("sidebar.json"));
+    // первоначальная настройка: открывается один раз (флаг в onboarding.json)
+    presenter.start_onboarding(dir.join("onboarding.json"));
     PRESENTER.with(|c| *c.borrow_mut() = Some(presenter));
     wire_callbacks(&ui);
 
@@ -536,6 +538,7 @@ fn wire_callbacks(ui: &AppWindow) {
     });
     ui.on_remove_folder(|path| send(UiCommand::Library(LibraryCommand::RemoveRoot { path: path.to_string() })));
     ui.on_rescan(|| send(UiCommand::Library(LibraryCommand::Rescan)));
+    ui.on_onboarding_finished(|| with_presenter(|p| p.finish_onboarding()));
     // ---------- фонотека 1.4
     ui.on_track_sort_picked(|i| with_presenter(move |p| p.track_sort_picked(i.max(0) as usize)));
     ui.on_watch_folders_changed(|on| send(UiCommand::Library(LibraryCommand::SetWatchFolders { enabled: on })));
@@ -638,6 +641,22 @@ fn wire_callbacks(ui: &AppWindow) {
     });
     ui.on_acc_sign_out(|| with_presenter(|p| p.account_sign_out()));
     ui.on_acc_sync_now(|| with_presenter(|p| p.account_sync_now()));
+    ui.on_acc_sign_in_with(|provider| with_presenter(move |p| p.account_sign_in_with(provider)));
+    ui.on_acc_cancel_sign_in(|| with_presenter(|p| p.account_cancel_sign_in()));
+    ui.on_acc_remove_avatar(|| with_presenter(|p| p.account_remove_avatar()));
+    ui.on_acc_set_name(|name| {
+        let name = name.to_string();
+        with_presenter(move |p| p.account_set_name(name))
+    });
+    ui.on_acc_pick_avatar(|| {
+        let picked = rfd::FileDialog::new()
+            .set_title(tr("Выберите картинку для аватарки"))
+            .add_filter(tr("Картинки"), &["png", "jpg", "jpeg", "webp"])
+            .pick_file();
+        if let Some(path) = picked {
+            with_presenter(move |p| p.account_set_avatar(path));
+        }
+    });
     ui.on_update_check(|| with_presenter(|p| p.check_updates_now(true)));
     ui.on_update_install(|| with_presenter(|p| p.install_update()));
     ui.on_update_notes(|| with_presenter(|p| p.open_update_notes()));

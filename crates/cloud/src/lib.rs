@@ -1,8 +1,10 @@
 //! Облако ZeroDB на Supabase.
 //!
-//! Сейчас — вход в аккаунт (Supabase Auth, REST `…/auth/v1`): регистрация, вход по почте и паролю,
-//! продление сессии, выход, письмо для сброса пароля. Позже здесь же будет синхронизация коллекции
-//! (REST `…/rest/v1`, таблицы с `uid` из ADR 0002).
+//! Вход в аккаунт (Supabase Auth, REST `…/auth/v1`): регистрация, вход по почте и паролю,
+//! вход через Google и GitHub ([`oauth`]: PKCE и локальный приёмник на `127.0.0.1`), продление
+//! сессии, выход, письмо для сброса пароля. Профиль (имя и аватарка, REST `…/rest/v1/profiles`
+//! и Storage `avatars`) — [`profile`]. Синхронизация коллекции — REST `…/rest/v1`, таблицы с `uid`
+//! из ADR 0002 ([`sync`]).
 //!
 //! Публичный ключ проекта (`sb_publishable_…`) хранится в программе: он открыт по замыслу Supabase,
 //! данные защищают правила доступа в базе (Row Level Security). Секретный ключ сюда не попадает никогда.
@@ -11,9 +13,14 @@
 //! пишутся — ошибки типизированы ([`AuthError`]), перевод на язык интерфейса делает ядро.
 
 pub mod auth;
+pub mod oauth;
+pub mod profile;
 pub mod sync;
+#[cfg(test)]
+mod testutil;
 
 pub use auth::{AuthClient, AuthError, Session, SignUpOutcome};
+pub use profile::{Profile, ProfileClient};
 pub use sync::{MemoryServer, RestSync, SyncApi, SyncError, SyncRow};
 
 /// Адрес проекта Supabase ZeroDB.

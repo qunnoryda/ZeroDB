@@ -1964,3 +1964,42 @@ export component ChoiceMenu inherits PopupWindow {
         }
     }
 }
+
+// Поле формы настроек: TextInput в рамке 36 px; secret — маскированный ввод (пароль, ключ).
+export component FormField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> secret: false;
+
+    height: Layout.control-h;
+    border-radius: Layout.radius-s;
+    background: Palette.surface;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Palette.accent : Palette.outline;
+    min-width: 120px;
+
+    input := TextInput {
+        x: 12px;
+        width: root.width - 24px;
+        height: root.height;
+        font-size: Type.body;
+        color: Palette.text;
+        vertical-alignment: center;
+        input-type: root.secret ? InputType.password : InputType.text;
+        text <=> root.text;
+        accessible-role: text-input;
+        accessible-label: root.placeholder;
+    }
+
+    Text {
+        x: 12px;
+        width: root.width - 24px;
+        height: root.height;
+        text: root.placeholder;
+        color: Palette.secondary;
+        font-size: Type.body;
+        vertical-alignment: center;
+        overflow: elide;
+        visible: root.text == "" && !input.has-focus;
+    }
+}

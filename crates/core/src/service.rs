@@ -573,6 +573,7 @@ impl Core {
             Arc::new(move |msg: AccountMsg| {
                 let _ = account_tx.send(Msg::Account(msg));
             }),
+            covers_dir.ancestors().nth(2).unwrap_or(covers_dir.as_path()).to_path_buf(),
         );
         let sync_tx = self_tx.clone();
         let sync = SyncRuntime::new(

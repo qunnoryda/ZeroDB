@@ -14,6 +14,8 @@ import { IconButton, WheelForward, Scroll, Button, LibraryActions, LyricsActions
 import { TagEditorDialog, DropDialog, ProblemsScreen, LyricsPasteDialog, FavoritesOfferDialog } from "tools.slint";
 import { HomeScreen, HomeSummaryData } from "home.slint";
 import { Icons } from "icons.slint";
+import { ModalOverlay, AccountPanel } from "account.slint";
+import { Onboarding } from "onboarding.slint";
 import { SmartScreen, SmartEditorDialog, SmartActions, SmartRowData, SmartRuleData } from "smart.slint";
 
 // Структуры TrackRowData, AlbumData, QueueRowData объявлены в types.slint (без изменений) и реэкспортируются.
@@ -120,6 +122,24 @@ export component AppWindow inherits Window {
     in property <bool> acc-sync-busy: false;
     in property <bool> acc-sync-error: false;
     callback acc-sync-now();
+    in property <string> acc-display-name;
+    in property <string> acc-initial;
+    in property <image> acc-avatar;
+    in property <bool> acc-has-avatar: false;
+    in property <bool> acc-waiting-browser: false;
+    callback acc-sign-in-with(int);     // 0 — Google, 1 — GitHub
+    callback acc-cancel-sign-in();
+    callback acc-pick-avatar();
+    callback acc-remove-avatar();
+    callback acc-set-name(string);
+    // «Настройки» и «Аккаунт» — плавающие окна поверх приложения
+    in-out property <bool> settings-open: false;
+    // раздел окна «Настройки», который откроется (0 — Аккаунт, 5 — Источники, 8 — О программе)
+    in-out property <int> settings-section: 0;
+    in-out property <bool> account-open: false;
+    // первоначальная настройка (onboarding.slint): поверх всего окна, пока не пройдена
+    in-out property <bool> onboarding-open: false;
+    callback onboarding-finished();
     // ---------- Фонотека 1.4
     in property <[string]> track-sort-items;
     in property <int> track-sort-index: 0;
@@ -661,6 +681,23 @@ export component AppWindow inherits Window {
         }
     }
 
+    // «Настройки» открываются плавающим окном; прочие переходы идут как раньше
+    function go(p: int) {
+        if (p == 4) {
+            root.settings-open = true;
+        } else {
+            root.page = p;
+        }
+    }
+    function close-settings() {
+        root.settings-open = false;
+        key-scope.focus();
+    }
+    function close-account() {
+        root.account-open = false;
+        key-scope.focus();
+    }
+
     // Горячие клавиши: Space — воспроизведение, Ctrl+F / Ctrl+K — поиск, стрелки — перемотка и громкость, M/L/S/R, Esc (подробно — ниже).
     // FocusScope — предок всего содержимого окна: клавиши, которые не приняли кнопки и поля,
     // всплывают сюда (раньше он стоял рядом, и после клика по кнопке горячие клавиши не работали).
@@ -673,6 +710,27 @@ export component AppWindow inherits Window {
             key-scope.focus();
         }
         key-pressed(event) => {
+            // первоначальная настройка открыта: клавиши приложения не работают
+            if (root.onboarding-open) {
+                return reject;
+            }
+            // окно «Настройки» или «Аккаунт» открыто: клавиши приложения не работают, Esc закрывает окно
+            if (root.account-open || root.settings-open) {
+                if (event.text == Key.Escape) {
+                    if (root.account-open) {
+                        root.close-account();
+                    } else {
+                        root.close-settings();
+                    }
+                    return accept;
+                }
+                return reject;
+            }
+            // Ctrl+, — «Настройки»
+            if (event.modifiers.control && event.text == ",") {
+                root.settings-open = true;
+                return accept;
+            }
             if (event.text == " ") {
                 root.toggle-play();
                 return accept;
@@ -763,6 +821,14 @@ export component AppWindow inherits Window {
         open-pinned(i) => { root.open-pinned(i); }
         unpin(i) => { root.unpin(i); }
         open-recent(i) => { root.open-recent(i); }
+        acc-display-name: root.acc-display-name;
+        acc-email: root.acc-email;
+        acc-initial: root.acc-initial;
+        acc-avatar: root.acc-avatar;
+        acc-has-avatar: root.acc-has-avatar;
+        open-account => { root.account-open = true; }
+        open-settings => { root.settings-open = true; }
+        sign-out => { root.acc-sign-out(); }
     }
 
     // основная область: плашка ошибки и экраны
@@ -885,7 +951,7 @@ export component AppWindow inherits Window {
                 request-track-cover(i) => { root.request-track-cover(i); }
                 playlist-picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
                 search-edited(t) => { root.search-edited(t); }
-                navigate(p) => { root.page = p; }
+                navigate(p) => { root.go(p); }
                 sort-items: root.track-sort-items;
                 sort-index: root.track-sort-index;
                 sort-picked(i) => { root.track-sort-picked(i); }
@@ -922,7 +988,7 @@ export component AppWindow inherits Window {
                 edit-album-tags => { root.edit-album-tags(); }
                 back-page: root.album-return-page;
                 online-metadata: root.online-metadata;
-                navigate(p) => { root.page = p; }
+                navigate(p) => { root.go(p); }
                 play-album(s) => { root.play-album(s); }
                 play-album-track(i) => { root.play-album-track(i); }
                 open-artist(n) => { root.go-artist(n); }
@@ -968,7 +1034,7 @@ export component AppWindow inherits Window {
                 }
                 back-page: root.artist-return-page;
                 online-metadata: root.online-metadata;
-                navigate(p) => { root.page = p; }
+                navigate(p) => { root.go(p); }
                 play-artist(s) => { root.play-artist(s); }
                 play-artist-track(i) => { root.play-artist-track(i); }
                 toggle-favorite(id) => { root.toggle-favorite(id); }
@@ -1058,126 +1124,6 @@ export component AppWindow inherits Window {
                 playlist-picker-requested(i, x, y) => { root.open-picker(1, i, x, y); }
             }
 
-            if root.page == 4 : SettingsScreen {
-                width: parent.width;
-                height: parent.height;
-                roots: root.roots;
-                scanning: root.scanning;
-                scan-status: root.scan-status;
-                theme-mode <=> root.theme-mode;
-                language-index <=> root.language-index;
-                language-changed(i) => { root.language-changed(i); }
-                reduce-motion <=> root.reduce-motion;
-                replay-gain-mode <=> root.replay-gain-mode;
-                replay-gain-preamp <=> root.replay-gain-preamp;
-                replay-gain-preamp-text: root.replay-gain-preamp-text;
-                add-folder() => { root.add-folder(); }
-                remove-folder(p) => { root.remove-folder(p); }
-                rescan() => { root.rescan(); }
-                watch-folders <=> root.watch-folders;
-                watch-folders-changed(v) => { root.watch-folders-changed(v); }
-                check-library => {
-                    root.page = 14;
-                    root.problems-refresh();
-                }
-                backup-status: root.backup-status;
-                backup-export => { root.backup-export(); }
-                backup-import => { root.backup-import(); }
-                theme-changed(m) => { root.theme-changed(m); }
-                reduce-motion-changed(v) => { root.reduce-motion-changed(v); }
-                replay-gain-changed(m, p) => { root.replay-gain-changed(m, p); }
-                crossfade-s <=> root.crossfade-s;
-                crossfade-changed(s) => { root.crossfade-changed(s); }
-                output-devices: root.output-devices;
-                output-device-index: root.output-device-index;
-                output-devices-requested => { root.output-devices-requested(); }
-                output-device-picked(i) => { root.output-device-picked(i); }
-                eq-enabled: root.eq-enabled;
-                eq-preset: root.eq-preset;
-                eq-preamp: root.eq-preamp;
-                eq-bands: root.eq-bands;
-                eq-presets: root.eq-presets;
-                eq-enabled-changed(v) => { root.eq-enabled-changed(v); }
-                eq-preset-selected(i) => { root.eq-preset-selected(i); }
-                eq-band-changed(i, v) => { root.eq-band-changed(i, v); }
-                eq-reset => { root.eq-reset(); }
-                online-metadata <=> root.online-metadata;
-                online-metadata-changed(v) => { root.online-metadata-changed(v); }
-                app-version: root.app-version;
-                discord-available: root.discord-available;
-                discord-presence <=> root.discord-presence;
-                check-updates <=> root.check-updates;
-                update-version: root.update-version;
-                update-busy: root.update-busy;
-                update-progress: root.update-progress;
-                update-status: root.update-status;
-                discord-presence-changed(v) => { root.discord-presence-changed(v); }
-                lb-status-text: root.lb-status-text;
-                lb-connected: root.lb-connected;
-                lb-enabled: root.lb-enabled;
-                lb-busy: root.lb-busy;
-                lb-connect(t) => { root.lb-connect(t); }
-                lb-enabled-changed(v) => { root.lb-enabled-changed(v); }
-                lb-disconnect => { root.lb-disconnect(); }
-                acc-email: root.acc-email;
-                acc-busy: root.acc-busy;
-                acc-status-text: root.acc-status-text;
-                acc-error: root.acc-error;
-                acc-sign-in(e, p) => { root.acc-sign-in(e, p); }
-                acc-sign-up(e, p) => { root.acc-sign-up(e, p); }
-                acc-reset(e) => { root.acc-reset(e); }
-                acc-sign-out => { root.acc-sign-out(); }
-                acc-sync-text: root.acc-sync-text;
-                acc-sync-busy: root.acc-sync-busy;
-                acc-sync-error: root.acc-sync-error;
-                acc-sync-now => { root.acc-sync-now(); }
-                check-updates-changed(v) => { root.check-updates-changed(v); }
-                update-check => { root.update-check(); }
-                update-install => { root.update-install(); }
-                update-notes => { root.update-notes(); }
-                // ----- Источники
-                sub-status-text: root.sub-status-text;
-                sub-status-kind: root.sub-status-kind;
-                sub-enabled: root.sub-enabled;
-                sub-name <=> root.sub-name;
-                sub-address <=> root.sub-address;
-                sub-login <=> root.sub-login;
-                sub-save(n, a, l, p) => { root.sub-save(n, a, l, p); }
-                sub-test(a, l, p) => { root.sub-test(a, l, p); }
-                sub-remove => { root.sub-remove(); }
-                sub-enabled-changed(v) => { root.sub-enabled-changed(v); }
-                jam-status-text: root.jam-status-text;
-                jam-status-kind: root.jam-status-kind;
-                jam-enabled: root.jam-enabled;
-                jam-client-id <=> root.jam-client-id;
-                jam-save(k) => { root.jam-save(k); }
-                jam-enabled-changed(v) => { root.jam-enabled-changed(v); }
-                ia-status-text: root.ia-status-text;
-                ia-status-kind: root.ia-status-kind;
-                ia-enabled: root.ia-enabled;
-                ia-enabled-changed(v) => { root.ia-enabled-changed(v); }
-                au-status-text: root.au-status-text;
-                au-status-kind: root.au-status-kind;
-                au-enabled: root.au-enabled;
-                au-enabled-changed(v) => { root.au-enabled-changed(v); }
-                open-url(u) => { root.open-url(u); }
-                // ----- Кеш
-                cache-used-mb: root.cache-used-mb;
-                cache-pinned-mb: root.cache-pinned-mb;
-                cache-limit-mb: root.cache-limit-mb;
-                cache-path: root.cache-path;
-                cache-limit-changed(gb) => { root.cache-limit-changed(gb); }
-                clear-ephemeral-cache => { root.clear-ephemeral-cache(); }
-                adapters: root.adapters;
-                accounts: root.accounts;
-                adapter-install-requested => { root.adapter-install-requested(); }
-                adapter-remove(id) => { root.adapter-remove(id); }
-                adapter-refresh(id) => { root.adapter-refresh(id); }
-                account-connect(a, s) => { root.account-connect(a, s); }
-                account-connect-profile(a, s, p) => { root.account-connect-profile(a, s, p); }
-                account-cancel(a, s) => { root.account-cancel(a, s); }
-                account-disconnect(a, s) => { root.account-disconnect(a, s); }
-            }
 
             // ---------- Статистика прослушиваний (15)
             if root.page == 15 : StatsScreen {
@@ -1205,7 +1151,7 @@ export component AppWindow inherits Window {
                 refresh => { root.problems-refresh(); }
                 reveal(p) => { root.problem-reveal(p); }
                 trash(p) => { root.problem-trash(p); }
-                navigate(p) => { root.page = p; }
+                navigate(p) => { root.go(p); }
             }
 
             // ---------- «Главная» (13)
@@ -1265,7 +1211,10 @@ export component AppWindow inherits Window {
                 playlist-picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
                 request-cover(k, i) => { root.request-home-cover(k, i); }
                 add-folder => { root.add-folder(); }
-                open-sources => { root.page = 4; }
+                open-sources => {
+                    root.settings-section = 5;
+                    root.settings-open = true;
+                }
             }
 
             // ---------- 2.0: умный плейлист (16), открывается из раздела «Плейлисты»
@@ -1811,4 +1760,208 @@ export component AppWindow inherits Window {
         background: root.repaint-tick ? #00000001 : #00000002;
     }
     } // key-scope
+
+    // ---------- Окна «Настройки» и «Аккаунт»: поверх всего, последними дочерними элементами окна
+    if root.settings-open : ModalOverlay {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        card-width: 1180px;
+        card-height: root.height - 80px;
+        close => { root.close-settings(); }
+        SettingsScreen {
+            section <=> root.settings-section;
+            roots: root.roots;
+            scanning: root.scanning;
+            scan-status: root.scan-status;
+            theme-mode <=> root.theme-mode;
+            language-index <=> root.language-index;
+            language-changed(i) => { root.language-changed(i); }
+            reduce-motion <=> root.reduce-motion;
+            replay-gain-mode <=> root.replay-gain-mode;
+            replay-gain-preamp <=> root.replay-gain-preamp;
+            replay-gain-preamp-text: root.replay-gain-preamp-text;
+            add-folder() => { root.add-folder(); }
+            remove-folder(p) => { root.remove-folder(p); }
+            rescan() => { root.rescan(); }
+            watch-folders <=> root.watch-folders;
+            watch-folders-changed(v) => { root.watch-folders-changed(v); }
+            check-library => {
+                root.settings-open = false;
+                root.page = 14;
+                root.problems-refresh();
+            }
+            backup-status: root.backup-status;
+            backup-export => { root.backup-export(); }
+            backup-import => { root.backup-import(); }
+            theme-changed(m) => { root.theme-changed(m); }
+            reduce-motion-changed(v) => { root.reduce-motion-changed(v); }
+            replay-gain-changed(m, p) => { root.replay-gain-changed(m, p); }
+            crossfade-s <=> root.crossfade-s;
+            crossfade-changed(s) => { root.crossfade-changed(s); }
+            output-devices: root.output-devices;
+            output-device-index: root.output-device-index;
+            output-devices-requested => { root.output-devices-requested(); }
+            output-device-picked(i) => { root.output-device-picked(i); }
+            eq-enabled: root.eq-enabled;
+            eq-preset: root.eq-preset;
+            eq-preamp: root.eq-preamp;
+            eq-bands: root.eq-bands;
+            eq-presets: root.eq-presets;
+            eq-enabled-changed(v) => { root.eq-enabled-changed(v); }
+            eq-preset-selected(i) => { root.eq-preset-selected(i); }
+            eq-band-changed(i, v) => { root.eq-band-changed(i, v); }
+            eq-reset => { root.eq-reset(); }
+            online-metadata <=> root.online-metadata;
+            online-metadata-changed(v) => { root.online-metadata-changed(v); }
+            app-version: root.app-version;
+            discord-available: root.discord-available;
+            discord-presence <=> root.discord-presence;
+            check-updates <=> root.check-updates;
+            update-version: root.update-version;
+            update-busy: root.update-busy;
+            update-progress: root.update-progress;
+            update-status: root.update-status;
+            discord-presence-changed(v) => { root.discord-presence-changed(v); }
+            lb-status-text: root.lb-status-text;
+            lb-connected: root.lb-connected;
+            lb-enabled: root.lb-enabled;
+            lb-busy: root.lb-busy;
+            lb-connect(t) => { root.lb-connect(t); }
+            lb-enabled-changed(v) => { root.lb-enabled-changed(v); }
+            lb-disconnect => { root.lb-disconnect(); }
+            acc-email: root.acc-email;
+            acc-display-name: root.acc-display-name;
+            acc-initial: root.acc-initial;
+            acc-avatar: root.acc-avatar;
+            acc-has-avatar: root.acc-has-avatar;
+            open-account => {
+                root.settings-open = false;
+                root.account-open = true;
+            }
+            check-updates-changed(v) => { root.check-updates-changed(v); }
+            update-check => { root.update-check(); }
+            update-install => { root.update-install(); }
+            update-notes => { root.update-notes(); }
+            // ----- Источники
+            sub-status-text: root.sub-status-text;
+            sub-status-kind: root.sub-status-kind;
+            sub-enabled: root.sub-enabled;
+            sub-name <=> root.sub-name;
+            sub-address <=> root.sub-address;
+            sub-login <=> root.sub-login;
+            sub-save(n, a, l, p) => { root.sub-save(n, a, l, p); }
+            sub-test(a, l, p) => { root.sub-test(a, l, p); }
+            sub-remove => { root.sub-remove(); }
+            sub-enabled-changed(v) => { root.sub-enabled-changed(v); }
+            jam-status-text: root.jam-status-text;
+            jam-status-kind: root.jam-status-kind;
+            jam-enabled: root.jam-enabled;
+            jam-client-id <=> root.jam-client-id;
+            jam-save(k) => { root.jam-save(k); }
+            jam-enabled-changed(v) => { root.jam-enabled-changed(v); }
+            ia-status-text: root.ia-status-text;
+            ia-status-kind: root.ia-status-kind;
+            ia-enabled: root.ia-enabled;
+            ia-enabled-changed(v) => { root.ia-enabled-changed(v); }
+            au-status-text: root.au-status-text;
+            au-status-kind: root.au-status-kind;
+            au-enabled: root.au-enabled;
+            au-enabled-changed(v) => { root.au-enabled-changed(v); }
+            open-url(u) => { root.open-url(u); }
+            // ----- Кеш
+            cache-used-mb: root.cache-used-mb;
+            cache-pinned-mb: root.cache-pinned-mb;
+            cache-limit-mb: root.cache-limit-mb;
+            cache-path: root.cache-path;
+            cache-limit-changed(gb) => { root.cache-limit-changed(gb); }
+            clear-ephemeral-cache => { root.clear-ephemeral-cache(); }
+            adapters: root.adapters;
+            accounts: root.accounts;
+            adapter-install-requested => { root.adapter-install-requested(); }
+            adapter-remove(id) => { root.adapter-remove(id); }
+            adapter-refresh(id) => { root.adapter-refresh(id); }
+            account-connect(a, s) => { root.account-connect(a, s); }
+            account-connect-profile(a, s, p) => { root.account-connect-profile(a, s, p); }
+            account-cancel(a, s) => { root.account-cancel(a, s); }
+            account-disconnect(a, s) => { root.account-disconnect(a, s); }
+        }
+    }
+
+    if root.account-open : ModalOverlay {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        card-width: 480px;
+        fit-content: true;
+        close => { root.close-account(); }
+        AccountPanel {
+            acc-email: root.acc-email;
+            acc-display-name: root.acc-display-name;
+            acc-initial: root.acc-initial;
+            acc-avatar: root.acc-avatar;
+            acc-has-avatar: root.acc-has-avatar;
+            acc-busy: root.acc-busy;
+            acc-waiting-browser: root.acc-waiting-browser;
+            acc-status-text: root.acc-status-text;
+            acc-error: root.acc-error;
+            acc-sync-text: root.acc-sync-text;
+            acc-sync-busy: root.acc-sync-busy;
+            acc-sync-error: root.acc-sync-error;
+            sign-in-with(p) => { root.acc-sign-in-with(p); }
+            cancel-sign-in => { root.acc-cancel-sign-in(); }
+            sign-in(e, p) => { root.acc-sign-in(e, p); }
+            sign-up(e, p) => { root.acc-sign-up(e, p); }
+            reset(e) => { root.acc-reset(e); }
+            sign-out => { root.acc-sign-out(); }
+            sync-now => { root.acc-sync-now(); }
+            pick-avatar => { root.acc-pick-avatar(); }
+            remove-avatar => { root.acc-remove-avatar(); }
+            set-name(n) => { root.acc-set-name(n); }
+        }
+    }
+
+    // ---------- Первоначальная настройка: поверх всего окна, последним слоем
+    if root.onboarding-open : Onboarding {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        language-index <=> root.language-index;
+        language-changed(i) => { root.language-changed(i); }
+        theme-mode <=> root.theme-mode;
+        theme-changed(m) => { root.theme-changed(m); }
+        roots: root.roots;
+        scanning: root.scanning;
+        scan-status: root.scan-status;
+        add-folder => { root.add-folder(); }
+        remove-folder(p) => { root.remove-folder(p); }
+        online-metadata <=> root.online-metadata;
+        online-metadata-changed(v) => { root.online-metadata-changed(v); }
+        acc-email: root.acc-email;
+        acc-display-name: root.acc-display-name;
+        acc-initial: root.acc-initial;
+        acc-avatar: root.acc-avatar;
+        acc-has-avatar: root.acc-has-avatar;
+        acc-busy: root.acc-busy;
+        acc-waiting-browser: root.acc-waiting-browser;
+        acc-status-text: root.acc-status-text;
+        acc-error: root.acc-error;
+        acc-sync-text: root.acc-sync-text;
+        acc-sync-busy: root.acc-sync-busy;
+        acc-sync-error: root.acc-sync-error;
+        sign-in-with(p) => { root.acc-sign-in-with(p); }
+        cancel-sign-in => { root.acc-cancel-sign-in(); }
+        sign-in(e, p) => { root.acc-sign-in(e, p); }
+        sign-up(e, p) => { root.acc-sign-up(e, p); }
+        reset(e) => { root.acc-reset(e); }
+        sign-out => { root.acc-sign-out(); }
+        sync-now => { root.acc-sync-now(); }
+        pick-avatar => { root.acc-pick-avatar(); }
+        remove-avatar => { root.acc-remove-avatar(); }
+        set-name(n) => { root.acc-set-name(n); }
+        finished => { root.onboarding-finished(); }
+    }
 }

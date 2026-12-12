@@ -5,6 +5,7 @@ import { Palette, Layout, Type, Motion, Fmt, Fonts } from "theme.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Icons } from "icons.slint";
 import { IconButton, Button, Cover, Slider, NavItem, QueueItem, Icon, Scroll, ChoiceMenu } from "components.slint";
+import { AccountAvatar, AccountMenu } from "account.slint";
 
 // ---------- Сайдбар
 export component Sidebar inherits Rectangle {
@@ -27,6 +28,15 @@ export component Sidebar inherits Rectangle {
     callback unpin(int);         // индекс в pinned
     callback open-recent(int);   // индекс в recent
     callback update-check();
+    // аккаунт: кнопка внизу сайдбара и её меню
+    in property <string> acc-display-name;
+    in property <string> acc-email;
+    in property <string> acc-initial;
+    in property <image> acc-avatar;
+    in property <bool> acc-has-avatar: false;
+    callback open-account();
+    callback open-settings();
+    callback sign-out();
     // индекс закреплённого пункта, для которого открыто меню «Открепить»
     property <int> pin-index: -1;
     property <length> pin-x: 0px;
@@ -60,7 +70,6 @@ export component Sidebar inherits Rectangle {
         : root.page == 8 || root.page == 9 ? nav-artists.y
         : root.page == 7 ? nav-history.y
         : root.page == 15 ? nav-stats.y
-        : root.page == 4 || root.page == 14 ? nav-settings.y
         : -1px;
     property <bool> sel-shown: root.sel-y >= 0;
     // последняя позиция выбранного пункта: подложка гаснет на месте, когда выбран «чужой» экран
@@ -352,14 +361,68 @@ export component Sidebar inherits Rectangle {
         }
         if !root.compact && root.recent.length > 0 : Rectangle { height: 12px; }
 
-        nav-settings := NavItem {
-            own-highlight: false;
-            icon: Icons.settings;
-            label: @tr("Настройки");
-            selected: root.page == 4;
-            compact: root.compact;
-            clicked => { root.navigate(4); }
+        // кнопка аккаунта внизу: аватарка и имя (почта под ним); шестерёнка — сразу «Настройки»;
+        // клик по остальной части открывает меню. В компактном режиме — только аватарка.
+        acc-btn := Rectangle {
+            height: 44px;
+            border-radius: Layout.radius-s;
+            background: acc-ov.has-hover ? Palette.hover : transparent;
+            animate background { duration: Motion.hover; easing: linear; }
+            accessible-role: button;
+            accessible-label: @tr("Аккаунт");
+            accessible-action-default => { acc-menu.show(); }
+
+            // объявлен раньше содержимого: шестерёнка сверху перехватывает свой клик
+            acc-ov := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { acc-menu.show(); }
+            }
+            HorizontalLayout {
+                padding-left: root.compact ? 0px : 8px;
+                padding-right: root.compact ? 0px : 4px;
+                // 44 − 2×8 = 28: аватарка и шестерёнка (28 px) по центру по высоте, вровень с именем
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 10px;
+                alignment: root.compact ? center : stretch;
+                AccountAvatar {
+                    size: 28px;
+                    initial: root.acc-initial;
+                    avatar: root.acc-avatar;
+                    has-avatar: root.acc-has-avatar;
+                    bg: acc-ov.has-hover ? Palette.hover : Palette.canvas;
+                }
+                if !root.compact : VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text {
+                        text: root.acc-email == "" ? @tr("Войти") : (root.acc-display-name != "" ? root.acc-display-name : root.acc-email);
+                        color: Palette.text;
+                        font-size: Type.body;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                if !root.compact : IconButton {
+                    size: 28px;
+                    icon-size: 16px;
+                    icon: Icons.settings;
+                    label: @tr("Настройки");
+                    base: acc-ov.has-hover ? Palette.hover : Palette.canvas;
+                    clicked => { root.open-settings(); }
+                }
+            }
         }
+    }
+
+    // меню аккаунта над кнопкой внизу сайдбара
+    acc-menu := AccountMenu {
+        x: acc-btn.absolute-position.x - root.absolute-position.x;
+        y: acc-btn.absolute-position.y - root.absolute-position.y - self.height - 6px;
+        signed-in: root.acc-email != "";
+        open-account => { root.open-account(); }
+        open-settings => { root.open-settings(); }
+        sign-out => { root.sign-out(); }
     }
 
     // меню закреплённого пункта (правая кнопка): единственный пункт «Открепить»

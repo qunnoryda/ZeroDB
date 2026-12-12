@@ -28,6 +28,7 @@ mod lang;
 mod playback;
 mod playlists;
 mod account;
+mod onboarding;
 mod scrobble;
 mod search;
 mod services;
@@ -205,6 +206,10 @@ pub struct Presenter {
     smart: smart::SmartState,
     /// Последние статусы для пересборки строк при смене языка (presenter/lang.rs).
     lang: lang::LangState,
+    /// Аватарка аккаунта, которая уже загружена в окно: (путь, версия). Файл читается только при смене.
+    acc_avatar_key: Option<(Option<std::path::PathBuf>, u64)>,
+    /// Файл `onboarding.json` в папке данных; `None`, пока онбординг не запущен (presenter/onboarding.rs).
+    onboarding_path: Option<std::path::PathBuf>,
 }
 
 impl Presenter {
@@ -287,6 +292,8 @@ impl Presenter {
             adapters: adapters::AdaptersState::new(ui),
             eq: equalizer::EqState::new(ui),
             lang: lang::LangState::default(),
+            acc_avatar_key: None,
+            onboarding_path: None,
         };
         ui.set_lyrics_lines(ModelRc::from(p.lyrics_model.clone()));
         ui.set_tracks(ModelRc::from(p.tracks_model.clone()));
@@ -1649,8 +1656,14 @@ impl Presenter {
     pub fn on_cover_decoded(&mut self, d: Decoded) {
         let key_str = d.key.0.clone();
         let (targets, image, evicted) = self.artwork.complete(d);
+        // Сайдбар виден всегда, а строки списков сами перезапрашивают обложки при прокрутке:
+        // вытесненную обложку сайдбара запрашиваем сразу заново (их всего несколько).
+        let sidebar_evicted = evicted.iter().any(|t| matches!(t, Target::SidebarPinned(_) | Target::SidebarRecent(_)));
         for t in evicted {
             self.set_target_image(t, None);
+        }
+        if sidebar_evicted {
+            self.sidebar_request_covers();
         }
         let Some((img, avg)) = image else { return };
         for t in targets {
@@ -1816,6 +1829,9 @@ impl Presenter {
         }
         let rows = std::mem::take(&mut self.queue_rows);
         self.set_queue(rows);
+        // Сайдбар сам обложки не перезапрашивает: без этого после сворачивания (и при запуске,
+        // если окно успело побыть свёрнутым) пункты оставались без обложек.
+        self.sidebar_request_covers();
     }
 
     // ================================================================= альбом

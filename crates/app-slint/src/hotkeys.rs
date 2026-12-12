@@ -16,6 +16,8 @@ fn letter(code: KeyCode) -> Option<char> {
         KeyH => 'h', KeyI => 'i', KeyJ => 'j', KeyK => 'k', KeyL => 'l', KeyM => 'm', KeyN => 'n',
         KeyO => 'o', KeyP => 'p', KeyQ => 'q', KeyR => 'r', KeyS => 's', KeyT => 't', KeyU => 'u',
         KeyV => 'v', KeyW => 'w', KeyX => 'x', KeyY => 'y', KeyZ => 'z',
+        // Ctrl+, — «Настройки»: в русской раскладке на этой клавише «б»
+        Comma => ',',
         _ => return None,
     })
 }
@@ -70,7 +72,8 @@ mod tests {
         assert_eq!(latin_shortcut(&PhysicalKey::Code(KeyCode::KeyE), &ch("€"), ctrl | ModifiersState::ALT), None);
         // Не буквенная клавиша.
         assert_eq!(latin_shortcut(&PhysicalKey::Code(KeyCode::Digit1), &ch("1"), ctrl), None);
-        assert_eq!(latin_shortcut(&PhysicalKey::Code(KeyCode::Comma), &ch("б"), ctrl), None);
+        // Запятая (Ctrl+, — «Настройки») в русской раскладке — «б»: становится запятой.
+        assert_eq!(latin_shortcut(&PhysicalKey::Code(KeyCode::Comma), &ch("б"), ctrl).as_deref(), Some(","));
     }
 
     #[test]

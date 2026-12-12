@@ -1,0 +1,507 @@
+// Аккаунт ZeroDB в интерфейсе: затемнённое окно с карточкой (ModalOverlay), аватарка (AccountAvatar),
+// панель «Аккаунт» (AccountPanel) и всплывающее меню кнопки аккаунта в сайдбаре (AccountMenu).
+
+import { Palette, Layout, Type, Motion } from "theme.slint";
+import { Icons } from "icons.slint";
+import { IconButton, Button, FormField, CircleMask, Icon } from "components.slint";
+
+// Затемнённый фон на всё окно и карточка по центру. Клик мимо карточки и Esc — close().
+// Сам элемент — FocusScope: Esc доходит до него из любого поля внутри карточки.
+// Карточка не больше окна минус 48 px с каждой стороны; содержимое — дочерние элементы.
+export component ModalOverlay inherits FocusScope {
+    in property <length> card-width: 480px;
+    in property <length> card-height: 600px;
+    // высота карточки по содержимому (card-height не используется)
+    in property <bool> fit-content: false;
+    callback close();
+
+    // появление один раз при создании: затемнение проявляется, карточка съезжает снизу
+    property <bool> shown: false;
+    init => {
+        self.shown = true;
+        root.focus();
+    }
+
+    key-pressed(event) => {
+        if (event.text == Key.Escape) {
+            root.close();
+            return accept;
+        }
+        return reject;
+    }
+
+    // затемнение: чёрный с прозрачностью 55 %
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #000000;
+        opacity: root.shown ? 0.55 : 0;
+        animate opacity { duration: Motion.enter; easing: ease-out-quad; }
+    }
+    // клик по фону (вне карточки) закрывает окно
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.close(); }
+    }
+
+    card := Rectangle {
+        width: Math.max(0px, Math.min(root.card-width, root.width - 96px));
+        height: Math.max(0px, Math.min(root.fit-content ? content.preferred-height : root.card-height, root.height - 96px));
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2 + (root.shown ? 0px : Motion.enter-offset);
+        animate y { duration: Motion.enter; easing: ease-out-quint; }
+        opacity: root.shown ? 1 : 0;
+        animate opacity { duration: Motion.enter; easing: ease-out-quad; }
+        background: Palette.surface;
+        border-radius: Layout.radius-m;
+        border-width: 1px;
+        border-color: Palette.rule;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000050;
+
+        // перехватывает клики по карточке, чтобы они не дошли до фона и не закрыли окно
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+        }
+
+        // содержимое растягивается на всю карточку (у детей `parent` — сам оверлей, не карточка)
+        content := VerticalLayout {
+            @children
+        }
+
+        // поверх содержимого: кнопка «Закрыть» в правом верхнем углу
+        IconButton {
+            x: parent.width - self.width - 8px;
+            y: 8px;
+            icon: Icons.x;
+            label: @tr("Закрыть");
+            base: Palette.surface;
+            clicked => { root.close(); }
+        }
+    }
+}
+
+// Аватарка: фото (круг — CircleMask поверх квадрата; Slint не обрезает детей по радиусу),
+// либо заглавная буква имени на акцентном круге, либо значок пользователя, если имени нет.
+export component AccountAvatar inherits Rectangle {
+    // заглавная буква имени; пусто — вход не выполнен, показываем значок
+    in property <string> initial;
+    in property <image> avatar;
+    in property <bool> has-avatar: false;
+    in property <length> size: 40px;
+    // цвет под круглой маской: совпадает с фоном, на котором стоит аватар
+    in property <color> bg: Palette.canvas;
+
+    // размер задают min/max (Slint не допускает width вместе с min-width/max-width)
+    min-width: root.size;
+    max-width: root.size;
+    min-height: root.size;
+    max-height: root.size;
+    border-radius: root.size / 2;
+    background: root.has-avatar ? transparent : root.initial == "" ? Palette.pressed : Palette.accent;
+
+    if root.has-avatar : Image {
+        source: root.avatar;
+        width: root.size;
+        height: root.size;
+        image-fit: cover;
+    }
+    // маска с полем 2 px за краем круга: иначе снизу и по бокам видна тонкая линия края картинки
+    if root.has-avatar : CircleMask {
+        x: -2px;
+        y: -2px;
+        size: root.size;
+        inset: 2px;
+        bg: root.bg;
+    }
+    if !root.has-avatar && root.initial != "" : Text {
+        width: root.size;
+        height: root.size;
+        text: root.initial;
+        color: Palette.on-accent;
+        font-size: root.size * 0.42;
+        font-weight: Type.semibold;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if !root.has-avatar && root.initial == "" : Icon {
+        x: (root.size - self.width) / 2;
+        y: (root.size - self.height) / 2;
+        size: root.size * 0.5;
+        source: Icons.user;
+        colorize: Palette.secondary;
+    }
+}
+
+// Панель «Аккаунт» (содержимое карточки ModalOverlay). Состояния: вход; ожидание браузера; вошёл.
+export component AccountPanel inherits Rectangle {
+    in property <string> acc-email;
+    in property <string> acc-display-name;
+    in property <string> acc-initial;
+    in property <image> acc-avatar;
+    in property <bool> acc-has-avatar: false;
+    in property <bool> acc-busy: false;
+    in property <bool> acc-waiting-browser: false;
+    in property <string> acc-status-text;
+    in property <bool> acc-error: false;
+    in property <string> acc-sync-text;
+    in property <bool> acc-sync-busy: false;
+    in property <bool> acc-sync-error: false;
+    callback sign-in-with(int);      // 0 — Google, 1 — GitHub
+    callback cancel-sign-in();
+    callback sign-in(string, string);
+    callback sign-up(string, string);
+    callback reset(string);
+    callback sign-out();
+    callback sync-now();
+    callback pick-avatar();
+    callback remove-avatar();
+    callback set-name(string);
+
+    property <bool> signed-in: root.acc-email != "";
+    // заголовок и пояснение (в онбординге их показывает сам шаг) и внутренний отступ
+    in property <bool> show-header: true;
+    in property <length> inner-padding: 24px;
+
+    VerticalLayout {
+        padding: root.inner-padding;
+        alignment: start;
+        spacing: 12px;
+
+        // заголовок; справа оставлено место под кнопку «Закрыть» карточки
+        if root.show-header : HorizontalLayout {
+            padding-right: 40px;
+            Text {
+                text: @tr("Аккаунт ZeroDB");
+                color: Palette.text;
+                font-size: Type.h3;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // ----- вход: пояснение, вход через внешние сервисы, почта и пароль
+        if !root.signed-in && !root.acc-waiting-browser : VerticalLayout {
+            spacing: 8px;
+            if root.show-header : Text {
+                text: @tr("Войдите, чтобы плейлисты, избранное и история были одинаковыми на всех ваших устройствах. Аккаунт необязателен: без него всё работает как раньше.");
+                color: Palette.secondary;
+                font-size: Type.cap;
+                wrap: word-wrap;
+            }
+            Button {
+                text: @tr("Войти через Google");
+                kind: 1;
+                horizontal-stretch: 1;
+                enabled: !root.acc-busy;
+                clicked => { root.sign-in-with(0); }
+            }
+            Button {
+                text: @tr("Войти через GitHub");
+                kind: 1;
+                horizontal-stretch: 1;
+                enabled: !root.acc-busy;
+                clicked => { root.sign-in-with(1); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 16px;
+                    Rectangle {
+                        y: 8px;
+                        width: parent.width;
+                        height: 1px;
+                        background: Palette.rule;
+                    }
+                }
+                Text {
+                    text: @tr("или");
+                    color: Palette.secondary;
+                    font-size: Type.cap;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 16px;
+                    Rectangle {
+                        y: 8px;
+                        width: parent.width;
+                        height: 1px;
+                        background: Palette.rule;
+                    }
+                }
+            }
+            acc-mail := FormField {
+                horizontal-stretch: 1;
+                placeholder: @tr("Почта");
+            }
+            acc-pass := FormField {
+                horizontal-stretch: 1;
+                secret: true;
+                placeholder: @tr("Пароль");
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: @tr("Войти");
+                    kind: 0;
+                    horizontal-stretch: 1;
+                    enabled: !root.acc-busy;
+                    clicked => {
+                        root.sign-in(acc-mail.text, acc-pass.text);
+                        // пароль не остаётся в интерфейсе
+                        acc-pass.text = "";
+                    }
+                }
+                Button {
+                    text: @tr("Зарегистрироваться");
+                    kind: 1;
+                    horizontal-stretch: 1;
+                    enabled: !root.acc-busy;
+                    clicked => {
+                        root.sign-up(acc-mail.text, acc-pass.text);
+                        acc-pass.text = "";
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                Button {
+                    text: @tr("Забыли пароль?");
+                    kind: 2;
+                    enabled: !root.acc-busy;
+                    clicked => { root.reset(acc-mail.text); }
+                }
+            }
+        }
+
+        // ----- ждём ответа браузера после входа через Google или GitHub
+        if root.acc-waiting-browser && !root.signed-in : VerticalLayout {
+            spacing: 12px;
+            Text {
+                text: @tr("Завершите вход в открывшемся браузере…");
+                color: Palette.text;
+                font-size: Type.body;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                Button {
+                    text: @tr("Отмена");
+                    kind: 1;
+                    clicked => { root.cancel-sign-in(); }
+                }
+            }
+        }
+
+        // ----- вошёл: аватарка, имя, почта, синхронизация, выход
+        if root.signed-in : HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            AccountAvatar {
+                size: 96px;
+                initial: root.acc-initial;
+                avatar: root.acc-avatar;
+                has-avatar: root.acc-has-avatar;
+                bg: Palette.surface;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 8px;
+                Button {
+                    text: @tr("Сменить аватарку");
+                    kind: 1;
+                    horizontal-stretch: 1;
+                    enabled: !root.acc-busy;
+                    clicked => { root.pick-avatar(); }
+                }
+                if root.acc-has-avatar : Button {
+                    text: @tr("Убрать");
+                    kind: 2;
+                    horizontal-stretch: 1;
+                    enabled: !root.acc-busy;
+                    clicked => { root.remove-avatar(); }
+                }
+            }
+        }
+        if root.signed-in : HorizontalLayout {
+            spacing: 8px;
+            acc-name := FormField {
+                horizontal-stretch: 1;
+                placeholder: @tr("Имя");
+                init => { self.text = root.acc-display-name; }
+            }
+            Button {
+                text: @tr("Сохранить");
+                kind: 1;
+                enabled: !root.acc-busy;
+                clicked => { root.set-name(acc-name.text); }
+            }
+        }
+        if root.signed-in : Text {
+            text: root.acc-email;
+            color: Palette.secondary;
+            font-size: Type.body;
+            overflow: elide;
+        }
+        if root.signed-in : HorizontalLayout {
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.acc-sync-text;
+                color: root.acc-sync-error ? Palette.error : Palette.secondary;
+                font-size: Type.cap;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                accessible-role: text;
+                accessible-label: root.acc-sync-text;
+            }
+            Button {
+                text: @tr("Синхронизировать");
+                kind: 1;
+                enabled: !root.acc-sync-busy;
+                clicked => { root.sync-now(); }
+            }
+        }
+        if root.signed-in : Button {
+            text: @tr("Выйти из аккаунта");
+            kind: 2;
+            enabled: !root.acc-busy;
+            clicked => { root.sign-out(); }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        // итог последнего действия (ошибка — акцентным цветом)
+        if root.acc-status-text != "" : Text {
+            text: root.acc-status-text;
+            color: root.acc-error ? Palette.error : Palette.secondary;
+            font-size: Type.body;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: root.acc-status-text;
+        }
+    }
+}
+
+// Строка меню аккаунта 36 px: значок, подпись, необязательная подсказка справа.
+component AccountMenuRow inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <string> hint;
+    callback clicked();
+
+    height: 36px;
+    border-radius: Layout.radius-s;
+    background: ta.has-hover ? Palette.hover : transparent;
+    animate background { duration: Motion.hover; easing: linear; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        alignment: stretch;
+        Icon {
+            source: root.icon;
+            colorize: Palette.secondary;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: Palette.text;
+            font-size: Type.body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.hint != "" : Text {
+            text: root.hint;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Всплывающее меню кнопки аккаунта в сайдбаре: «Аккаунт», «Настройки», «Выйти» (или «Войти»).
+export component AccountMenu inherits PopupWindow {
+    in property <bool> signed-in: false;
+    callback open-account();
+    callback open-settings();
+    callback sign-out();
+
+    width: 232px;
+    // три строки по 36 px, разделитель 9 px, отступы 4 px сверху и снизу
+    height: 3 * 36px + 9px + 8px;
+
+    Rectangle {
+        background: Palette.surface;
+        border-width: 1px;
+        border-color: Palette.rule;
+        border-radius: Layout.radius-m;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000030;
+
+        VerticalLayout {
+            padding: 4px;
+            AccountMenuRow {
+                icon: Icons.user;
+                label: @tr("Аккаунт");
+                clicked => {
+                    root.open-account();
+                    root.close();
+                }
+            }
+            AccountMenuRow {
+                icon: Icons.settings;
+                label: @tr("Настройки");
+                hint: "Ctrl+,";
+                clicked => {
+                    root.open-settings();
+                    root.close();
+                }
+            }
+            Rectangle {
+                height: 9px;
+                Rectangle {
+                    x: 8px;
+                    y: 4px;
+                    width: parent.width - 16px;
+                    height: 1px;
+                    background: Palette.rule;
+                }
+            }
+            if root.signed-in : AccountMenuRow {
+                icon: Icons.log-out;
+                label: @tr("Выйти");
+                clicked => {
+                    root.sign-out();
+                    root.close();
+                }
+            }
+            if !root.signed-in : AccountMenuRow {
+                icon: Icons.user;
+                label: @tr("Войти");
+                clicked => {
+                    root.open-account();
+                    root.close();
+                }
+            }
+        }
+    }
+}

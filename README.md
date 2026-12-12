@@ -93,6 +93,10 @@ pwsh -File tools/build-installer.ps1    # собрать установщик в
 - **[qunnoryda](https://github.com/qunnoryda)** — автор идеи, владелец проекта, решения по функциям и дизайну.
 - **[Claude](https://claude.ai)** (Anthropic) — соавтор: код, тесты, установщик, документация.
 
+## Конфиденциальность
+
+Аккаунт ZeroDB необязателен. Что хранится в облаке и как удалить данные — [Политика конфиденциальности](PRIVACY.md) ([Privacy Policy](PRIVACY.md#zerodb-privacy-policy)). Условия — [Условия использования](TERMS.md) ([Terms of Service](TERMS.md#zerodb-terms-of-service)).
+
 ## Лицензия
 
 [GNU GPL v3.0 или новее](LICENSE). В `vendor/` лежат пропатченные копии крейтов symphonia (см. [`vendor/PATCHES.md`](vendor/PATCHES.md)) под их собственной лицензией.

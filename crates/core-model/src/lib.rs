@@ -1108,6 +1108,34 @@ pub enum AccountCommand {
     SignOut,
     /// Синхронизировать коллекцию сейчас (не дожидаясь очередного раза).
     SyncNow,
+    /// Вход через внешний сервис (Google, GitHub): ядро открывает браузер и ждёт ответа
+    /// на локальном адресе; итог придёт в `CoreEvent::Account`.
+    SignInWith { provider: OAuthProvider },
+    /// Отменить ожидание входа через браузер.
+    CancelSignIn,
+    /// Новая аватарка из файла (ядро уменьшает картинку и загружает в облако).
+    SetAvatar { path: std::path::PathBuf },
+    /// Убрать аватарку.
+    RemoveAvatar,
+    /// Имя, которое видно в меню аккаунта.
+    SetDisplayName { name: String },
+}
+
+/// Внешний сервис входа (Supabase OAuth).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OAuthProvider {
+    Google,
+    GitHub,
+}
+
+impl OAuthProvider {
+    /// Имя провайдера в Supabase Auth (`/authorize?provider=…`).
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Google => "google",
+            Self::GitHub => "github",
+        }
+    }
 }
 
 impl std::fmt::Debug for AccountCommand {
@@ -1122,6 +1150,11 @@ impl std::fmt::Debug for AccountCommand {
             Self::ResetPassword { email } => f.debug_struct("ResetPassword").field("email", email).finish(),
             Self::SignOut => f.write_str("SignOut"),
             Self::SyncNow => f.write_str("SyncNow"),
+            Self::SignInWith { provider } => f.debug_struct("SignInWith").field("provider", provider).finish(),
+            Self::CancelSignIn => f.write_str("CancelSignIn"),
+            Self::SetAvatar { path } => f.debug_struct("SetAvatar").field("path", path).finish(),
+            Self::RemoveAvatar => f.write_str("RemoveAvatar"),
+            Self::SetDisplayName { name } => f.debug_struct("SetDisplayName").field("name", name).finish(),
         }
     }
 }
@@ -1139,6 +1172,15 @@ pub struct AccountStatus {
     pub error: bool,
     /// Синхронизация коллекции.
     pub sync: SyncStatus,
+    /// Имя для меню аккаунта: заданное пользователем, из профиля Google/GitHub или часть почты
+    /// до `@`. Пусто — вход не выполнен.
+    pub display_name: String,
+    /// Аватарка: локальная копия в папке данных (`account/avatar.png`); `None` — нет аватарки.
+    pub avatar: Option<std::path::PathBuf>,
+    /// Меняется при каждой новой аватарке (путь тот же, содержимое другое): UI перечитывает файл.
+    pub avatar_rev: u64,
+    /// Открыт браузер для входа через Google/GitHub, ядро ждёт ответа.
+    pub waiting_browser: bool,
 }
 
 /// Состояние синхронизации коллекции (плейлисты, избранное, история).
