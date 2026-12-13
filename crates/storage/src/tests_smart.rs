@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::stats::MIN_COUNTED_LISTEN_MS;
-use core_model::{SmartPlaylist, SmartRule, SmartSort};
+use crate::playlists::NewPlaylistItem;
+use core_model::{PlaylistKind, RecordingId, SmartPlaylist, SmartRule, SmartSort};
 use rusqlite::params;
 
 const DAY: i64 = 86_400_000;
@@ -212,6 +213,63 @@ fn random_sort_keeps_every_matching_track() {
     let mut got = titles(&db, &pl);
     got.sort();
     assert_eq!(got, ["Alpha", "Charlie", "Echo"]);
+}
+
+/// Сетевая запись с кандидатом Jamendo (без жанра и года, как у онлайн-трека).
+fn online(db: &mut Db, title: &str, artist: &str, external: &str) -> i64 {
+    let rec = crate::remote::NewRemoteRecording {
+        title: title.into(),
+        artist: artist.into(),
+        album: String::new(),
+        version_tag: String::new(),
+        duration_ms: Some(200_000),
+        isrc: None,
+        origin: "remote:jamendo".into(),
+    };
+    let cand = crate::remote::NewRemoteCandidate {
+        provider_key: "jamendo".into(),
+        provider_name: "Jamendo".into(),
+        external_id: external.into(),
+        origin: "remote:jamendo".into(),
+        codec: None,
+        bitrate_kbps: None,
+        license_url: None,
+        license_label: None,
+        download_allowed: false,
+        stream_allowed: true,
+        external_url: None,
+    };
+    db.promote_remote(None, Some(&rec), &[cand]).unwrap().recording_id.0
+}
+
+#[test]
+fn smart_rules_take_online_tracks_only_from_collection() {
+    let (mut db, _) = library();
+    // В избранном: попадает под правило по исполнителю.
+    let fav = online(&mut db, "Online Hit", "Queen", "h1");
+    db.set_favorite(RecordingId(fav), true).unwrap();
+    // В плейлисте: тоже попадает.
+    let pl_id = db.create_playlist("Mix", PlaylistKind::Manual, None).unwrap();
+    let in_list = online(&mut db, "Online B-side", "Queen", "h2");
+    db.add_playlist_items(
+        pl_id,
+        &[NewPlaylistItem { recording_id: RecordingId(in_list), preferred_candidate_id: None, source_key: None, raw_import_ref: None }],
+    )
+    .unwrap();
+    // Только закеширована/сыграна: не попадает.
+    let stranger = online(&mut db, "Stranger", "Queen", "h3");
+    db.append_history_full(RecordingId(stranger), None, 1_000, LONG, true).unwrap();
+
+    let by_artist = playlist(vec![SmartRule::Artist { contains: "queen".into() }]);
+    // Сортировка по названию: Alpha, Charlie (локальные) и два сетевых из коллекции.
+    assert_eq!(titles(&db, &by_artist), ["Alpha", "Charlie", "Online B-side", "Online Hit"]);
+    // Жанр у сетевых записей пустой: правило по жанру их не пропускает.
+    let rock = playlist(vec![SmartRule::Genre { contains: "rock".into() }]);
+    assert!(!titles(&db, &rock).iter().any(|t| t.starts_with("Online")));
+    // Источник сетевого трека виден в строке (как у избранного).
+    let rows = db.smart_tracks(&by_artist, NOW).unwrap();
+    assert_eq!(rows[2].source.as_deref(), Some("Jamendo"));
+    assert_eq!(rows[0].source, None);
 }
 
 #[test]

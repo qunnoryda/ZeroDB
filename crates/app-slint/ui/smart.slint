@@ -70,19 +70,21 @@ component SmartTile inherits Rectangle {
     in property <int> enter-index: 0;
     callback clicked();
 
-    border-radius: Layout.radius-s;
+    border-radius: Layout.radius-l;
     background: ta.has-hover ? Palette.hover : Palette.surface;
     animate background { duration: Motion.hover; easing: linear; }
-    border-width: 1px;
-    border-color: ta.has-hover ? Palette.outline : Palette.rule;
-    animate border-color { duration: Motion.hover; easing: ease-out-quad; }
-    // плитки появляются лесенкой при открытии экрана
+    // плитки появляются лесенкой при открытии экрана: проявление и выезд снизу (содержимое — в VerticalLayout)
     opacity: Motion.entering ? 0 : 1;
     animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: button;
     accessible-label: root.data.name;
 
     VerticalLayout {
+        // раскладка плитки не трогаем снаружи: сдвиг — внутреннему слою
+        width: parent.width;
+        height: parent.height;
+        y: Motion.entering ? Motion.enter-offset : 0px;
+        animate y { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
         padding: 10px;
         padding-left: 14px;
         padding-right: 14px;
@@ -131,6 +133,7 @@ export component SmartStrip inherits Rectangle {
                 color: Palette.text;
                 font-size: Type.h3;
                 font-weight: Type.semibold;
+                letter-spacing: Type.track-title;
                 vertical-alignment: center;
             }
             Text {
@@ -335,6 +338,7 @@ export component SmartEditorDialog inherits DialogFrame {
             color: Palette.text;
             font-size: Type.h3;
             font-weight: Type.semibold;
+            letter-spacing: Type.track-title;
         }
         Text {
             text: @tr("Треки подбираются заново при каждом открытии плейлиста.");
@@ -402,7 +406,7 @@ export component SmartEditorDialog inherits DialogFrame {
                 }
                 Rectangle {
                     horizontal-stretch: 1;
-                    border-radius: Layout.radius-s;
+                    border-radius: self.height / 2;
                     background: Palette.surface;
                     border-width: value-input.has-focus ? 2px : 1px;
                     border-color: value-input.has-focus ? Palette.accent : Palette.outline;
@@ -430,7 +434,7 @@ export component SmartEditorDialog inherits DialogFrame {
                 }
                 if rule.kind == 1 : Rectangle {
                     width: 120px;
-                    border-radius: Layout.radius-s;
+                    border-radius: self.height / 2;
                     background: Palette.surface;
                     border-width: value2-input.has-focus ? 2px : 1px;
                     border-color: value2-input.has-focus ? Palette.accent : Palette.outline;

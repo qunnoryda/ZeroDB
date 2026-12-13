@@ -16,9 +16,10 @@ component OnboardingThemeCard inherits Rectangle {
 
     width: 168px;
     height: 112px;
-    border-radius: Layout.radius-m;
+    // карточка: крупное скругление, без тени; выбранная — акцентная рамка
+    border-radius: Layout.radius-l;
     border-width: root.current == root.value ? 2px : 1px;
-    border-color: root.current == root.value ? Palette.accent : (area.has-hover ? Palette.outline : Palette.rule);
+    border-color: root.current == root.value ? Palette.accent : (area.has-hover ? Palette.outline : Palette.hairline);
     animate border-color { duration: Motion.pop; easing: ease-out-quad; }
     animate background { duration: Motion.hover; easing: linear; }
     background: area.has-hover ? Palette.hover : Palette.surface;
@@ -32,30 +33,30 @@ component OnboardingThemeCard inherits Rectangle {
 
         Rectangle {
             height: 72px;
-            border-radius: 4px;
+            border-radius: Layout.radius-s;
             clip: true;
-            background: root.value == 2 ? #181A19 : #F6F4EF;
+            background: root.value == 2 ? #1D1D1F : #F5F5F7;
             Rectangle {
                 x: 12px;
                 y: 12px;
                 width: parent.width - 24px;
                 height: parent.height - 24px;
-                border-radius: 4px;
-                background: root.value == 2 ? #232624 : #FFFFFF;
+                border-radius: Layout.radius-s;
+                background: root.value == 2 ? #272729 : #FFFFFF;
             }
             if root.value == 0 : Rectangle {
                 x: parent.width / 2;
                 width: parent.width / 2;
                 height: parent.height;
-                background: #232624;
+                background: #272729;
             }
             if root.value == 0 : Rectangle {
                 x: parent.width / 2 + 12px;
                 y: 12px;
                 width: parent.width / 2 - 24px;
                 height: parent.height - 24px;
-                border-radius: 4px;
-                background: #232624;
+                border-radius: Layout.radius-s;
+                background: #272729;
             }
         }
         Text {
@@ -121,6 +122,9 @@ export component Onboarding inherits Rectangle {
     property <int> step-dir: 1;
     // true на один кадр после смены шага: новый шаг мгновенно прозрачен и сдвинут, затем выезжает
     property <bool> stepping: false;
+    // становится true сразу после создания окна: приветствие (заголовок и кнопки) выезжает снизу один раз
+    property <bool> booted: false;
+    init => { self.booted = true; }
 
     function go(n: int) {
         root.step-dir = n > root.step ? 1 : -1;
@@ -149,16 +153,17 @@ export component Onboarding inherits Rectangle {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         background: Palette.surface;
-        border-radius: Layout.radius-m;
+        // крупное окно: радиус 18, волосяная граница и мягкая тень всплывающего окна
+        border-radius: Layout.radius-l;
         border-width: 1px;
-        border-color: Palette.rule;
+        border-color: Palette.hairline;
         drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000050;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000026;
 
         VerticalLayout {
-            padding: 32px;
-            spacing: 20px;
+            padding: 40px;
+            spacing: 24px;
 
             // индикатор шагов: три полоски, текущая — акцентом
             HorizontalLayout {
@@ -193,12 +198,21 @@ export component Onboarding inherits Rectangle {
                         height: parent.height;
                         spacing: 12px;
 
-                        Text {
-                            text: @tr("Добро пожаловать в ZeroDB");
-                            color: Palette.text;
-                            font-size: Type.h2;
-                            font-weight: Type.semibold;
-                            overflow: elide;
+                        // заголовок выезжает снизу при открытии мастера (обёртка: у элемента раскладки нельзя задать y)
+                        Rectangle {
+                            height: welcome-title.preferred-height;
+                            welcome-title := Text {
+                                width: parent.width;
+                                height: self.preferred-height;
+                                y: root.booted ? 0px : Motion.enter-offset;
+                                animate y { duration: Motion.enter; easing: ease-out-quint; }
+                                text: @tr("Добро пожаловать в ZeroDB");
+                                color: Palette.text;
+                                font-size: Type.display;
+                                font-weight: Type.semibold;
+                                letter-spacing: Type.track-display;
+                                wrap: word-wrap;
+                            }
                         }
                         Text {
                             text: @tr("Настроим плеер за минуту. Всё это потом можно поменять в настройках (Ctrl+,).");
@@ -293,13 +307,18 @@ export component Onboarding inherits Rectangle {
                         spacing: 12px;
 
                         Text {
+                            opacity: root.stepping ? 0 : 1;
+                            animate opacity { duration: root.stepping ? 0ms : Motion.enter; delay: root.stepping ? 0ms : Motion.section(0); easing: ease-out-quad; }
                             text: @tr("Где ваша музыка?");
                             color: Palette.text;
-                            font-size: Type.h2;
+                            font-size: Type.h1;
                             font-weight: Type.semibold;
+                            letter-spacing: Type.track-display;
                             overflow: elide;
                         }
                         Text {
+                            opacity: root.stepping ? 0 : 1;
+                            animate opacity { duration: root.stepping ? 0ms : Motion.enter; delay: root.stepping ? 0ms : Motion.section(1); easing: ease-out-quad; }
                             text: @tr("Укажите папки, где лежат ваши песни. Приложение найдёт в них всё и будет следить за изменениями.");
                             color: Palette.secondary;
                             font-size: Type.body;
@@ -310,7 +329,7 @@ export component Onboarding inherits Rectangle {
                             border-radius: Layout.radius-s;
                             background: Palette.surface;
                             border-width: 1px;
-                            border-color: Palette.rule;
+                            border-color: Palette.hairline;
                             HorizontalLayout {
                                 padding-left: 12px;
                                 padding-right: 4px;
@@ -369,6 +388,8 @@ export component Onboarding inherits Rectangle {
                         }
                         Rectangle { height: 8px; }
                         HorizontalLayout {
+                            opacity: root.stepping ? 0 : 1;
+                            animate opacity { duration: root.stepping ? 0ms : Motion.enter; delay: root.stepping ? 0ms : Motion.section(3); easing: ease-out-quad; }
                             spacing: 16px;
                             VerticalLayout {
                                 horizontal-stretch: 1;
@@ -416,19 +437,26 @@ export component Onboarding inherits Rectangle {
                         spacing: 12px;
 
                         Text {
+                            opacity: root.stepping ? 0 : 1;
+                            animate opacity { duration: root.stepping ? 0ms : Motion.enter; delay: root.stepping ? 0ms : Motion.section(0); easing: ease-out-quad; }
                             text: @tr("Аккаунт ZeroDB");
                             color: Palette.text;
-                            font-size: Type.h2;
+                            font-size: Type.h1;
                             font-weight: Type.semibold;
+                            letter-spacing: Type.track-display;
                             overflow: elide;
                         }
                         Text {
+                            opacity: root.stepping ? 0 : 1;
+                            animate opacity { duration: root.stepping ? 0ms : Motion.enter; delay: root.stepping ? 0ms : Motion.section(1); easing: ease-out-quad; }
                             text: @tr("Аккаунт необязателен. С ним плейлисты, избранное и история одинаковы на всех ваших устройствах.");
                             color: Palette.secondary;
                             font-size: Type.body;
                             wrap: word-wrap;
                         }
                         AccountPanel {
+                            opacity: root.stepping ? 0 : 1;
+                            animate opacity { duration: root.stepping ? 0ms : Motion.enter; delay: root.stepping ? 0ms : Motion.section(2); easing: ease-out-quad; }
                             show-header: false;
                             inner-padding: 0px;
                             width: parent.width;
@@ -460,9 +488,15 @@ export component Onboarding inherits Rectangle {
                 }
             }
 
-            // нижняя строка: пропуск слева, «Назад» и «Далее» справа
-            HorizontalLayout {
+            // нижняя строка: пропуск слева, «Назад» и «Далее» справа; при открытии выезжает снизу после заголовка
+            Rectangle {
+                height: nav.preferred-height;
+                nav := HorizontalLayout {
                 spacing: 8px;
+                width: parent.width;
+                height: parent.height;
+                y: root.booted ? 0px : Motion.rise-offset;
+                animate y { duration: Motion.slide; delay: Motion.section(1); easing: ease-out-quint; }
                 Button {
                     text: @tr("Пропустить настройку");
                     kind: 2;
@@ -486,6 +520,7 @@ export component Onboarding inherits Rectangle {
                         }
                     }
                 }
+            }
             }
         }
     }

@@ -246,6 +246,7 @@ fn main() -> anyhow::Result<()> {
     });
     let mut presenter = Presenter::new(&ui, core.clone(), CoverStore::new(&covers_dir)?, artwork::Artwork::new(deliver));
     presenter.load_sidebar(dir.join("sidebar.json"));
+    presenter.load_search_history(dir.join("search_history.json"));
     // первоначальная настройка: открывается один раз (флаг в onboarding.json)
     presenter.start_onboarding(dir.join("onboarding.json"));
     PRESENTER.with(|c| *c.borrow_mut() = Some(presenter));
@@ -394,6 +395,9 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_play_search_result(|i| with_presenter(move |p| p.play_search_result(i as usize)));
     ui.on_play_all(|shuffle| with_presenter(move |p| p.play_all(shuffle)));
     ui.on_play_album(|shuffle| with_presenter(move |p| p.play_album(shuffle)));
+    // меню альбома (плитка «Альбомы», страница исполнителя): индекс в списке альбомов фонотеки
+    ui.on_album_play_at(|i, shuffle| with_presenter(move |p| p.play_album_at(i as usize, shuffle)));
+    ui.on_album_queue_at(|i, next| with_presenter(move |p| p.queue_album_at(i as usize, next)));
     ui.on_enqueue_track(|id| {
         send(UiCommand::EnqueueRecording { recording_id: RecordingId(id as i64), candidate_id: None, mode: EnqueueMode::AppendEnd })
     });
@@ -406,6 +410,7 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_request_track_cover(|i| with_presenter(move |p| p.request_track_cover(i as usize)));
     ui.on_request_album_cover(|i| with_presenter(move |p| p.request_album_cover(i as usize)));
     ui.on_play_favorite(|i| with_presenter(move |p| p.play_favorite(i as usize)));
+    ui.on_move_favorite(|from, to| with_presenter(move |p| p.move_favorite(from, to)));
     // Адаптеры и аккаунты
     ui.on_adapter_install_requested(|| {
         let picked = rfd::FileDialog::new()
@@ -601,9 +606,13 @@ fn wire_callbacks(ui: &AppWindow) {
     pin.on_toggle_track(|id| with_presenter(move |p| p.toggle_pin_track(i64::from(id))));
     pin.on_toggle_playlist(|id| with_presenter(move |p| p.toggle_pin_playlist(i64::from(id))));
     pin.on_toggle_album(|| with_presenter(|p| p.toggle_pin_album()));
+    // меню альбома на плитке: индекс в списке альбомов фонотеки (albums)
+    pin.on_album_pinned_at(|i, _revision| pin_query(move |p| p.is_album_pinned_at(i as usize)));
+    pin.on_toggle_album_at(|i| with_presenter(move |p| p.toggle_pin_album_at(i as usize)));
     ui.on_open_pinned(|i| with_presenter(move |p| p.open_pinned(i as usize)));
     ui.on_unpin(|i| with_presenter(move |p| p.unpin(i as usize)));
     ui.on_open_recent(|i| with_presenter(move |p| p.open_recent(i as usize)));
+    ui.on_sidebar_section_collapsed(|s, c| with_presenter(move |p| p.sidebar_section_collapsed(s, c)));
     // Текст песни: смещение, меню «⋯», «Свой текст» (состояние и подписи — в Rust)
     let lyrics = ui.global::<LyricsActions>();
     lyrics.on_offset_step(|ms| with_presenter(move |p| p.lyrics_offset_step(ms)));
@@ -677,6 +686,8 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_svc_import_from_link(|l| with_presenter(move |p| p.svc_import_start(l.to_string())));
     // ---------- поиск, загрузки, ожидание
     ui.on_search_filter_changed(|f| with_presenter(move |p| p.search_filter_changed(f)));
+    ui.global::<SearchHistory>().on_remove(|q| with_presenter(move |p| p.search_history_remove(&q)));
+    ui.global::<SearchHistory>().on_clear(|| with_presenter(|p| p.search_history_clear()));
     ui.on_search_toggle_copies(|i| with_presenter(move |p| p.search_toggle_copies(i as usize)));
     ui.on_search_copy_action(|i, a| with_presenter(move |p| p.search_copy_action(i as usize, a)));
     ui.on_search_retry(|| with_presenter(|p| p.search_retry()));
@@ -739,6 +750,7 @@ fn wire_callbacks(ui: &AppWindow) {
     });
     ui.on_delete_playlist(|id| with_presenter(move |p| p.delete_playlist(id)));
     ui.on_play_playlist(|shuffle| with_presenter(move |p| p.play_playlist(shuffle)));
+    ui.on_play_playlist_id(|id, s| with_presenter(move |p| p.play_playlist_id(id, s)));
     ui.on_play_playlist_item(|i| with_presenter(move |p| p.play_playlist_item(i)));
     ui.on_remove_playlist_item(|i| with_presenter(move |p| p.remove_playlist_item(i)));
     ui.on_move_playlist_item(|from, to| with_presenter(move |p| p.move_playlist_item(from, to)));

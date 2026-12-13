@@ -733,6 +733,8 @@ pub enum LibraryCommand {
     SetFavorite { recording_id: RecordingId, favorite: bool },
     /// Запросить избранное (от новых добавлений к старым).
     ListFavorites,
+    /// Переставить запись в «Избранном» на позицию `new_index` (после переноса мышью).
+    MoveFavorite { recording_id: RecordingId, new_index: usize },
     /// Запросить последние `limit` прослушиваний (сначала новые).
     ListHistory { limit: u32 },
     /// Очистить историю прослушиваний; избранное не меняется.

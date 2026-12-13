@@ -59,6 +59,8 @@ pub enum Target {
     /// Сайдбар: обложка закреплённого и недавнего пункта (64 px, показывается 24 px).
     SidebarPinned(usize),
     SidebarRecent(usize),
+    /// Панель «Сейчас играет»: фото исполнителя текущего трека (256 px, показывается 48 px).
+    NowArtist,
 }
 
 pub type Key = (String, u16);
@@ -235,4 +237,83 @@ fn average(rgba: &[u8]) -> u32 {
         return 0;
     }
     (((r / n) as u32) << 16) | (((g / n) as u32) << 8) | (b / n) as u32
+}
+
+/// Скругление углов прямо в пикселях: углы становятся прозрачными (со сглаживанием края).
+/// Software-рендерер Slint не обрезает картинку по `border-radius`, а маска цветом фона на
+/// полупрозрачном «стекле» (размытая обложка под вуалью) видна тёмными уголками.
+/// `frac` — радиус в долях стороны квадрата (0.5 — круг). Картинка сначала обрезается до квадрата
+/// по центру (как `image-fit: cover`). Без пикселей в памяти — возвращается как есть.
+pub fn rounded(img: &Image, frac: f32) -> Image {
+    let Some(src) = img.to_rgba8() else { return img.clone() };
+    let (w, h) = (src.width() as usize, src.height() as usize);
+    if w == 0 || h == 0 {
+        return img.clone();
+    }
+    let side = w.min(h);
+    let (ox, oy) = ((w - side) / 2, (h - side) / 2);
+    let bytes = round_square(src.as_bytes(), w, ox, oy, side, frac);
+    Image::from_rgba8(SharedPixelBuffer::clone_from_slice(&bytes, side as u32, side as u32))
+}
+
+/// Квадрат `side`×`side` из RGBA-картинки шириной `w` со сдвигом (`ox`, `oy`), углы — прозрачные.
+fn round_square(px: &[u8], w: usize, ox: usize, oy: usize, side: usize, frac: f32) -> Vec<u8> {
+    let r = (side as f32 * frac.clamp(0.0, 0.5)).max(0.0);
+    let mut out = Vec::with_capacity(side * side * 4);
+    for y in 0..side {
+        for x in 0..side {
+            let i = ((oy + y) * w + ox + x) * 4;
+            let mut p = [px[i], px[i + 1], px[i + 2], px[i + 3]];
+            let cov = corner_coverage(x as f32 + 0.5, y as f32 + 0.5, side as f32, r);
+            if cov < 1.0 {
+                p[3] = (p[3] as f32 * cov).round() as u8;
+            }
+            out.extend_from_slice(&p);
+        }
+    }
+    out
+}
+
+/// Доля пикселя (центр `cx`, `cy`) внутри скруглённого квадрата: 1 внутри, 0 снаружи, край — 1 px сглаживания.
+fn corner_coverage(cx: f32, cy: f32, side: f32, r: f32) -> f32 {
+    if r <= 0.0 {
+        return 1.0;
+    }
+    let dx = if cx < r { r - cx } else if cx > side - r { cx - (side - r) } else { return 1.0 };
+    let dy = if cy < r { r - cy } else if cy > side - r { cy - (side - r) } else { return 1.0 };
+    let d = (dx * dx + dy * dy).sqrt();
+    (r - d + 0.5).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod round_tests {
+    use super::*;
+
+    #[test]
+    fn corners_transparent_center_opaque() {
+        let side = 40;
+        let px = vec![255u8; side * side * 4];
+        let out = round_square(&px, side, 0, 0, side, 0.25);
+        let a = |x: usize, y: usize| out[(y * side + x) * 4 + 3];
+        assert_eq!(a(0, 0), 0);
+        assert_eq!(a(side - 1, side - 1), 0);
+        assert_eq!(a(side / 2, side / 2), 255);
+        assert_eq!(a(side / 2, 0), 255);
+    }
+
+    #[test]
+    fn crops_to_center_square() {
+        // 4×2 → 2×2 из середины
+        let mut px = vec![0u8; 4 * 2 * 4];
+        for y in 0..2 {
+            for x in 0..4 {
+                px[(y * 4 + x) * 4] = x as u8;
+                px[(y * 4 + x) * 4 + 3] = 255;
+            }
+        }
+        let out = round_square(&px, 4, 1, 0, 2, 0.0);
+        assert_eq!(out.len(), 2 * 2 * 4);
+        assert_eq!(out[0], 1);
+        assert_eq!(out[4], 2);
+    }
 }

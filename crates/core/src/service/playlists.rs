@@ -61,6 +61,19 @@ pub(super) struct PlaylistState {
     pub(super) refresh: Option<PlaylistRefresh>,
     /// Идущее «Скачать всё».
     pub(super) download: Option<PlaylistDownload>,
+    /// Плейлист, из которого собрана текущая очередь (сбрасывается при любой другой смене очереди).
+    pub(super) context: Option<PlaylistContext>,
+}
+
+/// Очередь собрана из плейлиста: вхождение очереди → элемент плейлиста.
+pub(super) struct PlaylistContext {
+    pub(super) playlist_id: PlaylistId,
+    pub(super) items: HashMap<QueueEntryId, PlaylistItemId>,
+}
+
+/// Ключ `kv_settings` с элементом, на котором остановился плейлист (пустое значение — «нет»).
+fn resume_key(id: PlaylistId) -> String {
+    format!("playlist.resume.{}", id.0)
 }
 
 /// «Скачать всё»: кандидаты, чьих загрузок ещё ждём.
@@ -173,6 +186,10 @@ impl Core {
                 Ok(()) => {
                     if self.playlists.open == Some(playlist_id) {
                         self.playlists.open = None;
+                    }
+                    self.save_resume(playlist_id, None);
+                    if self.playlists.context.as_ref().is_some_and(|c| c.playlist_id == playlist_id) {
+                        self.playlists.context = None;
                     }
                     self.emit_playlist(PlaylistEvent::Deleted { playlist_id });
                     self.send_playlists();
@@ -571,14 +588,25 @@ impl Core {
         if playable.is_empty() {
             return self.error(tr("В плейлисте нет треков, которые можно сыграть"));
         }
+        // Без явного элемента и без перемешивания — продолжаем с того трека, на котором остановились.
+        let start_item = start_item.or_else(|| {
+            if shuffle {
+                return None;
+            }
+            self.resume_item(id).filter(|item| playable.iter().any(|t| t.item_id == *item))
+        });
         self.handle_ui(UiCommand::ClearQueue { keep_active: false });
         let mut start = None;
+        let mut items = HashMap::new();
         for t in &playable {
             let entry = self.queue.append(t.recording_id, t.candidate_id);
+            items.insert(entry, t.item_id);
             if start_item == Some(t.item_id) {
                 start = Some(entry);
             }
         }
+        // Заполняем после ClearQueue, который сбрасывает контекст.
+        self.playlists.context = Some(PlaylistContext { playlist_id: id, items });
         self.queue.set_shuffle(shuffle);
         let start = start.or_else(|| {
             let entries = self.queue.entries();
@@ -590,6 +618,37 @@ impl Core {
             self.play_entry(entry);
         }
         self.playback_changed();
+    }
+
+    /// Элемент, на котором плейлист остановился в прошлый раз (`playlist.resume.<id>`).
+    pub(super) fn resume_item(&self, id: PlaylistId) -> Option<PlaylistItemId> {
+        let value = self.db.get_setting(&resume_key(id)).ok().flatten()?;
+        value.parse::<i64>().ok().map(PlaylistItemId)
+    }
+
+    /// Запоминает (или стирает, если `item` = None) элемент, с которого продолжить плейлист.
+    pub(super) fn save_resume(&self, id: PlaylistId, item: Option<PlaylistItemId>) {
+        let value = item.map(|i| i.0.to_string()).unwrap_or_default();
+        if let Err(e) = self.db.set_setting(&resume_key(id), &value) {
+            log::warn!("позиция плейлиста не сохранена: {e}");
+        }
+    }
+
+    /// Начат трек очереди: если он из плейлиста — запоминаем элемент.
+    pub(super) fn note_playlist_track(&self, entry: QueueEntryId) {
+        let Some(ctx) = &self.playlists.context else { return };
+        if let Some(item) = ctx.items.get(&entry) {
+            self.save_resume(ctx.playlist_id, Some(*item));
+        }
+    }
+
+    /// Очередь доиграла до конца естественно: активный трек был из плейлиста — начинать с начала в следующий раз.
+    pub(super) fn finish_playlist_context(&self) {
+        let Some(ctx) = &self.playlists.context else { return };
+        let Some(active) = self.queue.active_id() else { return };
+        if ctx.items.contains_key(&active) {
+            self.save_resume(ctx.playlist_id, None);
+        }
     }
 
     // ------------------------------------------------------------------ импорт

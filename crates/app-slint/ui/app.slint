@@ -23,6 +23,7 @@ export { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, Sear
 export { TrayPlayer } from "tray.slint";
 export { LibraryActions, LyricsActions, PinActions, SidebarItemData, ProblemRowData, StatsDayData, StatsTrackData, StatsArtistData, HomeSummaryData }
 export { SmartActions, SmartRowData, SmartRuleData }
+export { SearchHistory } from "components.slint";
 
 export component AppWindow inherits Window {
     title: "ZeroDB";
@@ -134,9 +135,15 @@ export component AppWindow inherits Window {
     callback acc-set-name(string);
     // «Настройки» и «Аккаунт» — плавающие окна поверх приложения
     in-out property <bool> settings-open: false;
+    // что сделать после ухода окна «Настройки»: 0 — ничего, 1 — открыть «Аккаунт», 2 — проверка библиотеки
+    property <int> settings-next: 0;
+    // окно «Настройки» уезжает вниз (закрытие начато); оверлей по нему запускает таймер и вызывает closed
+    property <bool> settings-leaving: false;
     // раздел окна «Настройки», который откроется (0 — Аккаунт, 5 — Источники, 8 — О программе)
     in-out property <int> settings-section: 0;
     in-out property <bool> account-open: false;
+    // окно «Аккаунт» уезжает вниз (закрытие начато); account-open сбрасывается в closed оверлея
+    property <bool> account-leaving: false;
     // первоначальная настройка (onboarding.slint): поверх всего окна, пока не пройдена
     in-out property <bool> onboarding-open: false;
     callback onboarding-finished();
@@ -228,7 +235,11 @@ export component AppWindow inherits Window {
     in property <image> artist-cover;
     in property <bool> artist-has-cover: false;
     in property <color> artist-band: #E9D1C9;
+    in property <image> artist-backdrop;
+    in property <bool> artist-has-backdrop: false;
     in property <[AlbumData]> artist-albums;
+    // для каждого artist-albums[i] — индекс в albums (фонотека), -1 если альбома нет в фонотеке
+    in property <[int]> artist-album-lib;
     in property <[TrackRowData]> artist-tracks;
     // Онлайн-раздел страницы исполнителя (Deezer): 0 нет, 1 загрузка, 2 готово, 3 ошибка
     in property <int> artist-online-state: 0;
@@ -245,6 +256,8 @@ export component AppWindow inherits Window {
     in property <image> album-cover;
     in property <bool> album-has-cover;
     in property <color> album-band: #E9D1C9; // приглушённый цвет подложки (Rust считает под тему)
+    in property <image> album-backdrop;
+    in property <bool> album-has-backdrop: false;
     in property <[TrackRowData]> album-tracks;
 
     // ---------- Поиск
@@ -313,6 +326,8 @@ export component AppWindow inherits Window {
 
     // ---------- Очередь
     in property <[QueueRowData]> queue;
+    // номер текущей строки в queue (−1 — нет): панель «Сейчас играет» показывает строки после неё
+    in property <int> queue-current: -1;
 
     // ---------- Сейчас играет / транспорт
     in property <bool> has-track: false;
@@ -327,6 +342,10 @@ export component AppWindow inherits Window {
     in property <bool> now-has-cover: false;
     in property <image> now-cover-big;      // 512 px для экрана «Сейчас играет»
     in property <bool> now-big-has-cover: false;
+    // панель «Сейчас играет»: блок «Об исполнителе» — фото (круглое), подпись (слушатели Deezer / треки в фонотеке)
+    in property <image> now-artist-picture;
+    in property <bool> now-artist-has-picture: false;
+    in property <string> now-artist-meta;
     // размытая обложка (48 px, растягивается) — фон экрана «Сейчас играет»
     in property <image> now-backdrop;
     in property <bool> now-has-backdrop: false;
@@ -465,6 +484,8 @@ export component AppWindow inherits Window {
     callback toggle-favorite(int);          // recording-id
     callback play-all(bool);                // все треки фонотеки; true = перемешать
     callback play-album(bool);              // открытый альбом; true = перемешать
+    callback album-play-at(int, bool);      // albums[index] из меню альбома; true = перемешать
+    callback album-queue-at(int, bool);     // albums[index] из меню альбома; true = следующим, false = в конец
     callback open-album(int);               // albums[index] → page 2
     callback open-artist(string);           // страница исполнителя по имени (ядро); переход — go-artist()
     callback open-artist-album(int);        // artist-albums[index] → page 2 (альбом из страницы исполнителя)
@@ -481,6 +502,7 @@ export component AppWindow inherits Window {
     callback request-track-cover(int);      // tracks[index] — строка стала видимой (вызывать в init)
     callback request-album-cover(int);      // albums[index]
     callback play-favorite(int);            // favorites[index]: очередь = избранное с этой строки
+    callback move-favorite(int, int);       // перенос строки избранного мышью: (из, в промежуток с учётом удаления)
     callback play-favorites(bool);          // избранное; true = перемешать
     callback request-favorite-cover(int);
     callback play-history-entry(int);       // history[index]: играет один трек
@@ -534,6 +556,10 @@ export component AppWindow inherits Window {
     callback home-play-forgotten-all();
     callback home-open-release(int);
     in property <[ArtistData]> home-artists;
+    // сайдбар: свёрнутые разделы «Фонотека» и «Закреплённое» (запоминаются в sidebar.json)
+    in-out property <bool> sidebar-library-collapsed: false;
+    in-out property <bool> sidebar-pinned-collapsed: false;
+    callback sidebar-section-collapsed(int, bool);
     in property <[TrackRowData]> home-liked;
     in property <[TrackRowData]> home-recent;
     in property <bool> home-liked-open: false;
@@ -558,6 +584,7 @@ export component AppWindow inherits Window {
     callback home-play-liked(int);
     callback home-play-recent(int);
     callback home-play-playlist(int);
+    callback play-playlist-id(int, bool);   // id плейлиста, shuffle: меню плитки (плейлисты и главная)
     callback request-home-cover(int, int);
     callback export-playlist(int, string);  // id, название (имя файла по умолчанию)            // playlist id → Rust шлёт содержимое; переход на page 11 — в UI
     callback create-playlist(string);       // название (пусто — «Новый плейлист»)
@@ -684,18 +711,29 @@ export component AppWindow inherits Window {
     // «Настройки» открываются плавающим окном; прочие переходы идут как раньше
     function go(p: int) {
         if (p == 4) {
-            root.settings-open = true;
+            root.show-settings();
         } else {
             root.page = p;
         }
     }
-    function close-settings() {
-        root.settings-open = false;
-        key-scope.focus();
+    // открыть «Настройки»; если окно уже уезжает вниз (закрытие), отменяем уход (settings-leaving = false)
+    function show-settings() {
+        root.settings-next = 0;
+        root.settings-leaving = false;
+        root.settings-open = true;
     }
+    // закрыть «Настройки» с анимацией; settings-open сбрасывается в closed оверлея
+    function close-settings() {
+        root.settings-leaving = true;
+    }
+    // закрыть «Аккаунт» с анимацией (уход вниз, как у «Настроек»)
     function close-account() {
-        root.account-open = false;
-        key-scope.focus();
+        root.account-leaving = true;
+    }
+    // открыть «Аккаунт»; если окно уезжает вниз, уход отменяется
+    function show-account() {
+        root.account-leaving = false;
+        root.account-open = true;
     }
 
     // Горячие клавиши: Space — воспроизведение, Ctrl+F / Ctrl+K — поиск, стрелки — перемотка и громкость, M/L/S/R, Esc (подробно — ниже).
@@ -728,7 +766,7 @@ export component AppWindow inherits Window {
             }
             // Ctrl+, — «Настройки»
             if (event.modifiers.control && event.text == ",") {
-                root.settings-open = true;
+                root.show-settings();
                 return accept;
             }
             if (event.text == " ") {
@@ -800,6 +838,12 @@ export component AppWindow inherits Window {
         width: root.sidebar-w;
         height: root.height - root.transport-h;
         visible: !root.now-playing-open;
+        backdrop: root.now-backdrop;
+        has-backdrop: root.now-has-backdrop;
+        backdrop-x: -self.x;
+        backdrop-y: -self.y;
+        backdrop-w: root.width;
+        backdrop-h: root.height;
         compact: root.compact-nav;
         page: root.page;
         track-count: root.track-count;
@@ -821,13 +865,16 @@ export component AppWindow inherits Window {
         open-pinned(i) => { root.open-pinned(i); }
         unpin(i) => { root.unpin(i); }
         open-recent(i) => { root.open-recent(i); }
+        library-collapsed <=> root.sidebar-library-collapsed;
+        pinned-collapsed <=> root.sidebar-pinned-collapsed;
+        section-collapsed(s, c) => { root.sidebar-section-collapsed(s, c); }
         acc-display-name: root.acc-display-name;
         acc-email: root.acc-email;
         acc-initial: root.acc-initial;
         acc-avatar: root.acc-avatar;
         acc-has-avatar: root.acc-has-avatar;
-        open-account => { root.account-open = true; }
-        open-settings => { root.settings-open = true; }
+        open-account => { root.show-account(); }
+        open-settings => { root.show-settings(); }
         sign-out => { root.acc-sign-out(); }
     }
 
@@ -970,6 +1017,8 @@ export component AppWindow inherits Window {
                     root.page = 2;
                 }
                 request-album-cover(i) => { root.request-album-cover(i); }
+                album-play(i, s) => { root.album-play-at(i, s); }
+                album-queue(i, n) => { root.album-queue-at(i, n); }
             }
 
             if root.page == 2 : AlbumScreen {
@@ -981,6 +1030,8 @@ export component AppWindow inherits Window {
                 album-cover: root.album-cover;
                 album-has-cover: root.album-has-cover;
                 album-band: root.album-band;
+                album-backdrop: root.album-backdrop;
+                album-has-backdrop: root.album-has-backdrop;
                 album-tracks: root.album-tracks;
                 album-online: root.album-online;
                 album-saved: root.album-saved;
@@ -1016,7 +1067,12 @@ export component AppWindow inherits Window {
                 artist-cover: root.artist-cover;
                 artist-has-cover: root.artist-has-cover;
                 artist-band: root.artist-band;
+                artist-backdrop: root.artist-backdrop;
+                artist-has-backdrop: root.artist-has-backdrop;
                 artist-albums: root.artist-albums;
+                artist-album-lib: root.artist-album-lib;
+                album-play(i, s) => { root.album-play-at(i, s); }
+                album-queue(i, n) => { root.album-queue-at(i, n); }
                 artist-tracks: root.artist-tracks;
                 online-state: root.artist-online-state;
                 online-text: root.artist-online-text;
@@ -1061,6 +1117,7 @@ export component AppWindow inherits Window {
                 }
                 request-saved-album-cover(i) => { root.request-saved-album-cover(i); }
                 play-track(i) => { root.play-favorite(i); }
+                move-favorite(from, to) => { root.move-favorite(from, to); }
                 play-all(s) => { root.play-favorites(s); }
                 toggle-favorite(id) => { root.toggle-favorite(id); }
                 play-next-track(id) => { root.play-next-track(id); }
@@ -1192,6 +1249,7 @@ export component AppWindow inherits Window {
                     root.page = 11;
                 }
                 play-playlist(id) => { root.home-play-playlist(id); }
+                shuffle-playlist(id) => { root.play-playlist-id(id, true); }
                 show-playlists => { root.page = 10; }
                 show-artists => { root.page = 8; }
                 open-artist(i) => { root.go-artist(root.home-artists[i].name); }
@@ -1213,7 +1271,7 @@ export component AppWindow inherits Window {
                 add-folder => { root.add-folder(); }
                 open-sources => {
                     root.settings-section = 5;
-                    root.settings-open = true;
+                    root.show-settings();
                 }
             }
 
@@ -1225,6 +1283,7 @@ export component AppWindow inherits Window {
 
             // ---------- Плейлисты (10), плейлист (11), отчёт импорта (12)
             if root.page == 10 : PlaylistsScreen {
+                play-playlist-id(id, s) => { root.play-playlist-id(id, s); }
                 width: parent.width;
                 height: parent.height;
                 playlists: root.playlists;
@@ -1339,6 +1398,12 @@ export component AppWindow inherits Window {
         artist: root.now-artist;
         cover: root.now-cover-big;
         has-cover: root.now-big-has-cover;
+        backdrop: root.now-backdrop;
+        has-backdrop: root.now-has-backdrop;
+        backdrop-x: -self.x;
+        backdrop-y: -self.y;
+        backdrop-w: root.width;
+        backdrop-h: root.height;
         favorite: root.now-favorite;
         position-ms: root.position-ms;
         lyrics-state: root.lyrics-state;
@@ -1349,6 +1414,13 @@ export component AppWindow inherits Window {
         lyrics-plain: root.lyrics-plain;
         lyrics-caption: root.lyrics-caption;
         lyrics-position(ms) => { root.lyrics-position(ms); }
+        artist-picture: root.now-artist-picture;
+        artist-has-picture: root.now-artist-has-picture;
+        artist-meta: root.now-artist-meta;
+        queue: root.queue;
+        queue-current: root.queue-current;
+        queue-play(id) => { root.queue-play(id); }
+        open-queue => { root.queue-open = true; }
         close => { root.now-panel-open = false; }
         expand => {
             root.return-page = root.page;
@@ -1430,6 +1502,12 @@ export component AppWindow inherits Window {
         height: root.transport-h;
         visible: !root.now-playing-open;
         compact: root.compact-transport;
+        backdrop: root.now-backdrop;
+        has-backdrop: root.now-has-backdrop;
+        backdrop-x: -self.x;
+        backdrop-y: -self.y;
+        backdrop-w: root.width;
+        backdrop-h: root.height;
         has-track: root.has-track;
         is-playing: root.is-playing;
         now-title: root.now-title;
@@ -1527,6 +1605,7 @@ export component AppWindow inherits Window {
         error-text: root.svc-import-error;
         link <=> root.svc-import-link;
         select-service(i) => { root.svc-import-select(i); }
+        open-url(u) => { root.open-url(u); }
         import-collection(id) => { root.svc-import-collection(id); }
         import-link(l) => { root.svc-import-from-link(l); }
         cancel => { root.svc-import-open = false; }
@@ -1608,7 +1687,7 @@ export component AppWindow inherits Window {
         border-radius: 14px;
         background: Palette.surface;
         border-width: 1px;
-        border-color: Palette.outline;
+        border-color: Palette.hairline;
         visible: root.transfers-active > 0 && !root.now-playing-open;
         accessible-role: button;
         accessible-label: @tr("Загрузки");
@@ -1636,9 +1715,12 @@ export component AppWindow inherits Window {
         width: 360px;
         height: Math.min(360px, 48px + root.transfers.length * 60px);
         background: Palette.surface;
-        border-radius: Layout.radius-m;
+        border-radius: Layout.radius-l;
         border-width: 1px;
-        border-color: Palette.outline;
+        border-color: Palette.hairline;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000026;
         clip: true;
 
         Rectangle {
@@ -1769,7 +1851,23 @@ export component AppWindow inherits Window {
         height: root.height;
         card-width: 1180px;
         card-height: root.height - 80px;
+        // выезд снизу и уход вниз; settings-open сбрасывается после анимации (closed)
+        from-bottom: true;
+        leaving: root.settings-leaving;
         close => { root.close-settings(); }
+        closed => {
+            root.settings-open = false;
+            root.settings-leaving = false;
+            key-scope.focus();
+            let next = root.settings-next;
+            root.settings-next = 0;
+            if (next == 1) {
+                root.show-account();
+            } else if (next == 2) {
+                root.page = 14;
+                root.problems-refresh();
+            }
+        }
         SettingsScreen {
             section <=> root.settings-section;
             roots: root.roots;
@@ -1788,9 +1886,8 @@ export component AppWindow inherits Window {
             watch-folders <=> root.watch-folders;
             watch-folders-changed(v) => { root.watch-folders-changed(v); }
             check-library => {
-                root.settings-open = false;
-                root.page = 14;
-                root.problems-refresh();
+                root.settings-next = 2;
+                root.settings-leaving = true;
             }
             backup-status: root.backup-status;
             backup-export => { root.backup-export(); }
@@ -1837,8 +1934,8 @@ export component AppWindow inherits Window {
             acc-avatar: root.acc-avatar;
             acc-has-avatar: root.acc-has-avatar;
             open-account => {
-                root.settings-open = false;
-                root.account-open = true;
+                root.settings-next = 1;
+                root.settings-leaving = true;
             }
             check-updates-changed(v) => { root.check-updates-changed(v); }
             update-check => { root.update-check(); }
@@ -1896,7 +1993,15 @@ export component AppWindow inherits Window {
         height: root.height;
         card-width: 480px;
         fit-content: true;
+        // выезд снизу и уход вниз, как у «Настроек»; account-open сбрасывается после анимации
+        from-bottom: true;
+        leaving: root.account-leaving;
         close => { root.close-account(); }
+        closed => {
+            root.account-open = false;
+            root.account-leaving = false;
+            key-scope.focus();
+        }
         AccountPanel {
             acc-email: root.acc-email;
             acc-display-name: root.acc-display-name;

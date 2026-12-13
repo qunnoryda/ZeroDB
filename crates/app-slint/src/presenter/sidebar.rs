@@ -50,6 +50,11 @@ pub struct SidebarData {
     pub pinned: Vec<Entry>,
     #[serde(default)]
     pub recent: Vec<Entry>,
+    /// Свёрнутые разделы сайдбара: «Фонотека» и «Закреплённое».
+    #[serde(default)]
+    pub library_collapsed: bool,
+    #[serde(default)]
+    pub pinned_collapsed: bool,
 }
 
 impl SidebarRef {
@@ -269,7 +274,22 @@ impl Presenter {
     pub fn load_sidebar(&mut self, path: PathBuf) {
         self.sidebar.data = load(&path);
         self.sidebar.path = Some(path);
+        if let Some(ui) = self.ui() {
+            ui.set_sidebar_library_collapsed(self.sidebar.data.library_collapsed);
+            ui.set_sidebar_pinned_collapsed(self.sidebar.data.pinned_collapsed);
+        }
         self.sidebar_rebuild();
+    }
+
+    /// Раздел сайдбара свёрнут или развёрнут (0 — «Фонотека», 1 — «Закреплённое»): запомнить.
+    pub fn sidebar_section_collapsed(&mut self, section: i32, collapsed: bool) {
+        match section {
+            0 => self.sidebar.data.library_collapsed = collapsed,
+            _ => self.sidebar.data.pinned_collapsed = collapsed,
+        }
+        if let Some(path) = &self.sidebar.path {
+            save(path, &self.sidebar.data);
+        }
     }
 
     /// Сохранить, пересобрать модели и сообщить экрану «Альбом» о новом составе закреплённого.
@@ -465,6 +485,17 @@ impl Presenter {
         self.sidebar_commit();
     }
 
+    /// Закрепить/открепить альбом фонотеки по индексу в `albums` (меню альбома на плитке).
+    pub fn toggle_pin_album_at(&mut self, index: usize) {
+        let Some(entry) = self.album_entry(index) else { return };
+        self.sidebar.data.toggle_pin(entry);
+        self.sidebar_commit();
+    }
+
+    pub fn is_album_pinned_at(&self, index: usize) -> bool {
+        self.album_entry(index).is_some_and(|e| self.sidebar.data.is_pinned(&e.r))
+    }
+
     pub fn is_track_pinned(&self, recording_id: i64) -> bool {
         self.sidebar.data.is_pinned(&SidebarRef::Track { recording_id })
     }
@@ -569,6 +600,8 @@ mod tests {
                 track(99),
             ],
             recent: vec![pl(3, "Old")],
+            library_collapsed: true,
+            pinned_collapsed: false,
         };
         let text = serde_json::to_string(&data).unwrap();
         let back: SidebarData = serde_json::from_str(&text).unwrap();
@@ -654,6 +687,7 @@ mod tests {
         let mut d = SidebarData {
             pinned: vec![pl(1, "Old name"), pl(2, "Gone")],
             recent: vec![pl(2, "Gone"), album("A", "B")],
+            ..Default::default()
         };
         let changed = d.retain_playlists(|id| id != 2);
         assert!(changed);

@@ -565,6 +565,11 @@ impl Presenter {
         }
     }
 
+    /// «Играть» / «Перемешать» по id плейлиста (меню плитки на экранах «Плейлисты» и «Главная»).
+    pub fn play_playlist_id(&mut self, id: i32, shuffle: bool) {
+        self.send_playlist(PlaylistCommand::Play { playlist_id: PlaylistId(i64::from(id)), start_item: None, shuffle });
+    }
+
     pub fn play_playlist_item(&mut self, index: i32) {
         let (Some(pid), Some(item)) = (self.playlists.opened, self.item_at(index)) else { return };
         self.send_playlist(PlaylistCommand::Play { playlist_id: pid, start_item: Some(item.item_id), shuffle: false });

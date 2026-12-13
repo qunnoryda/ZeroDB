@@ -1,4 +1,6 @@
 use super::*;
+use crate::playlists::NewPlaylistItem;
+use core_model::{PlaylistKind, RecordingId};
 use std::collections::HashSet;
 use std::time::Instant;
 
@@ -236,6 +238,34 @@ fn favorites_list_newest_first() {
     db.set_favorite(ids[2], false).unwrap();
     let titles: Vec<_> = db.list_favorites().unwrap().into_iter().map(|t| t.title).collect();
     assert_eq!(titles, ["Beta", "Alpha"]);
+}
+
+#[test]
+fn move_favorite_reorders_list() {
+    let mut db = db_with_root();
+    let mut ids = Vec::new();
+    for (file, title) in [("a", "Alpha"), ("b", "Beta"), ("c", "Gamma")] {
+        let (rid, _) = db
+            .upsert_local_track("/music", &track(&format!("/music/{file}.mp3"), title, "X", "", None))
+            .unwrap();
+        ids.push(rid);
+    }
+    for id in [ids[0], ids[1], ids[2]] {
+        db.set_favorite(id, true).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    // Список: Gamma, Beta, Alpha. Последний (Alpha) переносим на первое место.
+    let titles = |db: &Db| -> Vec<String> {
+        db.list_favorites().unwrap().into_iter().map(|t| t.title).collect()
+    };
+    assert_eq!(titles(&db), ["Gamma", "Beta", "Alpha"]);
+    db.move_favorite(ids[0], 0).unwrap();
+    assert_eq!(titles(&db), ["Alpha", "Gamma", "Beta"]);
+    // Перенос в середину и назад: порядок повторяет индексы, времена остаются строго убывающими.
+    db.move_favorite(ids[0], 2).unwrap();
+    assert_eq!(titles(&db), ["Gamma", "Beta", "Alpha"]);
+    db.move_favorite(ids[2], 1).unwrap();
+    assert_eq!(titles(&db), ["Beta", "Gamma", "Alpha"]);
 }
 
 #[test]
@@ -608,14 +638,75 @@ fn list_artists_groups_by_album_artist_then_artist() {
     assert!(!artists.iter().any(|a| a.name == "Guest"));
 }
 
+/// Сетевая запись (как после «продвижения» из поиска) с одним кандидатом Jamendo.
+fn online_recording(db: &mut Db, title: &str, artist: &str, album: &str, external: &str) -> RecordingId {
+    let rec = crate::remote::NewRemoteRecording {
+        title: title.into(),
+        artist: artist.into(),
+        album: album.into(),
+        version_tag: String::new(),
+        duration_ms: Some(200_000),
+        isrc: None,
+        origin: "remote:jamendo".into(),
+    };
+    let cand = crate::remote::NewRemoteCandidate {
+        provider_key: "jamendo".into(),
+        provider_name: "Jamendo".into(),
+        external_id: external.into(),
+        origin: "remote:jamendo".into(),
+        codec: None,
+        bitrate_kbps: None,
+        license_url: None,
+        license_label: None,
+        download_allowed: false,
+        stream_allowed: true,
+        external_url: None,
+    };
+    db.promote_remote(None, Some(&rec), &[cand]).unwrap().recording_id
+}
+
 #[test]
-fn list_artists_counts_only_library_not_cached_online() {
+fn list_artists_counts_collection_not_cached_online() {
     let mut db = db_with_root();
     db.upsert_local_tracks("/music", &[track("/music/a.mp3", "One", "Alpha", "Disc", Some(1))]).unwrap();
-    // Каталог Deezer не подмешивается: в строке ровно то, что есть в фонотеке.
+    // Каталог Deezer не подмешивается: у «alpha» в строке ровно то, что есть в коллекции.
     assert!(db.store_artist_online_counts("alpha", 12, Some(150)).unwrap());
     let artists = db.list_artists().unwrap();
     assert_eq!((artists[0].album_count, artists[0].track_count), (1, 1));
+
+    // Сетевая запись только закешировала/сыграна (не в избранном и не в плейлисте): в список не попадает.
+    let cached = online_recording(&mut db, "Cached", "Ghost", "Ghost LP", "1");
+    db.append_history_full(cached, None, 1_000, 60_000, true).unwrap();
+    // В избранном — попадает, с треками и альбомом.
+    let fav = online_recording(&mut db, "Fav", "Net Band", "Net LP", "2");
+    db.set_favorite(fav, true).unwrap();
+    // В плейлисте — тоже попадает.
+    let pl = db.create_playlist("Mix", PlaylistKind::Manual, None).unwrap();
+    let net = online_recording(&mut db, "Plist", "Net Band", "Net LP 2", "3");
+    db.add_playlist_items(pl, &[NewPlaylistItem { recording_id: net, preferred_candidate_id: None, source_key: None, raw_import_ref: None }])
+        .unwrap();
+
+    let artists = db.list_artists().unwrap();
+    let names: Vec<&str> = artists.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["Alpha", "Net Band"]);
+    let net_band = artists.iter().find(|a| a.name == "Net Band").unwrap();
+    assert_eq!((net_band.track_count, net_band.album_count), (2, 2));
+    assert!(!artists.iter().any(|a| a.name == "Ghost"));
+}
+
+#[test]
+fn artist_detail_includes_online_tracks_only_from_collection() {
+    let mut db = db_with_root();
+    let fav = online_recording(&mut db, "Fav", "Net Band", "Net LP", "2");
+    db.set_favorite(fav, true).unwrap();
+    online_recording(&mut db, "Cached", "Net Band", "Net LP", "9");
+    let page = db.artist_detail("Net Band").unwrap();
+    assert_eq!(page.tracks.len(), 1, "закешированный трек того же исполнителя не попадает");
+    assert_eq!(page.tracks[0].title, "Fav");
+    assert_eq!(page.tracks[0].source.as_deref(), Some("Jamendo"));
+    assert!(page.tracks[0].is_favorite);
+    assert_eq!(page.albums.len(), 1);
+    assert_eq!(page.albums[0].title, "Net LP");
 }
 
 #[test]

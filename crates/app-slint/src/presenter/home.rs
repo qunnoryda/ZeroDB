@@ -23,6 +23,23 @@ const COLLAPSED_SONGS: usize = 12;
 const EXPANDED_PAGE: usize = 100;
 /// Исполнителей в ряду.
 const HOME_ARTISTS: usize = 20;
+/// Основной исполнитель из строки трека: «A, B», «A feat. B» → «A».
+fn primary_artist(display: &str) -> &str {
+    let s = display.trim();
+    let lower = s.to_lowercase();
+    let mut cut = s.len();
+    for sep in [", ", " feat. ", " feat ", " ft. ", " ft ", " featuring "] {
+        if let Some(i) = lower.find(sep) {
+            cut = cut.min(i);
+        }
+    }
+    // `to_lowercase` может сменить длину в байтах (редкие буквы) — тогда не режем.
+    if lower.len() != s.len() || !s.is_char_boundary(cut) {
+        return s;
+    }
+    s[..cut].trim()
+}
+
 /// Название месяца в именительном падеже (подпись итогов), индекс 0 — январь.
 fn month_nominative(m0: usize) -> String {
     match m0 {
@@ -158,44 +175,81 @@ impl Presenter {
         self.home.playlists.set_vec(data);
     }
 
-    /// «Исполнители»: сначала по недавним прослушиваниям, затем по числу треков, до 20.
+    /// «Исполнители»: сначала по недавним прослушиваниям (в том числе из сети — исполнитель
+    /// появляется после первого же прослушивания), затем фонотечные по числу треков, до 20.
     pub(super) fn rebuild_home_artists(&mut self) {
-        let mut order: Vec<usize> = Vec::new();
+        /// Исполнитель ряда: из фонотеки (индекс в `self.artists`) или только из истории.
+        enum Pick {
+            Library(usize),
+            Heard { name: String, cover: Option<CoverKey> },
+        }
+        let mut order: Vec<Pick> = Vec::new();
         let mut seen: HashSet<usize> = HashSet::new();
+        let mut heard: HashSet<String> = HashSet::new();
         for h in &self.history {
-            let name = h.track.artist.trim();
-            if name.is_empty() {
-                continue;
-            }
-            if let Some(i) = self.artists.iter().position(|a| a.name.eq_ignore_ascii_case(name) || a.name == name)
-                && seen.insert(i)
-            {
-                order.push(i);
-            }
             if order.len() == HOME_ARTISTS {
                 break;
+            }
+            let full = h.track.artist.trim();
+            let name = primary_artist(full);
+            if name.is_empty() || name == "Неизвестный исполнитель" {
+                continue;
+            }
+            let find = |n: &str| self.artists.iter().position(|a| a.name == n || a.name.to_lowercase() == n.to_lowercase());
+            let lib = find(full).or_else(|| find(name));
+            match lib {
+                Some(i) => {
+                    if seen.insert(i) {
+                        order.push(Pick::Library(i));
+                    }
+                }
+                None => {
+                    if heard.insert(name.to_lowercase()) {
+                        order.push(Pick::Heard { name: name.to_string(), cover: h.track.cover_key.clone() });
+                    }
+                }
             }
         }
         let mut rest: Vec<usize> = (0..self.artists.len()).filter(|i| !seen.contains(i)).collect();
         rest.sort_by(|a, b| self.artists[*b].track_count.cmp(&self.artists[*a].track_count));
-        order.extend(rest.into_iter().take(HOME_ARTISTS.saturating_sub(order.len())));
+        order.extend(rest.into_iter().take(HOME_ARTISTS.saturating_sub(order.len())).map(Pick::Library));
 
-        let names: Vec<String> = order.iter().map(|i| self.artists[*i].name.clone()).collect();
-        let covers: Vec<Option<CoverKey>> = order.iter().map(|i| self.artists[*i].cover_key.clone()).collect();
+        let names: Vec<String> = order
+            .iter()
+            .map(|p| match p {
+                Pick::Library(i) => self.artists[*i].name.clone(),
+                Pick::Heard { name, .. } => name.clone(),
+            })
+            .collect();
+        let covers: Vec<Option<CoverKey>> = order
+            .iter()
+            .map(|p| match p {
+                Pick::Library(i) => self.artists[*i].cover_key.clone(),
+                Pick::Heard { cover, .. } => cover.clone(),
+            })
+            .collect();
         if names == self.home.artist_names && covers == self.home.artist_covers {
             return;
         }
         self.artwork.forget_targets(|t| matches!(t, Target::HomeArtist(_)));
         let data: Vec<ArtistData> = order
             .iter()
-            .map(|i| {
-                let a = &self.artists[*i];
-                ArtistData {
-                    name: super::artist_label(&a.name).into(),
-                    summary: artist_counts(a.album_count as usize, a.track_count as usize).into(),
+            .map(|p| match p {
+                Pick::Library(i) => {
+                    let a = &self.artists[*i];
+                    ArtistData {
+                        name: super::artist_label(&a.name).into(),
+                        summary: artist_counts(a.album_count as usize, a.track_count as usize).into(),
+                        cover: Image::default(),
+                        has_cover: false,
+                    }
+                }
+                Pick::Heard { name, .. } => ArtistData {
+                    name: name.as_str().into(),
+                    summary: tr("Из сети").into(),
                     cover: Image::default(),
                     has_cover: false,
-                }
+                },
             })
             .collect();
         self.home.artist_names = names;
@@ -496,6 +550,14 @@ fn release_date_label(date: &str, days_ago: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn primary_artist_cuts_features() {
+        assert_eq!(super::primary_artist("Snow Strippers"), "Snow Strippers");
+        assert_eq!(super::primary_artist("A, B"), "A");
+        assert_eq!(super::primary_artist("A feat. B"), "A");
+        assert_eq!(super::primary_artist(" A Ft. B "), "A");
+    }
+
     use super::*;
 
     #[test]

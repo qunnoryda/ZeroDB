@@ -13,13 +13,66 @@ export component ModalOverlay inherits FocusScope {
     in property <length> card-height: 600px;
     // высота карточки по содержимому (card-height не используется)
     in property <bool> fit-content: false;
+    // true: карточка выезжает снизу за нижний край окна и уходит туда же при leaving (окно «Настройки»);
+    // false: проявление на месте, уход не используется
+    in property <bool> from-bottom: false;
+    // уход вниз (только при from-bottom): true — карточка и затемнение уезжают, по окончании вызывается closed();
+    // false — отмена ухода (окно открыли снова). Ставит родитель.
+    in property <bool> leaving: false;
     callback close();
+    // вызывается по окончании ухода (после Motion.sheet-close)
+    callback closed();
 
     // появление один раз при создании: затемнение проявляется, карточка съезжает снизу
     property <bool> shown: false;
     init => {
-        self.shown = true;
         root.focus();
+    }
+    // shown ставится через кадр, а не в init: значение, выставленное в init, элемент получает
+    // сразу, без анимации появления
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.shown = true;
+        }
+    }
+
+    // карточка from-bottom в движении: выезд (от shown до конца Motion.sheet) или уход
+    property <bool> arriving: false;
+    property <bool> moving: root.from-bottom && (root.arriving || root.leaving || !root.shown);
+    changed shown => {
+        if (root.shown) {
+            root.arriving = true;
+            arrive-timer.running = true;
+        }
+    }
+    arrive-timer := Timer {
+        interval: Motion.sheet + 20ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.arriving = false;
+        }
+    }
+
+    // старт и отмена таймера ухода; таймер вызывает closed() по окончании анимации
+    changed leaving => {
+        leave-timer.running = self.leaving;
+        if (!self.leaving) {
+            // уход отменили (окно открыли снова): карточка едет обратно — снова «в движении»
+            root.arriving = true;
+            arrive-timer.running = true;
+        }
+    }
+    leave-timer := Timer {
+        interval: Motion.sheet-close;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.closed();
+        }
     }
 
     key-pressed(event) => {
@@ -35,8 +88,10 @@ export component ModalOverlay inherits FocusScope {
         width: parent.width;
         height: parent.height;
         background: #000000;
-        opacity: root.shown ? 0.55 : 0;
-        animate opacity { duration: Motion.enter; easing: ease-out-quad; }
+        opacity: (root.shown && !root.leaving) ? 0.55 : 0;
+        // from-bottom: затемнение короче движения карточки — пока меняется затемнение, перерисовывается
+        // всё окно, а дальше только полоса под карточкой (software-рендерер)
+        animate opacity { duration: root.from-bottom ? Motion.sheet-dim : (root.leaving ? Motion.sheet-close : Motion.enter); easing: ease-out-quad; }
     }
     // клик по фону (вне карточки) закрывает окно
     TouchArea {
@@ -49,17 +104,27 @@ export component ModalOverlay inherits FocusScope {
         width: Math.max(0px, Math.min(root.card-width, root.width - 96px));
         height: Math.max(0px, Math.min(root.fit-content ? content.preferred-height : root.card-height, root.height - 96px));
         x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2 + (root.shown ? 0px : Motion.enter-offset);
-        animate y { duration: Motion.enter; easing: ease-out-quint; }
-        opacity: root.shown ? 1 : 0;
+        // from-bottom: вне окна снизу (y = высота окна) → по центру; при уходе — обратно за нижний край
+        y: root.from-bottom
+            ? ((root.shown && !root.leaving) ? (root.height - self.height) / 2 : root.height)
+            : (root.height - self.height) / 2 + (root.shown ? 0px : Motion.enter-offset);
+        animate y {
+            duration: root.from-bottom ? (root.leaving ? Motion.sheet-close : Motion.sheet) : Motion.enter;
+            easing: root.from-bottom ? (root.leaving ? cubic-bezier(0.36, 0, 0.66, -0.56) : cubic-bezier(0.34, 1.56, 0.64, 1)) : ease-out-quint;
+        }
+        // from-bottom: без прозрачности — opacity у большой карточки с содержимым заставляет
+        // software-рендерер рисовать её в отдельный слой на каждом кадре (низкий fps); карточка и так за экраном
+        opacity: root.from-bottom ? 1 : (root.shown ? 1 : 0);
         animate opacity { duration: Motion.enter; easing: ease-out-quad; }
         background: Palette.surface;
-        border-radius: Layout.radius-m;
+        // большое окно: крупное скругление и волосяная граница; мягкая тень всплывающего окна
+        border-radius: Layout.radius-l;
         border-width: 1px;
-        border-color: Palette.rule;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000050;
+        border-color: Palette.hairline;
+        // тень на время выезда и ухода снизу выключена: размытая тень такой площади дорога на каждом кадре
+        drop-shadow-blur: root.moving ? 0px : 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000026;
 
         // перехватывает клики по карточке, чтобы они не дошли до фона и не закрыли окно
         TouchArea {
@@ -94,6 +159,8 @@ export component AccountAvatar inherits Rectangle {
     in property <length> size: 40px;
     // цвет под круглой маской: совпадает с фоном, на котором стоит аватар
     in property <color> bg: Palette.canvas;
+    // фото уже круглое в пикселях (artwork::rounded); маску можно выключить там, где фон полупрозрачный
+    in property <bool> masked: true;
 
     // размер задают min/max (Slint не допускает width вместе с min-width/max-width)
     min-width: root.size;
@@ -110,7 +177,7 @@ export component AccountAvatar inherits Rectangle {
         image-fit: cover;
     }
     // маска с полем 2 px за краем круга: иначе снизу и по бокам видна тонкая линия края картинки
-    if root.has-avatar : CircleMask {
+    if root.has-avatar && root.masked : CircleMask {
         x: -2px;
         y: -2px;
         size: root.size;
@@ -164,12 +231,12 @@ export component AccountPanel inherits Rectangle {
     property <bool> signed-in: root.acc-email != "";
     // заголовок и пояснение (в онбординге их показывает сам шаг) и внутренний отступ
     in property <bool> show-header: true;
-    in property <length> inner-padding: 24px;
+    in property <length> inner-padding: 32px;
 
     VerticalLayout {
         padding: root.inner-padding;
         alignment: start;
-        spacing: 12px;
+        spacing: 16px;
 
         // заголовок; справа оставлено место под кнопку «Закрыть» карточки
         if root.show-header : HorizontalLayout {
@@ -177,16 +244,29 @@ export component AccountPanel inherits Rectangle {
             Text {
                 text: @tr("Аккаунт ZeroDB");
                 color: Palette.text;
-                font-size: Type.h3;
+                font-size: Type.tagline;
                 font-weight: Type.semibold;
+                letter-spacing: Type.track-title;
                 vertical-alignment: center;
                 overflow: elide;
             }
         }
 
         // ----- вход: пояснение, вход через внешние сервисы, почта и пароль
-        if !root.signed-in && !root.acc-waiting-browser : VerticalLayout {
-            spacing: 8px;
+        // при смене состояния блок создаётся заново: init запускает выезд содержимого снизу и проявление
+        if !root.signed-in && !root.acc-waiting-browser : Rectangle {
+            horizontal-stretch: 1;
+            height: login-body.preferred-height;
+            property <bool> shown: false;
+            init => { self.shown = true; }
+            login-body := VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                spacing: 8px;
+                y: parent.shown ? 0px : Motion.enter-offset;
+                opacity: parent.shown ? 1 : 0;
+                animate y { duration: Motion.enter; easing: ease-out-quint; }
+                animate opacity { duration: Motion.enter; easing: ease-out-quad; }
             if root.show-header : Text {
                 text: @tr("Войдите, чтобы плейлисты, избранное и история были одинаковыми на всех ваших устройствах. Аккаунт необязателен: без него всё работает как раньше.");
                 color: Palette.secondary;
@@ -279,11 +359,23 @@ export component AccountPanel inherits Rectangle {
                     clicked => { root.reset(acc-mail.text); }
                 }
             }
+            }
         }
 
         // ----- ждём ответа браузера после входа через Google или GitHub
-        if root.acc-waiting-browser && !root.signed-in : VerticalLayout {
-            spacing: 12px;
+        if root.acc-waiting-browser && !root.signed-in : Rectangle {
+            horizontal-stretch: 1;
+            height: wait-body.preferred-height;
+            property <bool> shown: false;
+            init => { self.shown = true; }
+            wait-body := VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                spacing: 12px;
+                y: parent.shown ? 0px : Motion.enter-offset;
+                opacity: parent.shown ? 1 : 0;
+                animate y { duration: Motion.enter; easing: ease-out-quint; }
+                animate opacity { duration: Motion.enter; easing: ease-out-quad; }
             Text {
                 text: @tr("Завершите вход в открывшемся браузере…");
                 color: Palette.text;
@@ -298,10 +390,24 @@ export component AccountPanel inherits Rectangle {
                     clicked => { root.cancel-sign-in(); }
                 }
             }
+            }
         }
 
-        // ----- вошёл: аватарка, имя, почта, синхронизация, выход
-        if root.signed-in : HorizontalLayout {
+        // ----- вошёл: аватарка, имя, почта, синхронизация, выход (один блок, выезжает целиком)
+        if root.signed-in : Rectangle {
+            horizontal-stretch: 1;
+            height: user-body.preferred-height;
+            property <bool> shown: false;
+            init => { self.shown = true; }
+            user-body := VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                spacing: 16px;
+                y: parent.shown ? 0px : Motion.enter-offset;
+                opacity: parent.shown ? 1 : 0;
+                animate y { duration: Motion.enter; easing: ease-out-quint; }
+                animate opacity { duration: Motion.enter; easing: ease-out-quad; }
+            HorizontalLayout {
             spacing: 16px;
             alignment: start;
             AccountAvatar {
@@ -376,6 +482,8 @@ export component AccountPanel inherits Rectangle {
             enabled: !root.acc-busy;
             clicked => { root.sign-out(); }
         }
+            }
+        }
 
         Rectangle { vertical-stretch: 1; }
 
@@ -437,69 +545,186 @@ component AccountMenuRow inherits Rectangle {
     }
 }
 
-// Всплывающее меню кнопки аккаунта в сайдбаре: «Аккаунт», «Настройки», «Выйти» (или «Войти»).
-export component AccountMenu inherits PopupWindow {
+// Меню кнопки аккаунта в сайдбаре: «Аккаунт», «Настройки», «Выйти» (или «Войти»).
+// Элемент нулевого размера; само меню — popup pop на всё окно приложения: клик мимо меню или Esc
+// закрывают его с анимацией, и клик не проходит к кнопкам под меню. Открывает open-menu(),
+// закрывает request-close() (окно закрывается таймером после анимации).
+export component AccountMenu inherits Rectangle {
     in property <bool> signed-in: false;
+    // геометрия кнопки аккаунта в координатах окна: левый и верхний край, ширина меню
+    in property <length> anchor-x: 0px;
+    in property <length> anchor-y: 0px;
+    in property <length> menu-width: 232px;
+    // меню сращено с кнопкой (как история поиска с полем): без зазора, нижние углы прямые
+    in property <bool> joined: false;
     callback open-account();
     callback open-settings();
     callback sign-out();
 
-    width: 232px;
     // три строки по 36 px, разделитель 9 px, отступы 4 px сверху и снизу
-    height: 3 * 36px + 9px + 8px;
+    property <length> menu-h: 3 * 36px + 9px + 8px;
+    // true — меню развёрнуто; false — свёрнуто в кнопку (анимация закрытия)
+    property <bool> shown: false;
+    // анимируемые значения живут здесь, а не в popup: popup создаётся заново при show(), и его
+    // элементы сразу получают конечное значение без анимации
+    property <length> open-h: root.shown ? root.menu-h : 0px;
+    animate open-h { duration: Motion.expand; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+    property <float> open-a: root.shown ? 1 : 0;
+    // меню видно хоть на пиксель: кнопка под ним рисуется «продолжением» меню (см. Sidebar)
+    out property <bool> joined-now: root.joined && root.open-h > 0.5px;
+    animate open-a { duration: Motion.expand; easing: ease-out-quad; }
 
-    Rectangle {
-        background: Palette.surface;
-        border-width: 1px;
-        border-color: Palette.rule;
-        border-radius: Layout.radius-m;
-        drop-shadow-blur: 16px;
-        drop-shadow-offset-y: 4px;
-        drop-shadow-color: #00000030;
+    width: 0px;
+    height: 0px;
 
-        VerticalLayout {
-            padding: 4px;
-            AccountMenuRow {
-                icon: Icons.user;
-                label: @tr("Аккаунт");
-                clicked => {
-                    root.open-account();
-                    root.close();
+    // открыть: окно показывается, меню выезжает от кнопки
+    public function open-menu() {
+        close-timer.running = false;
+        pop.show();
+        // раскрытие — со следующего кадра: первый кадр нового popup рисуется не сразу, и анимация,
+        // начатая вместе с show(), успевала почти закончиться до него
+        open-timer.running = true;
+    }
+
+    open-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.shown = true;
+        }
+    }
+
+    // закрыть: меню схлопывается в кнопку; окно закрывается таймером после анимации
+    public function request-close() {
+        if (!root.shown) {
+            return;
+        }
+        root.shown = false;
+        close-timer.running = true;
+    }
+
+    close-timer := Timer {
+        interval: Motion.expand + 20ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            pop.close();
+        }
+    }
+
+    // popup шире любого окна: Slint обрезает popup до границ окна (place_popup), поэтому он покрывает всё окно
+    pop := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: 10000px;
+        height: 10000px;
+        close-policy: no-auto-close;
+
+        // Esc закрывает меню; фокус получает при открытии
+        key-scope := FocusScope {
+            property <bool> want-focus: root.shown;
+            width: parent.width;
+            height: parent.height;
+            changed want-focus => {
+                if (self.want-focus) {
+                    self.focus();
                 }
             }
-            AccountMenuRow {
-                icon: Icons.settings;
-                label: @tr("Настройки");
-                hint: "Ctrl+,";
-                clicked => {
-                    root.open-settings();
-                    root.close();
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.request-close();
+                    return accept;
                 }
+                return reject;
             }
+        }
+
+        // клик мимо меню: запускает закрытие с анимацией; клик не проходит к элементам под окном
+        scrim := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            clicked => { root.request-close(); }
+        }
+
+        // меню: низ прикреплён к верхнему краю кнопки (зазор 6 px), высота растёт и падает снизу вверх
+        panel := Rectangle {
+            x: root.anchor-x;
+            width: root.menu-width;
+            // сращено: нижняя рамка ложится на верхнюю рамку кнопки (одна линия-стык), иначе — зазор 6 px
+            height: root.open-h + (root.joined && root.open-h > 0.5px ? 1px : 0px);
+            y: root.anchor-y - (root.joined ? -1px : 6px) - self.height;
+            clip: true;
+            opacity: root.joined ? 1 : root.open-a;
+            background: Palette.surface;
+            border-width: 1px;
+            border-color: Palette.hairline;
+            border-top-left-radius: Layout.radius-m;
+            border-top-right-radius: Layout.radius-m;
+            border-bottom-left-radius: root.joined ? 0px : Layout.radius-m;
+            border-bottom-right-radius: root.joined ? 0px : Layout.radius-m;
+            drop-shadow-blur: 24px;
+            // сращённое меню отбрасывает тень вверх: снизу кнопка, на ней тени быть не должно
+            drop-shadow-offset-y: root.joined ? -4px : 6px;
+            drop-shadow-color: #00000026;
+
+            // глотает клики по меню, чтобы они не доходили до scrim; объявлен раньше содержимого
+            TouchArea {
+                width: parent.width;
+                height: parent.height;
+            }
+
+            // содержимое прижато к низу панели: при раскрытии проявляется от кнопки вверх
             Rectangle {
-                height: 9px;
-                Rectangle {
-                    x: 8px;
-                    y: 4px;
-                    width: parent.width - 16px;
-                    height: 1px;
-                    background: Palette.rule;
-                }
-            }
-            if root.signed-in : AccountMenuRow {
-                icon: Icons.log-out;
-                label: @tr("Выйти");
-                clicked => {
-                    root.sign-out();
-                    root.close();
-                }
-            }
-            if !root.signed-in : AccountMenuRow {
-                icon: Icons.user;
-                label: @tr("Войти");
-                clicked => {
-                    root.open-account();
-                    root.close();
+                width: parent.width;
+                height: root.menu-h;
+                y: root.open-h - self.height;
+                opacity: root.open-a;
+
+                VerticalLayout {
+                    padding: 4px;
+                    AccountMenuRow {
+                        icon: Icons.user;
+                        label: @tr("Аккаунт");
+                        clicked => {
+                            root.open-account();
+                            root.request-close();
+                        }
+                    }
+                    AccountMenuRow {
+                        icon: Icons.settings;
+                        label: @tr("Настройки");
+                        clicked => {
+                            root.open-settings();
+                            root.request-close();
+                        }
+                    }
+                    Rectangle {
+                        height: 9px;
+                        Rectangle {
+                            x: 8px;
+                            y: 4px;
+                            width: parent.width - 16px;
+                            height: 1px;
+                            background: Palette.rule;
+                        }
+                    }
+                    if root.signed-in : AccountMenuRow {
+                        icon: Icons.log-out;
+                        label: @tr("Выйти");
+                        clicked => {
+                            root.sign-out();
+                            root.request-close();
+                        }
+                    }
+                    if !root.signed-in : AccountMenuRow {
+                        icon: Icons.user;
+                        label: @tr("Войти");
+                        clicked => {
+                            root.open-account();
+                            root.request-close();
+                        }
+                    }
                 }
             }
         }

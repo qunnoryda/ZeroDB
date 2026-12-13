@@ -5,7 +5,7 @@ use core_model::{LibraryTrackRow, SmartPlaylist, SmartRule, SmartSort};
 use rusqlite::types::Value;
 
 use crate::stats::MIN_COUNTED_LISTEN_MS;
-use crate::{Db, Result, TRACK_COLUMNS, TRACK_JOINS, normalize, row_to_track};
+use crate::{COLLECTION_FILTER, COLLECTION_JOINS, Db, Result, TRACK_COLUMNS, normalize, row_to_collection_track};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -14,22 +14,27 @@ impl Db {
     pub fn smart_tracks(&self, playlist: &SmartPlaylist, now_ms: i64) -> Result<Vec<LibraryTrackRow>> {
         let (sql, binds) = smart_query(playlist, now_ms);
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(binds.iter()), row_to_track)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(binds.iter()), row_to_collection_track)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 }
 
 /// SQL и значения привязки. Порядок значений совпадает с порядком `?` в тексте.
+/// Выборка — коллекция (фонотека, сетевые записи из избранного и плейлистов); правила сужают её.
 pub(crate) fn smart_query(playlist: &SmartPlaylist, now_ms: i64) -> (String, Vec<Value>) {
     let mut binds = Vec::new();
     // Правило без условия (пустая строка, пустой диапазон) пропускается.
     let clauses: Vec<String> =
         playlist.rules.iter().filter_map(|rule| rule_clause(rule, now_ms, &mut binds)).collect();
-    let mut sql = format!("SELECT {TRACK_COLUMNS} FROM recordings r {TRACK_JOINS}");
+    let mut sql = format!(
+        "SELECT {TRACK_COLUMNS}, c.provider_id, c.provider_display_name
+         FROM recordings r {COLLECTION_JOINS} WHERE {COLLECTION_FILTER}"
+    );
     if !clauses.is_empty() {
         let glue = if playlist.match_all { " AND " } else { " OR " };
-        sql.push_str(" WHERE ");
+        sql.push_str(" AND (");
         sql.push_str(&clauses.join(glue));
+        sql.push(')');
     }
     sql.push_str(" ORDER BY ");
     sql.push_str(order_sql(playlist.sort));

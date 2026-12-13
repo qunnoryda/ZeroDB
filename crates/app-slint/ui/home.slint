@@ -4,8 +4,9 @@
 import { TrackRowData, ArtistData, PlaylistTileData } from "types.slint";
 import { Palette, Layout, Type, Fonts, Motion, CoverSync, TrackCols } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, IconButton, SearchField, TrackRow, Cover, CircleMask, EmptyState, Icon, WheelForward, Scroll } from "components.slint";
+import { Button, IconButton, SearchField, TrackRow, Cover, CircleMask, EmptyState, Icon, WheelForward, Scroll, PinActions } from "components.slint";
 import { TrackMenu, TrackTableHead } from "screens.slint";
+import { PlMenuItem, PlMenuSeparator } from "playlists.slint";
 
 // Запрос обложки: когда плитка постоит на месте 120 мс (как AlbumTile).
 component CoverAsk {
@@ -38,16 +39,18 @@ component SectionHead inherits Rectangle {
     in property <bool> toggle: false;
     in property <bool> open: false;
     in property <string> link;
-    in property <int> enter-index: 0;
+    in property <int> section: 0;   // номер раздела на экране (0 — первый)
     callback toggled();
     callback link-clicked();
 
     height: 32px;
     opacity: Motion.entering ? 0 : 1;
-    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+    animate opacity { delay: Motion.entering ? 0ms : Motion.section(root.section); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
 
     head := Rectangle {
         x: 0;
+        y: Motion.entering ? Motion.rise-offset : 0px;
+        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
         width: row.preferred-width + 16px;
         height: parent.height;
         border-radius: Layout.radius-s;
@@ -64,8 +67,9 @@ component SectionHead inherits Rectangle {
             Text {
                 text: root.title;
                 color: Palette.text;
-                font-size: Type.h3;
+                font-size: Type.tagline;
                 font-weight: Type.semibold;
+                letter-spacing: Type.track-title;
                 vertical-alignment: center;
             }
             if root.count != "" : Text {
@@ -89,6 +93,8 @@ component SectionHead inherits Rectangle {
 
     if root.link != "" : Rectangle {
         x: parent.width - self.width;
+        y: Motion.entering ? Motion.rise-offset : 0px;
+        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
         width: link-row.preferred-width + 16px;
         height: parent.height;
         border-radius: Layout.radius-s;
@@ -125,7 +131,8 @@ component SectionHead inherits Rectangle {
 // Плитка: ширина — из ряда (tile-w), обложка квадратная = ширина − 16 (cw), название и подпись под ней. Hover — подъём обложки с тенью и кнопка «Играть» в углу.
 component HomeTile inherits Rectangle {
     in property <int> index;
-    in property <int> enter-index: 0;
+    in property <int> enter-index: 0;   // место в ряду: ступень каскада stagger
+    in property <int> section: 0;       // номер раздела: общая задержка section
     in property <string> title;
     in property <string> subtitle;
     in property <image> cover;
@@ -147,11 +154,11 @@ component HomeTile inherits Rectangle {
 
     width: 144px;
     height: root.cw + 8px + (root.subtitle != "" ? 52px : 32px);
-    border-radius: Layout.radius-m;
+    border-radius: Layout.radius-l;
     background: area.has-hover ? Palette.hover : Palette.canvas;
     animate background { duration: Motion.hover; easing: linear; }
     opacity: Motion.entering ? 0 : 1;
-    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+    animate opacity { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: button;
     accessible-label: root.title + (root.subtitle != "" ? " — " + root.subtitle : "") + (root.heart ? @tr(", в избранном") : "");
     accessible-action-default => { root.clicked(); }
@@ -176,28 +183,16 @@ component HomeTile inherits Rectangle {
         width: root.width;
         height: root.height;
         y: Motion.entering ? Motion.enter-offset : 0px;
-        animate y { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
 
         // обложка и значки: подъём на lift при наведении
         art := Rectangle {
             width: root.width;
             height: root.height;
-            y: area.has-hover ? -Motion.lift : 0px;
+            y: root.hot ? -Motion.lift : 0px;
             animate y { duration: Motion.lift-time; easing: ease-out-quad; }
 
-            // тень под обложкой проявляется при наведении
-            Rectangle {
-                x: 8px;
-                y: 8px;
-                width: root.cw;
-                height: root.cw;
-                border-radius: 4px;
-                background: Palette.pressed;
-                drop-shadow-color: #00000040;
-                drop-shadow-offset-y: 4px;
-                drop-shadow-blur: area.has-hover ? 14px : 0px;
-                animate drop-shadow-blur { duration: Motion.lift-time; easing: ease-out-quad; }
-            }
+            // тень под обложкой убрана по схеме Apple: плитка меняет фон, обложка скруглена маской
             Cover {
                 x: 8px;
                 y: 8px;
@@ -205,7 +200,11 @@ component HomeTile inherits Rectangle {
                 height: root.cw;
                 source: root.cover;
                 has-image: root.has-cover;
-                radius: 4px;
+                radius: Layout.radius-m;
+                masked: true;
+                // цвет маски углов — тот же анимированный фон плитки: без этого маска переключалась
+                // мгновенно, а фон плавно (Motion.hover), и на время перехода по углам обложки был виден шов
+                mask-bg: root.background;
                 icon-size: 40px;
                 source-mark: root.source;
             }
@@ -214,7 +213,7 @@ component HomeTile inherits Rectangle {
                 y: 8px;
                 width: root.cw;
                 height: root.cw;
-                border-radius: 4px;
+                border-radius: Layout.radius-m;
                 background: Palette.pressed;
                 Image {
                     source: Icons.list-music;
@@ -235,29 +234,6 @@ component HomeTile inherits Rectangle {
                     colorize: Palette.accent;
                     width: 14px;
                     height: 14px;
-                }
-            }
-            // кнопка «Играть» появляется снизу-вверх при наведении
-            play-btn := Rectangle {
-                visible: root.show-play;
-                opacity: root.hot ? 1 : 0;
-                x: 8px + root.cw - 48px;
-                y: 8px + root.cw - 48px + (root.hot ? 0px : 6px);
-                width: 40px;
-                height: 40px;
-                border-radius: 20px;
-                background: play-area.has-hover ? Palette.accent-hover : Palette.accent;
-                animate opacity { duration: Motion.pop; easing: ease-out-quad; }
-                animate y { duration: Motion.pop; easing: ease-out-quad; }
-                Image {
-                    source: root.playing ? Icons.pause : Icons.play;
-                    colorize: Palette.on-accent;
-                    width: 18px;
-                    height: 18px;
-                }
-                play-area := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.play(); }
                 }
             }
         }
@@ -287,12 +263,38 @@ component HomeTile inherits Rectangle {
             vertical-alignment: center;
         }
     }
+
+    // кнопка «Играть» — отдельным слоем поверх всей плитки (объявлена последней, в body не вложена):
+    // клик по ней играет плейлист, а не открывает его
+    play-btn := Rectangle {
+        visible: root.show-play;
+        opacity: root.hot ? 1 : 0;
+        x: 8px + root.cw - 48px;
+        y: 8px + root.cw - 48px + (root.hot ? -Motion.lift : 6px);
+        width: 40px;
+        height: 40px;
+        border-radius: 20px;
+        background: play-area.has-hover ? Palette.accent-hover : Palette.accent;
+        animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+        animate y { duration: Motion.pop; easing: ease-out-quad; }
+        Image {
+            source: root.playing ? Icons.pause : Icons.play;
+            colorize: Palette.on-accent;
+            width: 18px;
+            height: 18px;
+        }
+        play-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.play(); }
+        }
+    }
 }
 
 // Плитка исполнителя: ширина — из ряда (artist-w), аватар = ширина − 16, имя под ним. Hover — подъём аватара.
 component ArtistTile inherits Rectangle {
     in property <int> index;
-    in property <int> enter-index: 0;
+    in property <int> enter-index: 0;   // место в ряду: ступень каскада stagger
+    in property <int> section: 0;       // номер раздела: общая задержка section
     in property <string> name;
     in property <image> cover;
     in property <bool> has-cover: false;
@@ -301,11 +303,11 @@ component ArtistTile inherits Rectangle {
 
     width: 128px;
     height: root.width + 32px;
-    border-radius: Layout.radius-m;
+    border-radius: Layout.radius-l;
     background: area.has-hover ? Palette.hover : Palette.canvas;
     animate background { duration: Motion.hover; easing: linear; }
     opacity: Motion.entering ? 0 : 1;
-    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+    animate opacity { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: button;
     accessible-label: root.name + @tr(", исполнитель");
     accessible-action-default => { root.clicked(); }
@@ -323,7 +325,7 @@ component ArtistTile inherits Rectangle {
         width: root.width;
         height: root.height;
         y: Motion.entering ? Motion.enter-offset : 0px;
-        animate y { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
 
         Rectangle {
             x: 8px;
@@ -389,7 +391,7 @@ component RowArrow inherits Rectangle {
     height: 36px;
     border-radius: 18px;
     border-width: 1px;
-    border-color: Palette.outline;
+    border-color: Palette.hairline;
     background: a.pressed ? Palette.pressed : (a.has-hover ? Palette.hover : Palette.surface);
     opacity: root.shown ? 1 : 0;
     animate opacity { duration: Motion.pop; easing: ease-out-quad; }
@@ -467,15 +469,16 @@ export struct HomeSummaryData {
 component SummaryCard inherits Rectangle {
     in property <string> title;
     in property <HomeSummaryData> summary;
-    in property <int> enter-index: 0;
+    in property <int> enter-index: 0;   // место в ряду карточек
+    in property <int> section: 0;       // номер раздела «Итоги»
 
     min-width: 240px;
     horizontal-stretch: 1;
     height: 132px;
-    border-radius: Layout.radius-m;
+    border-radius: Layout.radius-l;
     background: Palette.surface;
     opacity: Motion.entering ? 0 : 1;
-    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+    animate opacity { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: groupbox;
     accessible-label: root.title + ", " + root.summary.caption;
 
@@ -483,8 +486,8 @@ component SummaryCard inherits Rectangle {
     body := Rectangle {
         width: root.width;
         height: root.height;
-        y: Motion.entering ? Motion.enter-offset : 0px;
-        animate y { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+        y: Motion.entering ? Motion.rise-offset : 0px;
+        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
 
         VerticalLayout {
             padding: 16px;
@@ -501,6 +504,7 @@ component SummaryCard inherits Rectangle {
                 color: Palette.text;
                 font-size: Type.h3;
                 font-weight: Type.semibold;
+                letter-spacing: Type.track-title;
                 overflow: elide;
             }
             if root.summary.empty : Text {
@@ -553,6 +557,31 @@ export component HomeScreen inherits Rectangle {
     callback search-started(string);
     callback open-playlist(int);
     callback play-playlist(int);
+    // «Перемешать» из меню плитки плейлиста на главной (id)
+    callback shuffle-playlist(int);
+
+    // меню плитки плейлиста (ПКМ): id, позиция относительно экрана, выезд
+    property <int> pl-menu-id: -1;
+    property <length> pl-menu-x;
+    property <length> pl-menu-y;
+    property <bool> pl-menu-anim: false;
+    pl-menu-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.pl-menu-anim = true;
+        }
+    }
+
+    function open-pl-menu(id: int, x: length, y: length) {
+        root.pl-menu-id = id;
+        root.pl-menu-x = x - root.absolute-position.x;
+        root.pl-menu-y = y - root.absolute-position.y;
+        root.pl-menu-anim = false;
+        pl-menu-timer.running = true;
+        pl-menu.show();
+    }
     callback show-playlists();
     callback show-artists();
     callback open-artist(int);
@@ -640,28 +669,31 @@ export component HomeScreen inherits Rectangle {
         height: Layout.topbar-h;
         background: Palette.canvas;
         if root.width >= 800px : Text {
-            x: 32px;
+            x: 32px - (Motion.entering ? Motion.slide-offset : 0px);
             height: parent.height;
             text: @tr("Главная");
             color: Palette.text;
-            font-size: Type.h2;
+            font-size: Type.h1;
             font-weight: Type.semibold;
+            letter-spacing: Type.track-display;
             vertical-alignment: center;
-            // заголовок мягко въезжает снизу вверх и проявляется
-            y: Motion.entering ? Motion.enter-offset / 2 : 0px;
-            animate y { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+            // заголовок выезжает слева и проявляется
+            animate x { duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
             opacity: Motion.entering ? 0 : 1;
             animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
         }
         SearchField {
-            width: root.width - 48px < 280px ? root.width - 48px : Math.min(520px, root.width - 48px);
-            x: (parent.width - self.width) / 2;
+            // место под заголовок «Главная» (h1): поле по центру, но не залезает на заголовок
+            property <length> left-min: root.width >= 800px ? 212px : 24px;
+            width: Math.max(160px, Math.min(520px, root.width - self.left-min - 24px));
+            x: Math.max((parent.width - self.width) / 2, self.left-min);
             // поле «садится» сверху и проявляется первым
             y: (parent.height - self.height) / 2 + (Motion.entering ? -Motion.enter-offset / 2 : 0px);
             opacity: Motion.entering ? 0 : 1;
             animate y { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
             animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
             placeholder: @tr("Поиск по фонотеке и сетевым источникам");
+            show-history: true;
             text <=> root.query;
             edited(t) => {
                 if (t != "") {
@@ -723,7 +755,7 @@ export component HomeScreen inherits Rectangle {
             padding-right: 24px;
             padding-top: 8px;
             padding-bottom: 24px;
-            spacing: 24px;
+            spacing: 40px;
             alignment: start;
 
             // ---------- Недавние плейлисты
@@ -732,7 +764,7 @@ export component HomeScreen inherits Rectangle {
                 SectionHead {
                     title: @tr("Недавние плейлисты");
                     link: @tr("Все");
-                    enter-index: 0;
+                    section: 0;
                     link-clicked => { root.show-playlists(); }
                 }
                 HorizontalLayout {
@@ -743,7 +775,8 @@ export component HomeScreen inherits Rectangle {
                         visible: i < root.tiles;
                         width: i < root.tiles ? root.tile-w : 0px;
                         index: i;
-                        enter-index: i + 1;
+                        enter-index: i;
+                        section: 0;
                         title: p.name;
                         subtitle: "";
                         cover: p.cover;
@@ -752,6 +785,7 @@ export component HomeScreen inherits Rectangle {
                         show-play: true;
                         clicked => { root.open-playlist(p.id); }
                         play => { root.play-playlist(p.id); }
+                        menu-requested(x, y) => { root.open-pl-menu(p.id, x, y); }
                         cover-requested(idx) => { root.request-cover(0, idx); }
                     }
                 }
@@ -762,7 +796,7 @@ export component HomeScreen inherits Rectangle {
                 spacing: 8px;
                 SectionHead {
                     title: @tr("Новые релизы");
-                    enter-index: 1;
+                    section: 1;
                 }
                 HorizontalLayout {
                     spacing: 16px;
@@ -772,7 +806,8 @@ export component HomeScreen inherits Rectangle {
                         visible: i < root.tiles;
                         width: i < root.tiles ? root.tile-w : 0px;
                         index: i;
-                        enter-index: i + 5;
+                        enter-index: i;
+                        section: 1;
                         title: p.name;
                         subtitle: p.meta;
                         cover: p.cover;
@@ -790,7 +825,7 @@ export component HomeScreen inherits Rectangle {
                 SectionHead {
                     title: @tr("Исполнители");
                     link: @tr("Все");
-                    enter-index: 1;
+                    section: 2;
                     link-clicked => { root.show-artists(); }
                 }
                 Rectangle {
@@ -815,7 +850,8 @@ export component HomeScreen inherits Rectangle {
                         alignment: start;
                         for a[i] in root.artists : ArtistTile {
                             index: i;
-                            enter-index: i + 2;
+                            enter-index: i;
+                            section: 2;
                             width: root.artist-w;
                             name: a.name;
                             cover: a.cover;
@@ -847,7 +883,7 @@ export component HomeScreen inherits Rectangle {
                 SectionHead {
                     title: @tr("Давно не слушали");
                     link: @tr("Играть все");
-                    enter-index: 2;
+                    section: 3;
                     link-clicked => { root.play-forgotten-all(); }
                 }
                 HorizontalLayout {
@@ -858,7 +894,8 @@ export component HomeScreen inherits Rectangle {
                         visible: i < root.tiles;
                         width: i < root.tiles ? root.tile-w : 0px;
                         index: i;
-                        enter-index: i + 6;
+                        enter-index: i;
+                        section: 3;
                         title: t.title;
                         subtitle: t.artist;
                         cover: t.cover;
@@ -877,14 +914,14 @@ export component HomeScreen inherits Rectangle {
                 SectionHead {
                     title: @tr("Итоги");
                     link: @tr("Вся статистика");
-                    enter-index: 3;
+                    section: 4;
                     link-clicked => { root.open-stats(); }
                 }
                 HorizontalLayout {
                     spacing: 16px;
                     alignment: start;
-                    SummaryCard { title: @tr("Итоги месяца"); summary: root.month; enter-index: 4; }
-                    SummaryCard { title: @tr("Итоги года"); summary: root.year; enter-index: 5; }
+                    SummaryCard { title: @tr("Итоги месяца"); summary: root.month; section: 4; enter-index: 0; }
+                    SummaryCard { title: @tr("Итоги года"); summary: root.year; section: 4; enter-index: 1; }
                 }
             }
 
@@ -897,7 +934,7 @@ export component HomeScreen inherits Rectangle {
                     toggle: true;
                     open: root.liked-open;
                     link: root.liked-open ? @tr("Открыть «Избранное»") : "";
-                    enter-index: 2;
+                    section: 5;
                     toggled => {
                         let opening = !root.liked-open;
                         root.toggle-liked();
@@ -916,7 +953,8 @@ export component HomeScreen inherits Rectangle {
                         visible: i < root.tiles;
                         width: i < root.tiles ? root.tile-w : 0px;
                         index: i;
-                        enter-index: i + 3;
+                        enter-index: i;
+                        section: 5;
                         title: t.title;
                         subtitle: t.artist;
                         cover: t.cover;
@@ -969,7 +1007,7 @@ export component HomeScreen inherits Rectangle {
                     toggle: true;
                     open: root.recent-open;
                     link: root.recent-open ? @tr("Открыть «Историю»") : "";
-                    enter-index: 3;
+                    section: 6;
                     toggled => {
                         let opening = !root.recent-open;
                         root.toggle-recent();
@@ -987,7 +1025,8 @@ export component HomeScreen inherits Rectangle {
                         visible: i < root.tiles;
                         width: i < root.tiles ? root.tile-w : 0px;
                         index: i;
-                        enter-index: i + 4;
+                        enter-index: i;
+                        section: 6;
                         title: t.title;
                         subtitle: t.artist;
                         cover: t.cover;
@@ -1027,6 +1066,73 @@ export component HomeScreen inherits Rectangle {
                         total: root.recent-total;
                         more => { root.more-recent(); }
                         collapse => { root.toggle-recent(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // меню плитки плейлиста (ПКМ): открыть, играть, перемешать, закрепить
+    pl-menu := PopupWindow {
+        x: Math.max(0px, Math.min(root.pl-menu-x, root.width - 240px));
+        y: root.pl-menu-y;
+        width: 232px;
+        height: 8px + 4 * 36px + 9px;
+        Rectangle {
+            background: Palette.surface;
+            border-width: 1px;
+            border-color: Palette.hairline;
+            border-radius: Layout.radius-m;
+            // меню выезжает сверху вниз и проявляется
+            opacity: root.pl-menu-anim ? 1 : 0;
+            y: root.pl-menu-anim ? 0px : -Motion.pop-offset;
+            animate opacity { duration: root.pl-menu-anim ? Motion.pop : 0ms; easing: ease-out-quad; }
+            animate y { duration: root.pl-menu-anim ? Motion.pop : 0ms; easing: ease-out-quint; }
+            VerticalLayout {
+                padding: 4px;
+                PlMenuItem {
+                    text: @tr("Открыть");
+                    has-icon: true;
+                    icon: Icons.arrow-up-right;
+                    shown: root.pl-menu-anim;
+                    enter-index: 0;
+                    clicked => {
+                        root.open-playlist(root.pl-menu-id);
+                        pl-menu.close();
+                    }
+                }
+                PlMenuItem {
+                    text: @tr("Играть");
+                    has-icon: true;
+                    icon: Icons.play;
+                    shown: root.pl-menu-anim;
+                    enter-index: 1;
+                    clicked => {
+                        root.play-playlist(root.pl-menu-id);
+                        pl-menu.close();
+                    }
+                }
+                PlMenuItem {
+                    text: @tr("Перемешать");
+                    has-icon: true;
+                    icon: Icons.shuffle;
+                    shown: root.pl-menu-anim;
+                    enter-index: 2;
+                    clicked => {
+                        root.shuffle-playlist(root.pl-menu-id);
+                        pl-menu.close();
+                    }
+                }
+                PlMenuSeparator { }
+                PlMenuItem {
+                    text: PinActions.playlist-pinned(root.pl-menu-id, PinActions.revision) ? @tr("Открепить") : @tr("Закрепить");
+                    has-icon: true;
+                    icon: PinActions.playlist-pinned(root.pl-menu-id, PinActions.revision) ? Icons.pin-off : Icons.pin;
+                    shown: root.pl-menu-anim;
+                    enter-index: 3;
+                    clicked => {
+                        PinActions.toggle-playlist(root.pl-menu-id);
+                        pl-menu.close();
                     }
                 }
             }

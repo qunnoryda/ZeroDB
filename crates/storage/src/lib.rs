@@ -166,6 +166,18 @@ const TRACK_COLUMNS: &str = "r.id, c.id, r.title, r.artist_display, r.album_titl
 /// В фонотеку попадают записи с локальным кандидатом; избранное подтягивается LEFT JOIN.
 const TRACK_JOINS: &str = "JOIN audio_candidates c ON c.recording_id = r.id AND c.provider_id = 'local' \
      LEFT JOIN favorites f ON f.recording_id = r.id";
+/// Коллекция — фонотека плюс сетевые записи из избранного и плейлистов. Кандидат тот же, что в
+/// `list_favorites`: локальный, иначе первый сохранённый. Используется с [`COLLECTION_FILTER`].
+const COLLECTION_JOINS: &str = "JOIN audio_candidates c ON c.id = COALESCE(
+     (SELECT c2.id FROM audio_candidates c2 WHERE c2.recording_id = r.id AND c2.provider_id = 'local'
+      ORDER BY c2.id LIMIT 1),
+     (SELECT MIN(c3.id) FROM audio_candidates c3 WHERE c3.recording_id = r.id))
+     LEFT JOIN favorites f ON f.recording_id = r.id";
+/// Трек в коллекции: локальный файл, или запись в избранном, или в каком-либо плейлисте. Просто
+/// закешированные или прослушанные онлайн-треки (без избранного и плейлистов) сюда не попадают.
+const COLLECTION_FILTER: &str = "(c.provider_id = 'local'
+     OR r.id IN (SELECT recording_id FROM favorites)
+     OR r.id IN (SELECT recording_id FROM playlist_items))";
 
 pub struct Db {
     conn: Connection,
@@ -490,7 +502,8 @@ impl Db {
     // Исполнители
     // ------------------------------------------------------------------
 
-    /// Список исполнителей фонотеки.
+    /// Список исполнителей коллекции: фонотека и сетевые записи из избранного или плейлистов.
+    /// Просто закешированные или прослушанные онлайн-треки в список не входят.
     ///
     /// Правило группировки: исполнитель = `album_artist`, если он задан, иначе `artist_display`
     /// (значения сравниваются точно, регистр не сворачивается). Треки без тега исполнителя
@@ -498,8 +511,8 @@ impl Db {
     /// Сортировка — по названию без учёта регистра. Обложка — из самой свежей записи с обложкой.
     pub fn list_artists(&self) -> Result<Vec<ArtistRow>> {
         let sql = format!(
-            "SELECT {ARTIST_KEY}, r.album_title, r.cover_key FROM recordings r
-             WHERE EXISTS (SELECT 1 FROM audio_candidates c WHERE c.recording_id = r.id AND c.provider_id = 'local')
+            "SELECT {ARTIST_KEY}, r.album_title, r.cover_key FROM recordings r {COLLECTION_JOINS}
+             WHERE {COLLECTION_FILTER}
              ORDER BY r.updated_at DESC, r.id DESC"
         );
         let mut stmt = self.conn.prepare(&sql)?;
@@ -520,8 +533,8 @@ impl Db {
                 group.2 = cover.map(CoverKey);
             }
         }
-        // Счётчики — только фонотека: каталог Deezer под тем же именем бывает чужим или склеенным
-        // из нескольких артистов, и «90 треков» при одном скачанном вводят в заблуждение.
+        // Счётчики — только коллекция, а не каталог Deezer: каталог под тем же именем бывает чужим
+        // или склеенным из нескольких артистов, и «90 треков» при одном скачанном вводят в заблуждение.
         let mut artists: Vec<ArtistRow> = groups
             .into_iter()
             .map(|(name, (track_count, albums, cover_key))| ArtistRow {
@@ -540,16 +553,18 @@ impl Db {
         Ok(artists)
     }
 
-    /// Страница исполнителя: треки группы `name` (порядок как у списка «Треки», без дублей записей)
-    /// и альбомы, собранные из этих треков в порядке их первого появления.
+    /// Страница исполнителя: треки коллекции группы `name` (порядок как у списка «Треки», без дублей
+    /// записей; сетевые — из избранного или плейлистов) и альбомы, собранные из этих треков в порядке
+    /// их первого появления.
     pub fn artist_detail(&self, name: &str) -> Result<ArtistPage> {
         let sql = format!(
-            "SELECT {TRACK_COLUMNS} FROM recordings r {TRACK_JOINS}
-             WHERE {ARTIST_KEY} = ?1
+            "SELECT {TRACK_COLUMNS}, c.provider_id, c.provider_display_name
+             FROM recordings r {COLLECTION_JOINS}
+             WHERE {ARTIST_KEY} = ?1 AND {COLLECTION_FILTER}
              ORDER BY r.album_title, r.disc_no, r.track_no, r.title_norm, r.id"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![name], row_to_track)?;
+        let rows = stmt.query_map(params![name], row_to_collection_track)?;
         let mut seen = HashSet::new();
         let mut tracks = Vec::new();
         for row in rows {
@@ -612,6 +627,48 @@ impl Db {
         }
         tx.commit()?;
         Ok(added)
+    }
+
+    /// Переставить избранное: запись `id` встаёт на позицию `new_index` в списке «Избранного»
+    /// (порядок задаёт created_at по убыванию). Времена раздаются заново по новому порядку и
+    /// остаются строго убывающими; UPDATE только у строк, чьё время изменилось.
+    pub fn move_favorite(&mut self, id: RecordingId, new_index: usize) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let rows: Vec<(i64, i64)> = {
+            let mut stmt = tx.prepare(
+                "SELECT recording_id, created_at FROM favorites ORDER BY created_at DESC, recording_id DESC",
+            )?;
+            let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        // Времена по позициям, как они были (по убыванию).
+        let times: Vec<i64> = rows.iter().map(|&(_, t)| t).collect();
+        let from = rows
+            .iter()
+            .position(|&(rid, _)| rid == id.0)
+            .ok_or_else(|| StorageError::Invalid("избранное не найдено".into()))?;
+        let mut pairs = rows;
+        let moved = pairs.remove(from);
+        pairs.insert(new_index.min(pairs.len()), moved);
+        // Новые времена по позициям: исходное, если оно строго больше предыдущего, иначе предыдущее - 1.
+        let mut assigned: Vec<i64> = Vec::with_capacity(times.len());
+        for &t in &times {
+            let v = match assigned.last() {
+                Some(&prev) if t >= prev => prev - 1,
+                _ => t,
+            };
+            assigned.push(v);
+        }
+        for (k, &(rid, old)) in pairs.iter().enumerate() {
+            if assigned[k] != old {
+                tx.execute(
+                    "UPDATE favorites SET created_at = ?2 WHERE recording_id = ?1",
+                    params![rid, assigned[k]],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn is_favorite(&self, id: RecordingId) -> Result<bool> {
@@ -1438,6 +1495,15 @@ fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryTrackRow> {
         }
         Ok(t)
     })
+}
+
+/// Строка коллекции: как `row_to_track`, плюс `source` для сетевых записей. Ожидает запрос с
+/// `TRACK_COLUMNS` (14 колонок), за ними `c.provider_id, c.provider_display_name`.
+fn row_to_collection_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryTrackRow> {
+    let mut track = row_to_track(r)?;
+    let provider: Option<String> = r.get(14)?;
+    track.source = provider.filter(|p| p != "local").and(r.get::<_, Option<String>>(15)?);
+    Ok(track)
 }
 
 /// Превращает пользовательский ввод в выражение FTS5: каждый токен в кавычках,

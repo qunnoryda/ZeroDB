@@ -10,7 +10,7 @@ use core_model::i18n::{tr, trf, trn};
 use core_model::*;
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
-use super::{Presenter, ROW_COVER_PX, TILE_COVER_PX, artist_counts, format_duration};
+use super::{Presenter, ROW_COVER_PX, TILE_COVER_PX, artist_counts, format_duration, set_album_header};
 use crate::artwork::Target;
 use crate::{AlbumData, AppWindow, TrackRowData};
 
@@ -62,7 +62,7 @@ impl OnlineArtistState {
     }
 }
 
-fn fans_text(n: u64) -> String {
+pub(super) fn fans_text(n: u64) -> String {
     let (v, unit) = match n {
         0..=999 => return trf("{} слушателей на Deezer", &[&n]),
         1_000..=999_999 => (n as f64 / 1_000.0, tr("тыс.")),
@@ -167,6 +167,8 @@ impl Presenter {
     pub(super) fn on_online_event(&mut self, ui: &AppWindow, e: OnlineEvent) {
         match e {
             OnlineEvent::Artist(a) => {
+                // исполнитель текущего трека — для блока «Об исполнителе» на панели «Сейчас играет»
+                self.now_artist_online(ui, &a);
                 if a.query != self.online_artist.query {
                     return;
                 }
@@ -339,14 +341,13 @@ impl Presenter {
         self.album_cover_key = r.cover_key.clone();
         self.album_band_rgb = None;
         self.apply_album_band();
-        ui.set_album_has_cover(false);
+        set_album_header(&ui, Image::default(), false);
         if let Some(key) = self.album_cover_key.clone()
             && let Some((img, avg)) = self.request(&key, TILE_COVER_PX, Target::AlbumHeader)
         {
             self.album_band_rgb = Some(avg);
             self.apply_album_band();
-            ui.set_album_cover(img);
-            ui.set_album_has_cover(true);
+            set_album_header(&ui, img, true);
         }
     }
 

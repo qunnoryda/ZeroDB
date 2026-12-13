@@ -1178,7 +1178,10 @@ impl Core {
                     self.queue_reset();
                 }
             }
-            C::StartRadio { seed } => self.start_radio(seed),
+            C::StartRadio { seed } => {
+                self.playlists.context = None;
+                self.start_radio(seed);
+            }
             C::SelectEntryCandidate { entry_id, candidate_id } => {
                 let Some((_, candidate_id)) = self.promote_candidate_now(candidate_id) else { return };
                 if self.queue.set_candidate(entry_id, candidate_id) {
@@ -1186,8 +1189,9 @@ impl Core {
                 }
             }
             C::ClearQueue { keep_active } => {
-                // Очередь заменили другим способом: сессия радио заканчивается.
+                // Очередь заменили другим способом: сессия радио заканчивается, контекст плейлиста теряется.
                 self.radio_stop();
+                self.playlists.context = None;
                 self.abandon_pending();
                 if !keep_active {
                     self.handle_ui(C::Stop);
@@ -1451,6 +1455,8 @@ impl Core {
     }
 
     fn play_entry(&mut self, id: QueueEntryId) {
+        // Плейлист запоминает трек сразу при выборе: сетевой трек может ещё ждать загрузку.
+        self.note_playlist_track(id);
         // Удалённая запись без готового файла: ждём загрузку, прежнее воспроизведение не трогаем.
         if let Some(entry) = self.queue.get(id).cloned()
             && let Some(candidate) = self.remote_candidate(&entry)
@@ -1473,6 +1479,7 @@ impl Core {
         // Открытие нового трека сбрасывает предзагрузку в плеере.
         self.preloaded = None;
         self.queue.set_active(Some(id));
+        self.note_playlist_track(id);
         self.position_ms = 0;
         self.position_at_ms = self.now_ms();
         // Длительность из метаданных записи, пока плеер не сообщит свою (по `.part` он может её не знать).
@@ -1523,6 +1530,9 @@ impl Core {
         match self.queue.next_after_active(auto) {
             Some(id) => self.play_entry(id),
             None => {
+                if auto {
+                    self.finish_playlist_context();
+                }
                 self.record_history();
                 let _ = self.player.stop();
                 self.preloaded = None;
@@ -2321,6 +2331,12 @@ impl Core {
                 self.send_favorites();
             }
             LibraryCommand::ListFavorites => self.send_favorites(),
+            LibraryCommand::MoveFavorite { recording_id, new_index } => {
+                match self.db.move_favorite(recording_id, new_index) {
+                    Ok(()) => self.send_favorites(),
+                    Err(e) => self.error(trf("Трек не перемещён: {}", &[&e])),
+                }
+            }
             LibraryCommand::ListHistory { limit } => self.send_history(limit.min(PAGE_LIMIT_MAX)),
             LibraryCommand::RemoveHistoryEntry { recording_id, played_at_ms } => {
                 match self.db.remove_history_entry(recording_id, played_at_ms) {

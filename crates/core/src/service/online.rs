@@ -235,7 +235,7 @@ impl Core {
             OnlineMsg::Artist { result: Ok(a), .. } => {
                 let (pid, name, playable) = self.deezer_provider();
                 let top = self.remote.register_tracks(&self.db, a.top, &pid, &name, a.covers);
-                // Счётчики каталога — в кеш (список исполнителей их не показывает: там только фонотека).
+                // Счётчики каталога — в кеш (список исполнителей считает только коллекцию, без каталога).
                 if let Err(e) = self.db.store_artist_online_counts(&a.query, a.album_count, a.track_count) {
                     log::warn!("счётчики исполнителя не сохранены: {e}");
                 }

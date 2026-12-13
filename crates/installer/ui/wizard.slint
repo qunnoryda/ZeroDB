@@ -2,23 +2,54 @@
 
 import { Palette as StdPalette } from "std-widgets.slint";
 
+// Цвета — нейтральные серые по схеме Apple, как в теме плеера (app-slint/ui/theme.slint);
+// акцент — тот же лососевый. Установщик не импортирует theme.slint (отдельный крейт), поэтому значения продублированы.
 global P {
     out property <bool> dark: StdPalette.color-scheme == ColorScheme.dark;
-    out property <color> canvas: dark ? #181A19 : #F6F4EF;
-    out property <color> surface: dark ? #232624 : #FFFFFF;
-    out property <color> hover: dark ? #2B302D : #F0EDE7;
-    out property <color> pressed: dark ? #353B37 : #E8E4DC;
-    out property <color> text: dark ? #F2F1EB : #222522;
-    out property <color> secondary: dark ? #B7BDB7 : #555D58;
+    out property <color> canvas: dark ? #1D1D1F : #F5F5F7;
+    out property <color> surface: dark ? #272729 : #FFFFFF;
+    out property <color> hover: dark ? #2C2C2E : #EBEBED;
+    out property <color> pressed: dark ? #363638 : #E0E0E3;
+    out property <color> text: dark ? #F5F5F7 : #1D1D1F;
+    out property <color> secondary: dark ? #A1A1A6 : #6E6E73;
     out property <color> accent: dark ? #F0A48D : #8C3826;
     out property <color> accent-hover: dark ? #F6B59F : #7C3021;
-    out property <color> on-accent: dark ? #222522 : #FFFFFF;
-    out property <color> outline: dark ? #8B958C : #70766F;
-    out property <color> rule: dark ? #424842 : #D9DAD3;
+    out property <color> on-accent: dark ? #1D1D1F : #FFFFFF;
+    out property <color> outline: dark ? #6E6E73 : #86868B;
+    out property <color> rule: dark ? #38383A : #D2D2D7;
+    // волосяная граница (тише rule), как Palette.hairline в теме плеера
+    out property <color> hairline: dark ? #323234 : #E0E0E0;
     out property <color> error: dark ? #FFA4AF : #962B36;
     out property <color> warn-bg: dark ? #382D29 : #F2E3DB;
-    out property <color> disabled-fg: dark ? #6F776F : #8B918C;
-    out property <color> disabled-bg: dark ? #2B2F2C : #E8E6E0;
+    out property <color> disabled-fg: dark ? #6E6E73 : #8E8E93;
+    out property <color> disabled-bg: dark ? #2C2C2E : #E8E8ED;
+}
+
+// Скругления и трекинг — те же значения, что Layout.radius-* и Type.track-* в теме плеера.
+global R {
+    out property <length> s: 8px;
+    out property <length> m: 11px;
+    out property <length> l: 18px;
+}
+
+global T {
+    out property <length> track-display: -0.6px;
+    out property <length> track-title: -0.4px;
+}
+
+// Длительности анимаций: установщик не импортирует theme.slint, поэтому значения продублированы
+// из Motion плеера (app-slint/ui/theme.slint). Software-рендерер: только opacity и x.
+global Motion {
+    // проявление элементов
+    out property <duration> enter: 320ms;
+    // выезд страницы мастера (крупный блок)
+    out property <duration> slide: 460ms;
+    // кнопки и подсказки
+    out property <duration> pop: 180ms;
+    // сдвиг страницы при переходе вбок
+    out property <length> slide-offset: 28px;
+    // шаг каскада: текст под заголовком появляется чуть позже
+    out property <duration> stagger: 70ms;
 }
 
 component Btn inherits Rectangle {
@@ -28,7 +59,13 @@ component Btn inherits Rectangle {
     callback clicked();
     height: 36px;
     min-width: 104px;
-    border-radius: 4px;
+    // появление кнопки при показе страницы (кнопки создаются заново на каждом шаге)
+    property <bool> shown: false;
+    init => { self.shown = true; }
+    opacity: self.shown ? 1 : 0;
+    animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+    // капсула: полный полукруг по высоте
+    border-radius: root.height / 2;
     background: !root.enabled ? P.disabled-bg
         : root.primary ? (ta.has-hover ? P.accent-hover : P.accent)
         : (ta.pressed ? P.pressed : (ta.has-hover ? P.hover : P.surface));
@@ -99,17 +136,38 @@ component Check inherits Rectangle {
     }
 }
 
+// Заголовок страницы проявляется первым, пояснения — следом (каскад: Body на шаг Motion.stagger позже).
 component Title inherits Text {
     color: P.text;
     font-size: 20px;
-    font-weight: 700;
+    font-weight: 600;
+    letter-spacing: T.track-title;
     wrap: word-wrap;
+    property <bool> shown: false;
+    init => { self.shown = true; }
+    opacity: self.shown ? 1 : 0;
+    animate opacity { duration: Motion.enter; easing: ease-out-quad; }
 }
 
 component Body inherits Text {
     color: P.secondary;
     font-size: 14px;
     wrap: word-wrap;
+    property <bool> shown: false;
+    init => { self.shown = true; }
+    opacity: self.shown ? 1 : 0;
+    animate opacity { duration: Motion.enter; delay: Motion.stagger; easing: ease-out-quad; }
+}
+
+// Страница мастера: при переходе вперёд выезжает справа, назад — слева; проявляется вместе с ним.
+component Page inherits VerticalLayout {
+    in property <bool> forward: true;
+    property <bool> shown: false;
+    init => { self.shown = true; }
+    x: self.shown ? 0px : (self.forward ? Motion.slide-offset : -Motion.slide-offset);
+    opacity: self.shown ? 1 : 0;
+    animate x { duration: Motion.slide; easing: ease-out-quint; }
+    animate opacity { duration: Motion.enter; easing: ease-out-quad; }
 }
 
 component Bar inherits Rectangle {
@@ -165,6 +223,8 @@ export component Wizard inherits Window {
 
     property <bool> busy: root.page == 3 || root.page == 11;
     property <int> step: root.page <= 2 ? root.page + 1 : 0;
+    // направление последнего перехода: 1 — вперёд (страница выезжает справа), −1 — назад (слева)
+    property <int> page-dir: 1;
 
     // ----- шапка
     Rectangle {
@@ -188,7 +248,7 @@ export component Wizard inherits Window {
             VerticalLayout {
                 alignment: center;
                 spacing: 2px;
-                Text { text: "ZeroDB " + root.version; color: P.text; font-size: 16px; font-weight: 700; }
+                Text { text: "ZeroDB " + root.version; color: P.text; font-size: 16px; font-weight: 600; letter-spacing: T.track-title; }
                 Text {
                     text: root.mode == 1 ? "Удаление" : (root.updating ? "Обновление" : "Установка") + " для текущего пользователя";
                     color: P.secondary;
@@ -211,7 +271,8 @@ export component Wizard inherits Window {
         width: root.width;
         height: root.height - 72px - 68px;
 
-        if root.page == 0 : VerticalLayout {
+        if root.page == 0 : Page {
+            forward: root.page-dir >= 0;
             padding: 28px;
             spacing: 12px;
             Title { text: root.updating ? "Обновление ZeroDB" : "Добро пожаловать в ZeroDB"; }
@@ -224,7 +285,7 @@ export component Wizard inherits Window {
             Rectangle { vertical-stretch: 1; }
         }
 
-        if root.page == 1 : VerticalLayout {
+        if root.page == 1 : Page { forward: root.page-dir >= 0;
             padding: 28px;
             spacing: 14px;
             Title { text: "Куда установить"; }
@@ -234,7 +295,8 @@ export component Wizard inherits Window {
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 36px;
-                    border-radius: 4px;
+                    // однострочное поле — капсула
+                    border-radius: self.height / 2;
                     border-width: 1px;
                     border-color: P.outline;
                     background: P.surface;
@@ -258,7 +320,7 @@ export component Wizard inherits Window {
             Rectangle { vertical-stretch: 1; }
         }
 
-        if root.page == 2 : VerticalLayout {
+        if root.page == 2 : Page { forward: root.page-dir >= 0;
             padding: 28px;
             spacing: 14px;
             Title { text: "Дополнительно: YouTube и SoundCloud"; }
@@ -269,7 +331,7 @@ export component Wizard inherits Window {
                 checked <=> root.adapters;
             }
             if root.adapters : Rectangle {
-                border-radius: 4px;
+                border-radius: R.m;
                 background: P.warn-bg;
                 VerticalLayout {
                     padding: 12px;
@@ -284,7 +346,7 @@ export component Wizard inherits Window {
             Rectangle { vertical-stretch: 1; }
         }
 
-        if root.page == 3 || root.page == 11 : VerticalLayout {
+        if root.page == 3 || root.page == 11 : Page { forward: root.page-dir >= 0;
             padding: 28px;
             spacing: 14px;
             Title { text: root.page == 3 ? (root.updating ? "Обновление…" : "Установка…") : "Удаление…"; }
@@ -294,7 +356,7 @@ export component Wizard inherits Window {
             Rectangle { vertical-stretch: 1; }
         }
 
-        if root.page == 4 : VerticalLayout {
+        if root.page == 4 : Page { forward: root.page-dir >= 0;
             padding: 28px;
             spacing: 14px;
             Title { text: root.updating ? "ZeroDB обновлён" : "ZeroDB установлен"; }
@@ -303,7 +365,7 @@ export component Wizard inherits Window {
             Rectangle { vertical-stretch: 1; }
         }
 
-        if root.page == 5 : VerticalLayout {
+        if root.page == 5 : Page { forward: root.page-dir >= 0;
             padding: 28px;
             spacing: 14px;
             Title { text: "Не получилось"; color: P.error; }
@@ -311,7 +373,7 @@ export component Wizard inherits Window {
             Rectangle { vertical-stretch: 1; }
         }
 
-        if root.page == 10 : VerticalLayout {
+        if root.page == 10 : Page { forward: root.page-dir >= 0;
             padding: 28px;
             spacing: 14px;
             Title { text: "Удалить ZeroDB?"; }
@@ -325,7 +387,7 @@ export component Wizard inherits Window {
             Rectangle { vertical-stretch: 1; }
         }
 
-        if root.page == 12 : VerticalLayout {
+        if root.page == 12 : Page { forward: root.page-dir >= 0;
             padding: 28px;
             spacing: 14px;
             Title { text: "ZeroDB удалён"; }
@@ -352,13 +414,13 @@ export component Wizard inherits Window {
 
             if root.page == 1 || root.page == 2 : Btn {
                 text: "Назад";
-                clicked => { root.page -= 1; }
+                clicked => { root.page-dir = -1; root.page -= 1; }
             }
             if root.page == 0 || root.page == 1 : Btn {
                 text: "Далее";
                 primary: true;
                 enabled: root.page != 1 || root.install-dir != "";
-                clicked => { root.page += 1; }
+                clicked => { root.page-dir = 1; root.page += 1; }
             }
             if root.page == 2 : Btn {
                 text: root.updating ? "Обновить" : "Установить";

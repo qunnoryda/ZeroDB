@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.5.0-rc2"
+version = "1.5.0"
 edition = "2024"
 authors = ["qunnoryda", "Claude (Anthropic)"]
 license = "GPL-3.0-or-later"
@@ -74,9 +74,10 @@ symphonia-format-isomp4 = { path = "vendor/symphonia-format-isomp4" }
 [profile.dev]
 debug = "line-tables-only"
 
+# codegen-units = 16: app-slint (сгенерированный Slint код) оптимизируется во все потоки, а не в один.
 [profile.release]
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 strip = "symbols"
 
 # Установщик: важнее размер, чем скорость (цель — установщик ≤ 30 МБ). Плеер этот профиль не трогает.
@@ -84,6 +85,7 @@ strip = "symbols"
 inherits = "release"
 opt-level = "z"
 lto = "fat"
+codegen-units = 1
 
 # Сжатие плеера в build.rs установщика (40 МБ) — без оптимизации оно идёт минуты.
 [profile.release.build-override]

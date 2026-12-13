@@ -25,6 +25,7 @@ mod artist_online;
 mod equalizer;
 mod home;
 mod lang;
+mod now_artist;
 mod playback;
 mod playlists;
 mod account;
@@ -32,6 +33,7 @@ mod onboarding;
 mod scrobble;
 mod search;
 mod services;
+mod search_history;
 mod sidebar;
 mod tools;
 mod stats;
@@ -69,6 +71,10 @@ const LYRICS_WAIT: Duration = Duration::from_secs(20);
 const ROW_COVER_PX: u16 = 64;
 const TILE_COVER_PX: u16 = 256;
 const NOW_COVER_PX: u16 = 128;
+/// Скругление обложки текущего трека в пикселях (доля стороны): мини-обложки нижней панели и трея
+/// (8 px на 48 px) и крупная — панель и экран «Сейчас играет» (радиус там = сторона / 16).
+const NOW_SMALL_ROUND: f32 = 1.0 / 6.0;
+const NOW_BIG_ROUND: f32 = 1.0 / 16.0;
 /// Экран «Сейчас играет»: обложка 400 px → берём бакет 512 (providers::covers::SIZES).
 const NOW_LARGE_COVER_PX: u16 = 512;
 
@@ -191,10 +197,13 @@ pub struct Presenter {
     home: home::HomeState,
     /// Онлайн-раздел страницы исполнителя и онлайн-релиз на экране «Альбом».
     online_artist: artist_online::OnlineArtistState,
+    now_artist: now_artist::NowArtistState,
     /// Альбомы в поиске и сохранённые релизы (presenter/albums_online.rs).
     albums_online: albums_online::AlbumsState,
     /// Сайдбар: «Закреплённое» и «Недавние» (presenter/sidebar.rs).
     sidebar: sidebar::SidebarState,
+    /// История поиска (presenter/search_history.rs).
+    search_history: search_history::SearchHistoryState,
     /// Адаптеры и аккаунты (presenter/adapters.rs).
     adapters: adapters::AdaptersState,
     eq: equalizer::EqState,
@@ -284,11 +293,13 @@ impl Presenter {
             playlists: playlists::PlaylistState::new(ui),
             home: home::HomeState::new(ui),
             online_artist: artist_online::OnlineArtistState::new(ui),
+            now_artist: now_artist::NowArtistState::default(),
             albums_online: albums_online::AlbumsState::new(ui),
             tools: tools::ToolsState::new(ui),
             stats: stats::StatsState::new(ui),
             smart: smart::SmartState::new(ui),
             sidebar: sidebar::SidebarState::new(ui),
+            search_history: Default::default(),
             adapters: adapters::AdaptersState::new(ui),
             eq: equalizer::EqState::new(ui),
             lang: lang::LangState::default(),
@@ -579,7 +590,8 @@ impl Presenter {
         if rec_changed {
             self.refresh_lyrics(ui);
         }
-        // Подсветка текущего в очереди.
+        // Подсветка текущего в очереди (и его номер — для «Далее в очереди» на панели).
+        ui.set_queue_current(self.queue_rows.iter().position(|r| Some(r.entry_id) == active_entry).map_or(-1, |i| i as i32));
         for (i, row) in self.queue_rows.iter().enumerate() {
             if let Some(mut d) = self.queue_model.row_data(i) {
                 let current = Some(row.entry_id) == active_entry;
@@ -643,7 +655,7 @@ impl Presenter {
         ui.set_now_has_backdrop(false);
         if let Some(key) = key {
             if let Some((img, _)) = self.request(&key, NOW_COVER_PX, Target::Now) {
-                ui.set_now_cover(img);
+                ui.set_now_cover(crate::artwork::rounded(&img, NOW_SMALL_ROUND));
                 ui.set_now_has_cover(true);
             }
             if let Some((img, _)) = self.request(&key, NOW_LARGE_COVER_PX, Target::NowLarge) {
@@ -651,6 +663,8 @@ impl Presenter {
             }
         }
         self.refresh_now_format(ui);
+        let artist = ui.get_now_artist().to_string();
+        self.refresh_now_artist(ui, &artist);
     }
 
     fn refresh_playing_flags(&mut self) {
@@ -851,8 +865,12 @@ impl Presenter {
                 offline: matches!(r.badge, AvailabilityBadge::PinnedOffline | AvailabilityBadge::CachedReady),
             })
             .collect();
+        let current = rows.iter().position(|r| Some(r.entry_id) == active).map_or(-1, |i| i as i32);
         self.queue_rows = rows;
         self.queue_model.set_vec(data);
+        if let Some(ui) = self.ui() {
+            ui.set_queue_current(current);
+        }
         for i in 0..self.queue_rows.len() {
             if let Some(key) = self.queue_rows[i].cover_key.clone()
                 && let Some((img, _)) = self.request(&key, ROW_COVER_PX, Target::Queue(i))
@@ -962,6 +980,7 @@ impl Presenter {
             }
         }
         self.search_query = query.to_string();
+        self.search_history_record(query);
         self.start_search(None);
     }
 
@@ -1708,6 +1727,7 @@ impl Presenter {
             Target::SavedAlbum(i) => self.saved_album_key(i),
             Target::OnlineTop(_) | Target::OnlineLatest(_) | Target::OnlineAlbum(_) => self.online_target_key(t),
             Target::SidebarPinned(_) | Target::SidebarRecent(_) => self.sidebar_target_key(t),
+            Target::NowArtist => self.now_artist_key(),
         };
         k.map(|k| k.0)
     }
@@ -1755,7 +1775,7 @@ impl Presenter {
             }
             Target::Now => {
                 if let Some(ui) = self.ui() {
-                    ui.set_now_cover(img);
+                    ui.set_now_cover(if has { crate::artwork::rounded(&img, NOW_SMALL_ROUND) } else { img });
                     ui.set_now_has_cover(has);
                 }
             }
@@ -1766,8 +1786,7 @@ impl Presenter {
             }
             Target::AlbumHeader => {
                 if let Some(ui) = self.ui() {
-                    ui.set_album_cover(img);
-                    ui.set_album_has_cover(has);
+                    set_album_header(&ui, img, has);
                 }
             }
             Target::ArtistAvatar(i) => {
@@ -1787,8 +1806,7 @@ impl Presenter {
             Target::ArtistTrack(i) => set_track(&self.artist_tracks_model, i, img),
             Target::ArtistHeader => {
                 if let Some(ui) = self.ui() {
-                    ui.set_artist_cover(img);
-                    ui.set_artist_has_cover(has);
+                    set_artist_header(&ui, img, has);
                 }
             }
             Target::PlaylistTile(_) | Target::PlaylistCover(_) | Target::PlaylistTrack(_) => self.set_playlist_image(t, img, has),
@@ -1803,6 +1821,7 @@ impl Presenter {
             Target::SavedAlbum(i) => self.set_saved_album_image(i, img, has),
             Target::OnlineTop(_) | Target::OnlineLatest(_) | Target::OnlineAlbum(_) => self.set_online_image(t, img, has),
             Target::SidebarPinned(_) | Target::SidebarRecent(_) => self.set_sidebar_image(t, img, has),
+            Target::NowArtist => self.set_now_artist_image(has.then_some(img)),
         }
     }
 
@@ -1861,14 +1880,13 @@ impl Presenter {
         self.album_cover_key = a.cover_key.clone();
         self.album_band_rgb = None;
         self.apply_album_band();
-        ui.set_album_has_cover(false);
+        set_album_header(&ui, Image::default(), false);
         if let Some(key) = self.album_cover_key.clone()
             && let Some((img, avg)) = self.request(&key, TILE_COVER_PX, Target::AlbumHeader)
         {
             self.album_band_rgb = Some(avg);
             self.apply_album_band();
-            ui.set_album_cover(img);
-            ui.set_album_has_cover(true);
+            set_album_header(&ui, img, true);
         }
     }
 
@@ -1941,9 +1959,14 @@ impl Presenter {
         let track_rows: Vec<TrackRowData> = tracks.iter().map(|t| self.track_row(t)).collect();
         self.artist_tracks_model.set_vec(track_rows);
         self.artist_tracks = tracks;
+        // меню альбомов на странице исполнителя: индекс каждого альбома в фонотеке (-1 — нет)
+        let lib: Vec<i32> = (0..self.artist_albums.len())
+            .map(|i| self.artist_album_library_index(i).map_or(-1, |x| x as i32))
+            .collect();
+        ui.set_artist_album_lib(ModelRc::new(VecModel::from(lib)));
 
         self.artist_band_rgb = None;
-        ui.set_artist_has_cover(false);
+        set_artist_header(&ui, Image::default(), false);
         self.apply_album_band();
         self.request_artist_header(ui);
     }
@@ -1955,8 +1978,7 @@ impl Presenter {
         {
             self.artist_band_rgb = Some(avg);
             self.apply_album_band();
-            ui.set_artist_cover(img);
-            ui.set_artist_has_cover(true);
+            set_artist_header(&ui, img, true);
         }
     }
 
@@ -1996,18 +2018,21 @@ impl Presenter {
     /// Альбом из страницы исполнителя открывается как обычный альбом: находим его в списке альбомов
     /// по первой записи этого альбома (в группе исполнителя).
     pub fn open_artist_album(&mut self, index: usize) {
-        let Some(title) = self.artist_albums.get(index).map(|a| a.title.clone()) else { return };
-        let Some(&track) = self
-            .artist_tracks
-            .iter()
-            .find(|t| t.album == title)
-            .and_then(|t| self.track_index.get(&t.recording_id.0))
-        else {
-            return;
-        };
-        if let Some(album) = self.albums.iter().position(|a| a.tracks.contains(&track)) {
+        if let Some(album) = self.artist_album_library_index(index) {
             self.open_album(album);
         }
+    }
+
+    /// Индекс в `albums` (фонотека) для альбома `index` со страницы исполнителя (`artist_albums`).
+    /// `None`, если альбома нет в фонотеке (например, группа «Без альбома»).
+    pub fn artist_album_library_index(&self, index: usize) -> Option<usize> {
+        let title = &self.artist_albums.get(index)?.title;
+        let &track = self
+            .artist_tracks
+            .iter()
+            .find(|t| &t.album == title)
+            .and_then(|t| self.track_index.get(&t.recording_id.0))?;
+        self.albums.iter().position(|a| a.tracks.contains(&track))
     }
 
     fn artist_ids(&self) -> Vec<RecordingId> {
@@ -2041,6 +2066,8 @@ impl Presenter {
         ui.set_theme_mode(theme_to_index(prefs.theme));
         ui.set_reduce_motion(prefs.reduce_motion);
         ui.set_online_metadata(online_metadata);
+        // трек мог восстановиться раньше настроек: запрос исполнителя для панели ещё не уходил
+        self.now_artist_retry(ui);
         ui.set_replay_gain_mode(replay_gain_to_index(rg_mode));
         ui.set_replay_gain_preamp(preamp_db);
         ui.set_replay_gain_preamp_text(format_preamp_db(preamp_db).into());
@@ -2429,6 +2456,29 @@ impl Presenter {
         }
     }
 
+    /// Меню альбома: играть альбом `index` (индекс в `albums`) с начала.
+    pub fn play_album_at(&self, index: usize, shuffle: bool) {
+        let Some(a) = self.albums.get(index) else { return };
+        let start = if shuffle { pseudo_random(a.tracks.len()) } else { 0 };
+        self.play_from(self.ids_from(&a.tracks), start, shuffle);
+    }
+
+    /// Меню альбома: добавить альбом `index` в очередь — следующим (`next`) или в конец.
+    /// «Следующим» вставляется сразу после текущего трека, поэтому идём с конца, чтобы порядок альбома сохранился.
+    pub fn queue_album_at(&self, index: usize, next: bool) {
+        let Some(a) = self.albums.get(index) else { return };
+        let ids = self.ids_from(&a.tracks);
+        if next {
+            for id in ids.into_iter().rev() {
+                self.core.send(UiCommand::EnqueueRecording { recording_id: id, candidate_id: None, mode: EnqueueMode::PlayNext });
+            }
+        } else {
+            for id in ids {
+                self.core.send(UiCommand::EnqueueRecording { recording_id: id, candidate_id: None, mode: EnqueueMode::AppendEnd });
+            }
+        }
+    }
+
     /// Избранное как очередь: «Играть» / двойной клик — с выбранной строки, до конца списка.
     pub fn play_favorite(&self, index: usize) {
         self.play_from(self.favorite_ids(), index, false);
@@ -2442,6 +2492,17 @@ impl Presenter {
 
     fn favorite_ids(&self) -> Vec<RecordingId> {
         self.favorites.iter().map(|t| t.recording_id).collect()
+    }
+
+    /// Перенос строки «Избранного» мышью: `from` — строка до переноса, `to` — новая позиция (индекс после удаления).
+    pub fn move_favorite(&mut self, from: i32, to: i32) {
+        let (Ok(from), Ok(new_index)) = (usize::try_from(from), usize::try_from(to)) else {
+            return;
+        };
+        let Some(row) = self.favorites.get(from) else {
+            return;
+        };
+        self.core.send(UiCommand::Library(LibraryCommand::MoveFavorite { recording_id: row.recording_id, new_index }));
     }
 
     /// Строка истории: играет только этот трек (как результат поиска), очередь не меняется.
@@ -2926,7 +2987,7 @@ fn album_title_or_placeholder(title: &str) -> String {
 
 /// Подложка: доминантный цвет обложки, смешанный с фоном (k = 0,80 светлая, 0,70 тёмная).
 fn band_color(rgb: Option<u32>, dark: bool) -> Color {
-    let canvas: u32 = if dark { 0x181A19 } else { 0xF6F4EF };
+    let canvas: u32 = if dark { 0x1D1D1F } else { 0xF5F5F7 };
     let k = if dark { 0.70 } else { 0.80 };
     mix(rgb.unwrap_or(0xB5523B), canvas, k)
 }
@@ -2939,12 +3000,31 @@ fn pseudo_random(n: usize) -> usize {
     t as usize % n
 }
 
+/// Обложка шапки альбома и размытый фон шапки из неё.
+pub(crate) fn set_album_header(ui: &AppWindow, img: Image, has: bool) {
+    let backdrop = if has { crate::backdrop::blurred(&img) } else { None };
+    ui.set_album_has_backdrop(backdrop.is_some());
+    ui.set_album_backdrop(backdrop.unwrap_or_default());
+    ui.set_album_cover(img);
+    ui.set_album_has_cover(has);
+}
+
+/// Обложка шапки исполнителя и размытый фон шапки из неё.
+pub(crate) fn set_artist_header(ui: &AppWindow, img: Image, has: bool) {
+    let backdrop = if has { crate::backdrop::blurred(&img) } else { None };
+    ui.set_artist_has_backdrop(backdrop.is_some());
+    ui.set_artist_backdrop(backdrop.unwrap_or_default());
+    // круглый аватар: углы прозрачные в самих пикселях (шапка — полупрозрачное стекло, маска цветом видна)
+    ui.set_artist_cover(if has { crate::artwork::rounded(&img, 0.5) } else { img });
+    ui.set_artist_has_cover(has);
+}
+
 /// Большая обложка «Сейчас играет» и размытый фон из неё.
 fn set_now_big(ui: &AppWindow, img: Image, has: bool) {
     let backdrop = if has { crate::backdrop::blurred(&img) } else { None };
     ui.set_now_has_backdrop(backdrop.is_some());
     ui.set_now_backdrop(backdrop.unwrap_or_default());
-    ui.set_now_cover_big(img);
+    ui.set_now_cover_big(if has { crate::artwork::rounded(&img, NOW_BIG_ROUND) } else { img });
     ui.set_now_big_has_cover(has);
 }
 

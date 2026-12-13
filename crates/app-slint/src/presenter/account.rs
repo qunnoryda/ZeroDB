@@ -71,7 +71,9 @@ impl Presenter {
         // аватарку читаем с диска только когда сменился путь или версия (новая картинка — тот же путь)
         let key = (s.avatar.clone(), s.avatar_rev);
         if self.acc_avatar_key.as_ref() != Some(&key) {
-            let image = s.avatar.as_ref().and_then(|path| slint::Image::load_from_path(path).ok());
+            let image = s.avatar.as_ref().and_then(|path| slint::Image::load_from_path(path).ok())
+                // круг прямо в пикселях: в сайдбаре аватар стоит на полупрозрачном «стекле»
+                .map(|i| crate::artwork::rounded(&i, 0.5));
             ui.set_acc_has_avatar(image.is_some());
             ui.set_acc_avatar(image.unwrap_or_default());
             self.acc_avatar_key = Some(key);

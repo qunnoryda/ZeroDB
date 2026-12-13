@@ -4,7 +4,7 @@
 import { PlaylistTileData, PlaylistTrackData, MatchRowData, MatchOptionData } from "types.slint";
 import { Palette, Layout, Type, Motion, Fmt, Fonts, TrackCols, CoverSync } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Icon, IconButton, Button, Cover, DirectScrollView, WheelForward, Scroll, PinActions } from "components.slint";
+import { Icon, IconButton, Button, Cover, RoundMask, DirectScrollView, WheelForward, Scroll, PinActions } from "components.slint";
 import { TopBar } from "screens.slint";
 import { SmartStrip } from "smart.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
@@ -104,9 +104,12 @@ component PlaylistCover inherits Rectangle {
     in property <[image]> covers;
     in property <length> size: 184px;
 
+    // маска углов: software-рендерер не режет картинки по радиусу, поэтому фон под мозаикой — отдельно
+    in property <color> mask-bg: Palette.canvas;
+
     width: root.size;
     height: root.size;
-    border-radius: Layout.radius-s;
+    border-radius: Layout.radius-l;
     clip: true;
     background: root.covers.length >= 4 ? Palette.canvas : Palette.pressed;
 
@@ -155,10 +158,16 @@ component PlaylistCover inherits Rectangle {
         source: Icons.list-music;
         colorize: Palette.secondary;
     }
+    RoundMask {
+        width: root.width;
+        height: root.height;
+        radius: Layout.radius-l;
+        bg: root.mask-bg;
+    }
 }
 
 // Пункт попап-меню 36 с подсказкой справа (F2, Del) и необязательной иконкой.
-component PlMenuItem inherits Rectangle {
+export component PlMenuItem inherits Rectangle {
     in property <string> text;
     in property <string> hint;
     in property <bool> has-icon: false;
@@ -183,28 +192,42 @@ component PlMenuItem inherits Rectangle {
     accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
 
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        spacing: 12px;
-        alignment: stretch;
-        if root.has-icon : Icon {
-            source: root.icon;
-            colorize: root.danger ? Palette.error : Palette.secondary;
+    // содержимое пункта выезжает на pop-offset снизу (внутренний блок: пункт в раскладке меню y не трогает)
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        y: root.shown ? 0px : Motion.pop-offset;
+        animate y {
+            delay: root.shown ? Motion.stagger(root.enter-index) : 0ms;
+            duration: root.shown ? Motion.pop : 0ms;
+            easing: ease-out-quint;
         }
-        Text {
-            horizontal-stretch: 1;
-            text: root.text;
-            color: root.danger ? Palette.error : Palette.text;
-            font-size: Type.body;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        Text {
-            text: root.hint;
-            color: Palette.secondary;
-            font-size: Type.cap;
-            vertical-alignment: center;
+
+        HorizontalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 12px;
+            alignment: stretch;
+            if root.has-icon : Icon {
+                source: root.icon;
+                colorize: root.danger ? Palette.error : Palette.secondary;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.text;
+                color: root.danger ? Palette.error : Palette.text;
+                font-size: Type.body;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: root.hint;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                vertical-alignment: center;
+            }
         }
     }
 
@@ -215,7 +238,7 @@ component PlMenuItem inherits Rectangle {
 }
 
 // Разделитель внутри попапа: 1 px rule с отступом 4.
-component PlMenuSeparator inherits Rectangle {
+export component PlMenuSeparator inherits Rectangle {
     height: 9px;
     Rectangle {
         x: 0;
@@ -240,10 +263,12 @@ component PlaylistTile inherits Rectangle {
     callback clicked();
     callback badge-clicked();
     callback cover-requested(int);
+    callback menu-requested(length, length);   // ПКМ: абсолютные координаты курсора
 
     width: 192px;
     height: 240px;
-    border-radius: Layout.radius-m;
+    // плитка — карточка радиуса 18 без рамки и тени; выделение — сменой фона
+    border-radius: Layout.radius-l;
     background: area.has-hover ? Palette.hover : Palette.canvas;
     animate background { duration: Motion.hover; }
     accessible-role: button;
@@ -272,6 +297,11 @@ component PlaylistTile inherits Rectangle {
             keys.focus();
             root.clicked();
         }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                root.menu-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
     }
 
     // кольцо фокуса accent 2 px
@@ -280,7 +310,7 @@ component PlaylistTile inherits Rectangle {
         y: 0;
         width: parent.width;
         height: parent.height;
-        border-radius: Layout.radius-m;
+        border-radius: Layout.radius-l;
         border-width: 2px;
         border-color: Palette.accent;
         visible: keys.has-focus;
@@ -304,20 +334,16 @@ component PlaylistTile inherits Rectangle {
             easing: ease-out-quad;
         }
 
-        // обложка: при наведении приподнимается на lift и получает мягкую тень
+        // обложка 176 (≥ 160): радиус 18, маска под фон плитки (тот же фон, что при hover)
         Rectangle {
             x: 8px;
             y: 8px - (area.has-hover ? Motion.lift : 0px);
             width: 176px;
             height: 176px;
-            border-radius: Layout.radius-m;
+            border-radius: Layout.radius-l;
             clip: true;
             background: Palette.pressed;
-            drop-shadow-blur: 12px;
-            drop-shadow-offset-y: 4px;
-            drop-shadow-color: area.has-hover ? #00000033 : #00000000;
             animate y { duration: Motion.lift-time; easing: ease-out-quad; }
-            animate drop-shadow-color { duration: Motion.lift-time; }
             if root.has-cover : Image {
                 width: parent.width;
                 height: parent.height;
@@ -330,6 +356,12 @@ component PlaylistTile inherits Rectangle {
                 size: 40px;
                 source: Icons.list-music;
                 colorize: Palette.secondary;
+            }
+            RoundMask {
+                width: parent.width;
+                height: parent.height;
+                radius: Layout.radius-l;
+                bg: area.has-hover ? Palette.hover : Palette.canvas;
             }
         }
 
@@ -401,6 +433,31 @@ export component PlaylistsScreen inherits Rectangle {
     callback service-import-clicked();
     callback open-report(int);
     callback request-cover(int);
+    // «Играть» / «Перемешать» из меню плитки: id плейлиста, shuffle
+    callback play-playlist-id(int, bool);
+
+    // меню плитки (ПКМ): id плейлиста, позиция относительно экрана, выезд
+    property <int> tile-menu-id: -1;
+    property <length> tile-menu-x;
+    property <length> tile-menu-y;
+    property <bool> tile-menu-anim: false;
+    tile-menu-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.tile-menu-anim = true;
+        }
+    }
+
+    function open-tile-menu(id: int, x: length, y: length) {
+        root.tile-menu-id = id;
+        root.tile-menu-x = x - root.absolute-position.x;
+        root.tile-menu-y = y - root.absolute-position.y;
+        root.tile-menu-anim = false;
+        tile-menu-timer.running = true;
+        tile-menu.show();
+    }
 
     background: Palette.canvas;
     clip: true;
@@ -437,34 +494,45 @@ export component PlaylistsScreen inherits Rectangle {
         if root.playlists.length > 0 : Rectangle {
             height: Layout.toolbar-h;
             background: Palette.canvas;
-            opacity: Motion.entering ? 0 : 1;
-            animate opacity {
-                delay: Motion.entering ? 0ms : Motion.stagger(1);
-                duration: Motion.entering ? 0ms : Motion.enter;
-                easing: ease-out-quad;
-            }
-            HorizontalLayout {
-                padding-left: 24px;
-                padding-right: 24px;
-                spacing: 8px;
-                alignment: stretch;
-                Button {
-                    text: @tr("Создать");
-                    kind: 0;
-                    width: 104px;
-                    clicked => { root.create-clicked(); }
+            // кнопки выезжают снизу блоком «раздела» (section): содержимое — внутренний блок, строка остаётся в раскладке
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                y: Motion.entering ? Motion.rise-offset : 0px;
+                opacity: Motion.entering ? 0 : 1;
+                animate y {
+                    delay: Motion.entering ? 0ms : Motion.section(1);
+                    duration: Motion.entering ? 0ms : Motion.slide;
+                    easing: ease-out-quint;
                 }
-                Button {
-                    text: @tr("Импорт из файла или Spotify…");
-                    kind: 1;
-                    clicked => { root.import-clicked(); }
+                animate opacity {
+                    delay: Motion.entering ? 0ms : Motion.section(1);
+                    duration: Motion.entering ? 0ms : Motion.enter;
+                    easing: ease-out-quad;
                 }
-                if root.service-import : Button {
-                    text: @tr("Из YouTube, Spotify, SoundCloud…");
-                    kind: 1;
-                    clicked => { root.service-import-clicked(); }
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 8px;
+                    alignment: stretch;
+                    Button {
+                        text: @tr("Создать");
+                        kind: 0;
+                        width: 104px;
+                        clicked => { root.create-clicked(); }
+                    }
+                    Button {
+                        text: @tr("Импортировать из файла…");
+                        kind: 1;
+                        clicked => { root.import-clicked(); }
+                    }
+                    if root.service-import : Button {
+                        text: @tr("Из YouTube, Spotify, SoundCloud…");
+                        kind: 1;
+                        clicked => { root.service-import-clicked(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                 }
-                Rectangle { horizontal-stretch: 1; }
             }
         }
 
@@ -500,6 +568,7 @@ export component PlaylistsScreen inherits Rectangle {
                         color: Palette.text;
                         font-size: Type.h2;
                         font-weight: Type.semibold;
+                        letter-spacing: Type.track-title;
                     }
                 }
                 HorizontalLayout {
@@ -523,7 +592,7 @@ export component PlaylistsScreen inherits Rectangle {
                         clicked => { root.create-clicked(); }
                     }
                     Button {
-                        text: @tr("Импорт из файла или Spotify…");
+                        text: @tr("Импортировать из файла…");
                         kind: 1;
                         clicked => { root.import-clicked(); }
                     }
@@ -562,7 +631,9 @@ export component PlaylistsScreen inherits Rectangle {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
             content-width: root.width;
-            content-height: Math.max(root.height, Math.floor((root.playlists.length + root.cols - 1) / root.cols) * root.pitch-y + 16px);
+            // высота содержимого = ряды плиток (+ нижний отступ 16px); без Math.max(root.height, …):
+            // root.height включает шапку и тулбар, из-за него прокрутка была возможна при малом числе плейлистов
+            content-height: Math.floor((root.playlists.length + root.cols - 1) / root.cols) * root.pitch-y + 16px;
 
             for p[i] in root.playlists : PlaylistTile {
                 x: 24px + Math.mod(i, root.cols) * 208px;
@@ -577,6 +648,74 @@ export component PlaylistsScreen inherits Rectangle {
                 clicked => { root.open-playlist(p.id); }
                 badge-clicked => { root.open-report(p.id); }
                 cover-requested(idx) => { root.request-cover(idx); }
+                menu-requested(x, y) => { root.open-tile-menu(p.id, x, y); }
+            }
+        }
+    }
+
+    // меню плитки (ПКМ): открыть, играть, перемешать, закрепить
+    tile-menu := PopupWindow {
+        x: Math.max(0px, Math.min(root.tile-menu-x, root.width - 240px));
+        y: root.tile-menu-y;
+        width: 232px;
+        height: 8px + 4 * 36px + 9px;
+        Rectangle {
+            background: Palette.surface;
+            border-width: 1px;
+            border-color: Palette.hairline;
+            border-radius: Layout.radius-m;
+            // меню выезжает сверху вниз и проявляется
+            opacity: root.tile-menu-anim ? 1 : 0;
+            y: root.tile-menu-anim ? 0px : -Motion.pop-offset;
+            animate opacity { duration: root.tile-menu-anim ? Motion.pop : 0ms; easing: ease-out-quad; }
+            animate y { duration: root.tile-menu-anim ? Motion.pop : 0ms; easing: ease-out-quint; }
+            VerticalLayout {
+                padding: 4px;
+                PlMenuItem {
+                    text: @tr("Открыть");
+                    has-icon: true;
+                    icon: Icons.arrow-up-right;
+                    shown: root.tile-menu-anim;
+                    enter-index: 0;
+                    clicked => {
+                        root.open-playlist(root.tile-menu-id);
+                        tile-menu.close();
+                    }
+                }
+                PlMenuItem {
+                    text: @tr("Играть");
+                    has-icon: true;
+                    icon: Icons.play;
+                    shown: root.tile-menu-anim;
+                    enter-index: 1;
+                    clicked => {
+                        root.play-playlist-id(root.tile-menu-id, false);
+                        tile-menu.close();
+                    }
+                }
+                PlMenuItem {
+                    text: @tr("Перемешать");
+                    has-icon: true;
+                    icon: Icons.shuffle;
+                    shown: root.tile-menu-anim;
+                    enter-index: 2;
+                    clicked => {
+                        root.play-playlist-id(root.tile-menu-id, true);
+                        tile-menu.close();
+                    }
+                }
+                PlMenuSeparator { }
+                PlMenuItem {
+                    text: PinActions.playlist-pinned(root.tile-menu-id, PinActions.revision) ? @tr("Открепить") : @tr("Закрепить");
+                    has-icon: true;
+                    icon: PinActions.playlist-pinned(root.tile-menu-id, PinActions.revision) ? Icons.pin-off : Icons.pin;
+                    shown: root.tile-menu-anim;
+                    enter-index: 3;
+                    clicked => {
+                        PinActions.toggle-playlist(root.tile-menu-id);
+                        tile-menu.close();
+                    }
+                }
             }
         }
     }
@@ -674,6 +813,9 @@ component PlTrackRow inherits Rectangle {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                 root.press-down = true;
                 root.did-drag = false;
+            } else if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                // ПКМ — меню строки у курсора. open-row-menu вычитает ширину меню (272px) как для кнопки «…», поэтому +272px
+                root.menu-requested(self.absolute-position.x + self.mouse-x + 272px, self.absolute-position.y + self.mouse-y);
             } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
                 if (root.did-drag) {
                     root.drag-end();
@@ -779,7 +921,7 @@ component PlTrackRow inherits Rectangle {
                 source: root.cover;
                 has-image: root.has-cover;
                 icon-size: 16px;
-                radius: 4px;
+                radius: Layout.radius-s;
                 source-mark: root.availability == 1 ? root.source : "";
                 opacity: root.unavailable ? 0.5 : 1;
             }
@@ -1109,7 +1251,7 @@ export component PlaylistScreen inherits Rectangle {
 
     function open-row-menu(i: int, x: length, y: length) {
         root.row-menu-index = i;
-        root.row-menu-x = x - root.absolute-position.x - 248px;
+        root.row-menu-x = x - root.absolute-position.x - 272px;
         root.row-menu-y = y - root.absolute-position.y + 4px;
         root.menu-anim = false;
         menu-timer.running = true;
@@ -1251,6 +1393,12 @@ export component PlaylistScreen inherits Rectangle {
                 y: 24px;
                 size: 184px;
                 covers: root.covers;
+                // крупная обложка-герой: мягкая тень и маска под фон шапки
+                mask-bg: Palette.selected;
+                drop-shadow-color: Palette.cover-shadow;
+                drop-shadow-blur: 30px;
+                drop-shadow-offset-x: 3px;
+                drop-shadow-offset-y: 5px;
                 opacity: Motion.entering ? 0 : 1;
                 animate x { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
                 animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
@@ -1264,30 +1412,39 @@ export component PlaylistScreen inherits Rectangle {
                 alignment: end;
                 spacing: 8px;
 
-                Text {
-                    text: @tr("ПЛЕЙЛИСТ");
+                // подпись «ПЛЕЙЛИСТ»: обёртка задаёт высоту раскладке, сдвигается сам текст (y нельзя задавать элементу раскладки)
+                Rectangle {
                     height: 18px;
-                    color: Palette.secondary;
-                    font-size: Type.cap;
-                    font-weight: Type.semibold;
-                    vertical-alignment: center;
-                    opacity: Motion.entering ? 0 : 1;
-                    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    Text {
+                        text: @tr("ПЛЕЙЛИСТ");
+                        width: parent.width;
+                        height: parent.height;
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                        font-weight: Type.semibold;
+                        vertical-alignment: center;
+                        opacity: Motion.entering ? 0 : 1;
+                        y: Motion.entering ? Motion.enter-offset : 0px;
+                        animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                        animate y { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+                    }
                 }
-                // название: текст или поле переименования (в одном месте)
+                // название: текст или поле переименования (в одном месте); выезжает снизу вместе с подписью
                 Rectangle {
                     height: 48px;
                     opacity: Motion.entering ? 0 : 1;
                     animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                     title-label := Text {
                         x: 0;
-                        y: 0;
+                        y: Motion.entering ? Motion.enter-offset : 0px;
+                        animate y { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
                         width: parent.width;
                         height: parent.height;
                         text: root.title-text;
                         color: Palette.text;
                         font-size: Type.h1;
                         font-weight: Type.semibold;
+                        letter-spacing: Type.track-display;
                         font-family: Fonts.meta;
                         overflow: elide;
                         vertical-alignment: center;
@@ -1298,17 +1455,19 @@ export component PlaylistScreen inherits Rectangle {
                         y: 0;
                         width: 460px;
                         height: 48px;
-                        border-radius: Layout.radius-s;
+                        // однострочное поле — капсула
+                        border-radius: self.height / 2;
                         background: Palette.surface;
                         border-width: 2px;
                         border-color: Palette.accent;
                         visible: root.renaming;
                         rename-input := TextInput {
-                            x: 12px;
-                            width: parent.width - 24px;
+                            x: 16px;
+                            width: parent.width - 32px;
                             height: parent.height;
                             font-size: Type.h1;
                             font-weight: Type.semibold;
+                            letter-spacing: Type.track-display;
                             color: Palette.text;
                             vertical-alignment: center;
                             accessible-role: text-input;
@@ -1331,32 +1490,52 @@ export component PlaylistScreen inherits Rectangle {
                         }
                     }
                 }
-                HorizontalLayout {
+                // строка метаданных: обёртка задаёт высоту раскладке, сдвигается внутренний блок (снизу, каскад)
+                Rectangle {
                     height: 24px;
-                    spacing: 8px;
-                    alignment: start;
-                    opacity: Motion.entering ? 0 : 1;
-                    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(3); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
-                    Text {
-                        text: root.meta-text;
-                        color: Palette.secondary;
-                        font-size: Type.body;
-                        font-family: Fonts.meta;
-                        overflow: elide;
-                        vertical-alignment: center;
-                    }
-                    if root.review-count > 0 : PlBadge {
-                        text: @tr("Проверить: {}", root.review-count);
-                        kind: 3;
-                        clicked => { root.open-report(); }
+                    Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        y: Motion.entering ? Motion.enter-offset : 0px;
+                        opacity: Motion.entering ? 0 : 1;
+                        animate y { delay: Motion.entering ? 0ms : Motion.stagger(3); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+                        animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(3); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                        HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            spacing: 8px;
+                            alignment: start;
+                            Text {
+                                text: root.meta-text;
+                                color: Palette.secondary;
+                                font-size: Type.body;
+                                font-family: Fonts.meta;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            if root.review-count > 0 : PlBadge {
+                                text: @tr("Проверить: {}", root.review-count);
+                                kind: 3;
+                                clicked => { root.open-report(); }
+                            }
+                        }
                     }
                 }
-                HorizontalLayout {
+                // кнопки плейлиста: та же схема, каскад следом за метаданными
+                Rectangle {
                     height: 36px;
+                    Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        y: Motion.entering ? Motion.enter-offset : 0px;
+                        opacity: Motion.entering ? 0 : 1;
+                        animate y { delay: Motion.entering ? 0ms : Motion.stagger(4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+                        animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
                     spacing: 8px;
                     alignment: start;
-                    opacity: Motion.entering ? 0 : 1;
-                    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                     Button {
                         text: @tr("Играть");
                         kind: 0;
@@ -1431,6 +1610,8 @@ export component PlaylistScreen inherits Rectangle {
                             root.open-hdr-menu(self.absolute-position.x + self.width, self.absolute-position.y + self.height);
                         }
                     }
+                }
+                }
                 }
             }
         }
@@ -1540,6 +1721,8 @@ export component PlaylistScreen inherits Rectangle {
                 width: Math.min(parent.width - 48px, root.undo-count > 0 ? 400px : 560px);
                 height: 52px;
                 x: (parent.width - self.width) / 2;
+                // тост — капсула
+                border-radius: self.height / 2;
                 // выезжает снизу с проявлением (создаётся при появлении)
                 property <bool> shown: false;
                 Timer {
@@ -1556,8 +1739,7 @@ export component PlaylistScreen inherits Rectangle {
                 animate opacity { duration: Motion.pop; }
                 background: Palette.surface;
                 border-width: 1px;
-                border-color: Palette.outline;
-                border-radius: Layout.radius-m;
+                border-color: Palette.hairline;
                 accessible-role: text;
                 accessible-label: self.message;
                 TouchArea { }   // клики не проходят к строкам под снекбаром
@@ -1613,11 +1795,11 @@ export component PlaylistScreen inherits Rectangle {
         Rectangle {
             background: Palette.surface;
             border-width: 1px;
-            border-color: Palette.outline;
+            border-color: Palette.hairline;
             border-radius: Layout.radius-m;
             // меню выезжает сверху вниз и проявляется
             opacity: root.menu-anim ? 1 : 0;
-            y: root.menu-anim ? 0px : -6px;
+            y: root.menu-anim ? 0px : -Motion.pop-offset;
             animate opacity { duration: root.menu-anim ? Motion.pop : 0ms; easing: ease-out-quad; }
             animate y { duration: root.menu-anim ? Motion.pop : 0ms; easing: ease-out-quint; }
             VerticalLayout {
@@ -1625,6 +1807,8 @@ export component PlaylistScreen inherits Rectangle {
                 PlMenuItem {
                     text: @tr("Переименовать");
                     hint: "F2";
+                    has-icon: true;
+                    icon: Icons.pencil;
                     shown: root.menu-anim;
                     enter-index: 0;
                     clicked => {
@@ -1634,6 +1818,8 @@ export component PlaylistScreen inherits Rectangle {
                 }
                 if root.imported : PlMenuItem {
                     text: @tr("Отчёт импорта");
+                    has-icon: true;
+                    icon: Icons.file-text;
                     shown: root.menu-anim;
                     enter-index: 1;
                     clicked => {
@@ -1643,6 +1829,8 @@ export component PlaylistScreen inherits Rectangle {
                 }
                 PlMenuItem {
                     text: @tr("Экспорт в M3U…");
+                    has-icon: true;
+                    icon: Icons.file-output;
                     shown: root.menu-anim;
                     enter-index: 2;
                     clicked => {
@@ -1672,22 +1860,24 @@ export component PlaylistScreen inherits Rectangle {
     row-menu := PopupWindow {
         x: root.row-menu-x;
         y: root.row-menu-y;
-        width: 248px;
+        width: 272px;
         height: 8px + 6 * 36px + 2 * 9px;
         Rectangle {
             background: Palette.surface;
             border-width: 1px;
-            border-color: Palette.outline;
+            border-color: Palette.hairline;
             border-radius: Layout.radius-m;
             // меню выезжает сверху вниз и проявляется
             opacity: root.menu-anim ? 1 : 0;
-            y: root.menu-anim ? 0px : -6px;
+            y: root.menu-anim ? 0px : -Motion.pop-offset;
             animate opacity { duration: root.menu-anim ? Motion.pop : 0ms; easing: ease-out-quad; }
             animate y { duration: root.menu-anim ? Motion.pop : 0ms; easing: ease-out-quint; }
             VerticalLayout {
                 padding: 4px;
                 PlMenuItem {
                     text: @tr("Играть следующим");
+                    has-icon: true;
+                    icon: Icons.list-start;
                     shown: root.menu-anim;
                     enter-index: 0;
                     clicked => {
@@ -1697,6 +1887,8 @@ export component PlaylistScreen inherits Rectangle {
                 }
                 PlMenuItem {
                     text: @tr("Добавить в очередь");
+                    has-icon: true;
+                    icon: Icons.list-end;
                     shown: root.menu-anim;
                     enter-index: 1;
                     clicked => {
@@ -1706,6 +1898,8 @@ export component PlaylistScreen inherits Rectangle {
                 }
                 PlMenuItem {
                     text: @tr("Добавить в плейлист…");
+                    has-icon: true;
+                    icon: Icons.list-plus;
                     shown: root.menu-anim;
                     enter-index: 2;
                     clicked => {
@@ -1720,6 +1914,8 @@ export component PlaylistScreen inherits Rectangle {
                 PlMenuSeparator { }
                 PlMenuItem {
                     text: @tr("Выше");
+                    has-icon: true;
+                    icon: Icons.arrow-up;
                     shown: root.menu-anim;
                     enter-index: 3;
                     clicked => {
@@ -1729,6 +1925,8 @@ export component PlaylistScreen inherits Rectangle {
                 }
                 PlMenuItem {
                     text: @tr("Ниже");
+                    has-icon: true;
+                    icon: Icons.arrow-down;
                     shown: root.menu-anim;
                     enter-index: 4;
                     clicked => {
@@ -1740,6 +1938,8 @@ export component PlaylistScreen inherits Rectangle {
                 PlMenuItem {
                     text: @tr("Убрать из плейлиста");
                     hint: "Del";
+                    has-icon: true;
+                    icon: Icons.x;
                     shown: root.menu-anim;
                     enter-index: 5;
                     clicked => {
@@ -1764,13 +1964,17 @@ export component PlaylistScreen inherits Rectangle {
             }
         }
         x: (root.width - 420px) / 2;
-        y: (root.height - 176px) / 2 + (self.shown ? 0px : 12px);
+        y: (root.height - 176px) / 2 + (self.shown ? 0px : Motion.enter-offset);
         width: 420px;
         height: 176px;
         background: Palette.surface;
         border-width: 1px;
-        border-color: Palette.outline;
-        border-radius: Layout.radius-m;
+        border-color: Palette.hairline;
+        border-radius: Layout.radius-l;
+        // модальное окно: мягкая тень (правило 3)
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000026;
         opacity: self.shown ? 1 : 0;
         animate opacity { duration: Motion.enter; easing: ease-out-quad; }
         animate y { duration: Motion.enter; easing: ease-out-quint; }
@@ -1794,6 +1998,7 @@ export component PlaylistScreen inherits Rectangle {
                 color: Palette.text;
                 font-size: Type.h3;
                 font-weight: Type.semibold;
+                letter-spacing: Type.track-title;
                 overflow: elide;
             }
             Text {
@@ -1848,8 +2053,12 @@ export component AddToPlaylistPopup inherits Rectangle {
     height: 73px + root.list-h;
     background: Palette.surface;
     border-width: 1px;
-    border-color: Palette.outline;
+    border-color: Palette.hairline;
     border-radius: Layout.radius-m;
+    // всплывающий попап: мягкая тень (правило 3)
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: #00000026;
     clip: true;
 
     init => { keys.focus(); }
@@ -1884,7 +2093,7 @@ export component AddToPlaylistPopup inherits Rectangle {
 
     Text {
         x: 12px;
-        y: root.shown ? 0px : -8px;
+        y: root.shown ? 0px : Motion.enter-offset;
         height: 32px;
         text: @tr("Добавить в плейлист");
         color: Palette.secondary;
@@ -1905,7 +2114,8 @@ export component AddToPlaylistPopup inherits Rectangle {
 
         for p[i] in root.playlists : Rectangle {
             x: 4px;
-            y: i * 36px + (root.shown ? 0px : -8px);
+            // строки поднимаются снизу (enter-offset) каскадом
+            y: i * 36px + (root.shown ? 0px : Motion.enter-offset);
             width: root.width - 8px;
             height: 36px;
             border-radius: Layout.radius-s;
@@ -2008,7 +2218,8 @@ component WizardNameField inherits Rectangle {
     callback cancelled();
 
     height: 36px;
-    border-radius: Layout.radius-s;
+    // однострочное поле — капсула
+    border-radius: self.height / 2;
     background: Palette.surface;
     border-width: 1px;
     border-color: root.invalid ? Palette.error : (input.has-focus ? Palette.accent : Palette.outline);
@@ -2053,6 +2264,11 @@ export component ImportWizard inherits Rectangle {
     // shown: диалог выехал и проявился; step-shown: содержимое текущего шага проявилось
     property <bool> shown: false;
     property <bool> step-shown: false;
+    // направление перехода между шагами: +1 вперёд (содержимое выезжает справа), −1 назад (слева), 0 — при открытии
+    property <int> step-dir: 0;
+    property <int> prev-step: 0;
+    // сдвиг содержимого шага: пока шаг не проявился, он смещён на slide-offset в сторону перехода
+    property <length> step-dx: root.step-shown ? 0px : Motion.slide-offset * root.step-dir;
     enter-timer := Timer {
         interval: 16ms;
         running: true;
@@ -2063,6 +2279,8 @@ export component ImportWizard inherits Rectangle {
         }
     }
     changed step => {
+        root.step-dir = root.step > root.prev-step ? 1 : -1;
+        root.prev-step = root.step;
         root.step-shown = false;
         enter-timer.running = true;
     }
@@ -2073,8 +2291,12 @@ export component ImportWizard inherits Rectangle {
     height: body.preferred-height + 65px;
     background: Palette.surface;
     border-width: 1px;
-    border-color: Palette.outline;
-    border-radius: Layout.radius-m;
+    border-color: Palette.hairline;
+    border-radius: Layout.radius-l;
+    // модальное окно: мягкая тень (правило 3)
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: #00000026;
     clip: true;
     opacity: root.shown ? 1 : 0;
     animate opacity { duration: Motion.enter; easing: ease-out-quad; }
@@ -2115,6 +2337,7 @@ export component ImportWizard inherits Rectangle {
                         color: Palette.text;
                         font-size: Type.h3;
                         font-weight: Type.semibold;
+                        letter-spacing: Type.track-title;
                         vertical-alignment: center;
                     }
                     Text {
@@ -2137,7 +2360,14 @@ export component ImportWizard inherits Rectangle {
 
         // шаг 1: выбор файла
         if root.step == 0 : VerticalLayout {
-            padding: 24px;
+            padding-top: 24px;
+            padding-bottom: 24px;
+            // содержимое шага выезжает по направлению перехода: отступы слева/справа сдвигаются в противофазе,
+            // ширина содержимого не меняется (сдвиг без перетекания текста)
+            padding-left: 24px + root.step-dx;
+            padding-right: 24px - root.step-dx;
+            animate padding-left { duration: root.step-shown ? Motion.enter : 0ms; easing: ease-out-quint; }
+            animate padding-right { duration: root.step-shown ? Motion.enter : 0ms; easing: ease-out-quint; }
             spacing: 16px;
             opacity: root.step-shown ? 1 : 0;
             animate opacity { duration: root.step-shown ? Motion.pop : 0ms; easing: ease-out-quad; }
@@ -2145,9 +2375,7 @@ export component ImportWizard inherits Rectangle {
             Rectangle {
                 height: 72px;
                 background: Palette.hover;
-                border-width: 1px;
-                border-color: Palette.rule;
-                border-radius: Layout.radius-m;
+                border-radius: Layout.radius-l;
                 HorizontalLayout {
                     padding: 16px;
                     spacing: 12px;
@@ -2210,44 +2438,6 @@ export component ImportWizard inherits Rectangle {
                     }
                 }
             }
-            // подсказка про Spotify: ссылки на сервисы выгрузки в CSV
-            // высота — по раскладке подсказки с заданной шириной: иначе перенос строки не учитывается
-            // в высоте окна и подвал с кнопками уходит под нижний край
-            Rectangle {
-                background: Palette.selected;
-                border-radius: Layout.radius-m;
-                height: hint.preferred-height;
-                hint := VerticalLayout {
-                    width: parent.width;
-                    padding: 12px;
-                    spacing: 8px;
-                    Text {
-                        text: @tr("Плейлист Spotify: выгрузите его в CSV через один из сервисов и выберите файл здесь");
-                        color: Palette.text;
-                        font-size: Type.body;
-                        wrap: word-wrap;
-                    }
-                    HorizontalLayout {
-                        alignment: start;
-                        spacing: 16px;
-                        for link in [
-                            { label: "Exportify ↗", url: "https://exportify.net" },
-                            { label: "TuneMyMusic ↗", url: "https://www.tunemymusic.com/transfer/spotify-to-file" },
-                        ] : Text {
-                            text: link.label;
-                            color: Palette.accent;
-                            font-size: Type.body;
-                            font-weight: Type.semibold;
-                            accessible-role: button;
-                            accessible-label: link.label;
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.open-url(link.url); }
-                            }
-                        }
-                    }
-                }
-            }
             // название
             VerticalLayout {
                 spacing: 6px;
@@ -2288,7 +2478,14 @@ export component ImportWizard inherits Rectangle {
 
         // шаг 2: прогресс сопоставления
         if root.step == 1 : VerticalLayout {
-            padding: 24px;
+            padding-top: 24px;
+            padding-bottom: 24px;
+            // содержимое шага выезжает по направлению перехода: отступы слева/справа сдвигаются в противофазе,
+            // ширина содержимого не меняется (сдвиг без перетекания текста)
+            padding-left: 24px + root.step-dx;
+            padding-right: 24px - root.step-dx;
+            animate padding-left { duration: root.step-shown ? Motion.enter : 0ms; easing: ease-out-quint; }
+            animate padding-right { duration: root.step-shown ? Motion.enter : 0ms; easing: ease-out-quint; }
             spacing: 16px;
             opacity: root.step-shown ? 1 : 0;
             animate opacity { duration: root.step-shown ? Motion.pop : 0ms; easing: ease-out-quad; }
@@ -2329,10 +2526,8 @@ export component ImportWizard inherits Rectangle {
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 72px;
-                    background: Palette.surface;
-                    border-width: 1px;
-                    border-color: Palette.rule;
-                    border-radius: Layout.radius-m;
+                    background: Palette.canvas;
+                    border-radius: Layout.radius-l;
                     VerticalLayout {
                         padding: 12px;
                         spacing: 4px;
@@ -2353,10 +2548,8 @@ export component ImportWizard inherits Rectangle {
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 72px;
-                    background: Palette.surface;
-                    border-width: 1px;
-                    border-color: Palette.rule;
-                    border-radius: Layout.radius-m;
+                    background: Palette.canvas;
+                    border-radius: Layout.radius-l;
                     VerticalLayout {
                         padding: 12px;
                         spacing: 4px;
@@ -2377,10 +2570,8 @@ export component ImportWizard inherits Rectangle {
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 72px;
-                    background: Palette.surface;
-                    border-width: 1px;
-                    border-color: Palette.rule;
-                    border-radius: Layout.radius-m;
+                    background: Palette.canvas;
+                    border-radius: Layout.radius-l;
                     VerticalLayout {
                         padding: 12px;
                         spacing: 4px;
@@ -2491,9 +2682,7 @@ component ReportSummaryCard inherits Rectangle {
         duration: Motion.entering ? 0ms : Motion.enter;
         easing: ease-out-quad;
     }
-    border-width: 1px;
-    border-color: Palette.rule;
-    border-radius: Layout.radius-m;
+    border-radius: Layout.radius-l;
     VerticalLayout {
         padding-left: 12px;
         padding-right: 12px;
@@ -2814,10 +3003,9 @@ component ReportRow inherits Rectangle {
         // встроенная панель (открыта только у одной строки)
         if root.expanded : panel := Rectangle {
             height: 40px + (root.options.length > 0 ? root.options.length : (root.searching ? 3 : 1)) * 48px + 12px;
-            background: Palette.surface;
-            border-width: 1px;
-            border-color: Palette.outline;
-            border-radius: Layout.radius-m;
+            // карточка без рамки: отделяется фоном
+            background: Palette.canvas;
+            border-radius: Layout.radius-l;
             clip: true;
             // панель раскрывается: проявляется и подъезжает снизу
             property <bool> shown: false;
@@ -2977,6 +3165,7 @@ export component ImportReportScreen inherits Rectangle {
                         color: Palette.text;
                         font-size: Type.h2;
                         font-weight: Type.semibold;
+                        letter-spacing: Type.track-title;
                         vertical-alignment: center;
                     }
                     Text {
@@ -3220,6 +3409,7 @@ export component ServiceImportDialog inherits Rectangle {
     callback import-collection(string);
     callback import-link(string);
     callback cancel();
+    callback open-url(string);              // только http(s), открывается в браузере
 
     property <ImportServiceData> svc: root.services[root.selected];
     // false в первый кадр: диалог проявляется и выезжает снизу
@@ -3237,8 +3427,12 @@ export component ServiceImportDialog inherits Rectangle {
     height: 480px;
     background: Palette.surface;
     border-width: 1px;
-    border-color: Palette.outline;
-    border-radius: Layout.radius-m;
+    border-color: Palette.hairline;
+    border-radius: Layout.radius-l;
+    // модальное окно: мягкая тень (правило 3)
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: #00000026;
     clip: true;
     opacity: root.shown ? 1 : 0;
     animate opacity { duration: Motion.enter; easing: ease-out-quad; }
@@ -3267,7 +3461,7 @@ export component ServiceImportDialog inherits Rectangle {
                     horizontal-stretch: 1;
                     alignment: center;
                     spacing: 2px;
-                    Text { text: @tr("Импорт из YouTube, Spotify, SoundCloud и Deezer"); color: Palette.text; font-size: Type.h3; font-weight: Type.semibold; }
+                    Text { text: @tr("Импорт из YouTube, Spotify, SoundCloud и Deezer"); color: Palette.text; font-size: Type.h3; font-weight: Type.semibold; letter-spacing: Type.track-title; }
                     Text { text: @tr("Плейлист появится в ZeroDB; треки играют через адаптер"); color: Palette.secondary; font-size: Type.cap; }
                 }
                 VerticalLayout {
@@ -3327,6 +3521,42 @@ export component ServiceImportDialog inherits Rectangle {
                 font-size: Type.body;
                 font-weight: Type.semibold;
             }
+            // подсказка про Spotify: закрытые плейлисты и большие списки выгружаются в CSV через сервисы
+            if root.svc.service == "spotify" : Rectangle {
+                background: Palette.selected;
+                border-radius: Layout.radius-l;
+                height: spotify-hint.preferred-height;
+                spotify-hint := VerticalLayout {
+                    width: parent.width;
+                    padding: 12px;
+                    spacing: 8px;
+                    Text {
+                        text: @tr("Закрытый плейлист Spotify или больше 100 треков: выгрузите его в CSV через один из сервисов и импортируйте файл кнопкой «Импортировать из файла…»");
+                        color: Palette.text;
+                        font-size: Type.body;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 16px;
+                        for link in [
+                            { label: "Exportify ↗", url: "https://exportify.net" },
+                            { label: "TuneMyMusic ↗", url: "https://www.tunemymusic.com/transfer/spotify-to-file" },
+                        ] : Text {
+                            text: link.label;
+                            color: Palette.accent;
+                            font-size: Type.body;
+                            font-weight: Type.semibold;
+                            accessible-role: button;
+                            accessible-label: link.label;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-url(link.url); }
+                            }
+                        }
+                    }
+                }
+            }
             if root.svc.collections && !root.svc.connected : Text {
                 text: @tr("Подключите аккаунт {} в «Настройках → Аккаунты», чтобы увидеть лайки и свои плейлисты. Публичный плейлист можно импортировать по ссылке ниже.", root.svc.title);
                 color: Palette.secondary;
@@ -3341,9 +3571,8 @@ export component ServiceImportDialog inherits Rectangle {
             if root.svc.collections && root.svc.connected && !root.loading : Rectangle {
                 vertical-stretch: 1;
                 min-height: 120px;
-                border-width: 1px;
-                border-color: Palette.rule;
-                border-radius: Layout.radius-s;
+                background: Palette.canvas;
+                border-radius: Layout.radius-l;
                 coll-list := ListView {
                     for c in root.collections : Rectangle {
                         height: 44px;
@@ -3395,13 +3624,14 @@ export component ServiceImportDialog inherits Rectangle {
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 36px;
-                    border-radius: Layout.radius-s;
+                    // однострочное поле — капсула
+                    border-radius: self.height / 2;
                     border-width: 1px;
                     border-color: link-input.has-focus ? Palette.accent : Palette.outline;
                     background: Palette.canvas;
                     link-input := TextInput {
-                        x: 10px;
-                        width: parent.width - 20px;
+                        x: 16px;
+                        width: parent.width - 32px;
                         height: parent.height;
                         text <=> root.link;
                         color: Palette.text;
@@ -3412,7 +3642,7 @@ export component ServiceImportDialog inherits Rectangle {
                         accepted => { if (root.link != "" && !root.busy) { root.import-link(root.link); } }
                     }
                     if root.link == "" : Text {
-                        x: 10px;
+                        x: 16px;
                         height: parent.height;
                         text: root.svc.service == "soundcloud" ? @tr("soundcloud.com/…/sets/… или …/likes")
                             : root.svc.service == "deezer" ? @tr("deezer.com/playlist/… или deezer.com/album/…")

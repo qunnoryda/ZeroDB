@@ -39,6 +39,8 @@ export global PinActions {
     callback toggle-track(int);                        // id записи (только треки фонотеки)
     callback toggle-playlist(int);                     // id плейлиста
     callback toggle-album();                           // открытый на экране «Альбом»
+    pure callback album-pinned-at(int, int) -> bool;   // индекс в списке альбомов фонотеки (albums), revision
+    callback toggle-album-at(int);                     // индекс в списке альбомов фонотеки (albums)
 }
 
 // Текст песни на экране «Сейчас играет»: смещение синхронизации, меню «⋯», окно «Свой текст».
@@ -103,7 +105,42 @@ export component Icon inherits Rectangle {
 }
 
 
+// Маска скруглённых углов: прямоугольник с отверстием-скруглённым прямоугольником (evenodd), залитый
+// фоном под картинкой. Software-рендерер не обрезает картинки по border-radius — углы закрываем фигурой.
+export component RoundMask inherits Path {
+    in property <length> radius: Layout.radius-s;
+    in property <color> bg: Palette.canvas;
+    property <float> w: root.width / 1px;
+    property <float> h: root.height / 1px;
+    property <float> r: Math.min(root.radius / 1px, Math.min(self.w, self.h) / 2);
+    fill: root.bg;
+    fill-rule: evenodd;
+    // viewbox задан явно, а внешний контур выходит за края на 2 px: иначе рендерер не закрашивал
+    // последний столбец и строку, и край картинки проступал тонкой полоской по контуру обложки
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: root.w;
+    viewbox-height: root.h;
+    MoveTo { x: -2; y: -2; }
+    LineTo { x: root.w + 2; y: -2; }
+    LineTo { x: root.w + 2; y: root.h + 2; }
+    LineTo { x: -2; y: root.h + 2; }
+    Close {}
+    // отверстие обходится против часовой стрелки (обратно внешнему контуру): дырка вырезается
+    // и при правиле nonzero, которое на деле применяет рендерер
+    MoveTo { x: root.r; y: 0; }
+    ArcTo { radius-x: root.r; radius-y: root.r; sweep: false; x: 0; y: root.r; }
+    LineTo { x: 0; y: root.h - root.r; }
+    ArcTo { radius-x: root.r; radius-y: root.r; sweep: false; x: root.r; y: root.h; }
+    LineTo { x: root.w - root.r; y: root.h; }
+    ArcTo { radius-x: root.r; radius-y: root.r; sweep: false; x: root.w; y: root.h - root.r; }
+    LineTo { x: root.w; y: root.r; }
+    ArcTo { radius-x: root.r; radius-y: root.r; sweep: false; x: root.w - root.r; y: 0; }
+    Close {}
+}
+
 // Обложка: готовая миниатюра или заглушка с иконкой ноты.
+// Скругление картинки: masked = true и mask-bg = фон, на котором лежит обложка (углы закрываются им).
 // Обе картинки всегда на месте: обложка плавно проявляется, когда появляется (has-image).
 export component Cover inherits Rectangle {
     in property <image> source;
@@ -112,8 +149,12 @@ export component Cover inherits Rectangle {
     in property <length> icon-size: 20px;
     // Значок источника в правом нижнем углу: «YouTube» / «SoundCloud» / «Deezer»; иначе — нет.
     in property <string> source-mark;
+    in property <bool> masked: false;
+    in property <color> mask-bg: Palette.canvas;
 
-    background: Palette.pressed;
+    // подложка-заглушка только пока нет картинки: под готовой обложкой её край (светлее фона)
+    // выглядывал тонкой полоской по контуру, когда обложка поднимается при наведении
+    background: root.has-image ? transparent : Palette.pressed;
     border-radius: root.radius;
     clip: true;
 
@@ -135,6 +176,12 @@ export component Cover inherits Rectangle {
         opacity: root.has-image ? 0 : 1;
         animate opacity { duration: Motion.pop; easing: ease-out-quad; }
     }
+    if root.masked && root.radius > 0 : RoundMask {
+        width: root.width;
+        height: root.height;
+        radius: root.radius;
+        bg: root.mask-bg;
+    }
     if root.source-mark == "YouTube" || root.source-mark == "YouTube Music" || root.source-mark == "SoundCloud" || root.source-mark == "Deezer" : Rectangle {
         property <length> d: root.width >= 96px ? 20px : 16px;
         width: self.d;
@@ -154,7 +201,8 @@ export component Cover inherits Rectangle {
     }
 }
 
-// Текстовая кнопка: kind 0 primary, 1 secondary, 2 ghost. Ширину задаёт вызывающий.
+// Текстовая кнопка-капсула (схема Apple): kind 0 primary — залитая акцентом, 1 secondary — «призрачная»
+// капсула с каймой и текстом акцента, 2 ghost — без каймы. Ширину задаёт вызывающий.
 export component Button inherits Rectangle {
     in property <string> text;
     in property <image> icon;
@@ -167,14 +215,13 @@ export component Button inherits Rectangle {
 
     height: Layout.control-h;
     min-width: 36px;
-    border-radius: Layout.radius-s;
-    background: !root.enabled ? (root.kind == 2 ? root.base : Palette.disabled-bg)
+    border-radius: root.height / 2;
+    background: !root.enabled ? (root.kind == 0 ? Palette.disabled-bg : root.base)
         : root.kind == 0 ? (area.pressed ? Palette.accent-down : (area.has-hover ? Palette.accent-hover : Palette.accent))
-        : root.kind == 1 ? (area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : Palette.surface))
         : (area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : root.base));
     animate background { duration: Motion.hover; easing: linear; }
     border-width: root.kind == 1 ? 1px : 0px;
-    border-color: root.enabled ? Palette.outline : Palette.disabled-bg;
+    border-color: root.enabled ? Palette.accent : Palette.disabled-bg;
     animate border-color { duration: Motion.hover; }
     accessible-role: button;
     accessible-label: root.text;
@@ -184,7 +231,7 @@ export component Button inherits Rectangle {
         }
     }
 
-    property <color> fg: !root.enabled ? Palette.disabled-fg : (root.kind == 0 ? Palette.on-accent : Palette.text);
+    property <color> fg: !root.enabled ? Palette.disabled-fg : (root.kind == 0 ? Palette.on-accent : root.kind == 1 ? Palette.accent : Palette.text);
 
     // кольцо фокуса: 2 px accent с зазором 2 px
     Rectangle {
@@ -192,7 +239,7 @@ export component Button inherits Rectangle {
         y: -4px;
         width: root.width + 8px;
         height: root.height + 8px;
-        border-radius: 8px;
+        border-radius: self.height / 2;
         border-width: 2px;
         border-color: Palette.accent;
         visible: keys.has-focus;
@@ -215,7 +262,8 @@ export component Button inherits Rectangle {
             text: root.text;
             color: root.fg;
             font-size: Type.body;
-            font-weight: Type.semibold;
+            font-weight: root.kind == 0 ? Type.semibold : Type.regular;
+            letter-spacing: Type.track-body;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -241,7 +289,7 @@ export component Button inherits Rectangle {
     }
 }
 
-// Иконочная кнопка (по умолчанию 36×36, иконка 20). active — иконка accent.
+// Иконочная кнопка — круглая (схема Apple), по умолчанию 36×36, иконка 20. active — иконка accent.
 export component IconButton inherits Rectangle {
     in property <image> icon;
     in property <bool> active: false;
@@ -275,7 +323,7 @@ export component IconButton inherits Rectangle {
 
     width: root.size;
     height: root.size;
-    border-radius: Layout.radius-s;
+    border-radius: root.size / 2;
     background: area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : root.base);
     animate background { duration: Motion.hover; easing: linear; }
     accessible-role: button;
@@ -291,7 +339,7 @@ export component IconButton inherits Rectangle {
         y: -3px;
         width: root.width + 6px;
         height: root.height + 6px;
-        border-radius: 6px;
+        border-radius: self.width / 2;
         border-width: 2px;
         border-color: Palette.accent;
         visible: keys.has-focus;
@@ -331,19 +379,135 @@ export component IconButton inherits Rectangle {
     }
 }
 
-// Поле поиска 36 px. Подсказка «Ctrl K» справа при пустом вводе, «×» при вводе.
+// История поиска (хранится только локально, см. presenter/search_history.rs): запросы, новые сверху.
+// Список заполняет Rust; remove и clear — действия из окошка у поля (SearchField).
+export global SearchHistory {
+    in property <[string]> items;
+    callback remove(string);
+    callback clear();
+}
+
+// Поле поиска 36 px — капсула (схема Apple). Подсказка «Ctrl K» справа при пустом вводе, «×» при вводе.
+// show-history: при фокусе на пустом поле открывается окошко «История поиска» (отдельное PopupWindow,
+// поверх соседних элементов и не обрезается родителями).
 export component SearchField inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder: @tr("Поиск");
     in property <bool> autofocus: false;
+    in property <bool> show-history: false;
     callback edited(string);
     callback accepted();
 
+    // после выбора пункта окошко не открываем, пока пользователь снова не тронет поле
+    property <bool> history-muted: false;
+    // цель: окошко открыто (или открывается); при false — раскрытая часть уезжает вверх в поле
+    property <bool> history-open: false;
+    // окно PopupWindow реально показано (между открытием и концом анимации закрытия)
+    property <bool> history-visible: false;
+    // высота окошка: отступы 8 сверху и 6 снизу, заголовок 28, строка «Очистить» 36, строки по 36 (не больше восьми видимых)
+    property <length> history-h: 8px + 28px + 36px + 6px + Math.min(SearchHistory.items.length, 8) * 36px;
+    // анимируемая раскрытая высота (binding + animate: меняется и при открытии, и при смене числа пунктов)
+    property <length> history-shown: root.history-open ? root.history-h : 0px;
+    animate history-shown { duration: Motion.expand; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+    // прозрачность содержимого окошка: 0 → 1
+    property <float> history-fade: root.history-open ? 1 : 0;
+    animate history-fade { duration: Motion.expand; easing: ease-out-quad; }
+    // запас под тень снизу (окно выше раскрытой части на эту величину, пока окошко открыто)
+    property <length> history-shadow: 20px;
+    property <length> history-win-h: root.history-shown > 0px ? root.history-shown + root.history-shadow : 0px;
+    // рамка поля (и такая же рамка окошка): 1 px, при фокусе — 2 px акцентом
+    property <length> field-bw: input.has-focus ? 2px : 1px;
+    property <color> edge-color: input.has-focus ? Palette.accent : Palette.hairline;
+
+    function open-history() {
+        history-hide.running = false;
+        if (!root.history-visible) {
+            root.history-visible = true;
+            history.show();
+            // show() забирает фокус у поля (Slint отдаёт его окну popup) — возвращаем, иначе ввод
+            // и Esc не доходят до поля, а потеря фокуса через 250 мс закрывает окошко
+            input.focus();
+            // раскрытие — со следующего кадра: первый показ popup (особенно первый после запуска)
+            // рисуется не сразу, и анимация, начатая вместе с show(), заканчивалась до первого кадра
+            history-open-delay.running = true;
+        } else {
+            root.history-open = true;
+        }
+    }
+
+    history-open-delay := Timer {
+        interval: 30ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.history-visible) {
+                root.history-open = true;
+            }
+        }
+    }
+
+    function close-history() {
+        if (root.history-visible) {
+            history-open-delay.running = false;
+            root.history-open = false;
+            // окно закрываем только после анимации (таймер ставит running = true, см. dev-notes)
+            history-hide.running = true;
+        }
+    }
+
+    function sync-history() {
+        if (root.show-history && !root.history-muted && root.text == "" && input.has-focus && SearchHistory.items.length > 0) {
+            root.open-history();
+        } else {
+            root.close-history();
+        }
+    }
+
+    // конец анимации закрытия: окно закрываем, если за это время не открыли снова
+    history-hide := Timer {
+        interval: Motion.expand + 20ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (!root.history-open) {
+                root.history-visible = false;
+                history.close();
+            }
+        }
+    }
+
+    // клик по пункту: поле могло потерять фокус на нажатии, поэтому закрытие с задержкой 250 мс
+    history-close := Timer {
+        interval: 250ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.sync-history();
+        }
+    }
+
+    // выбрали пункт: текст становится запросом, как при вводе в это поле
+    function pick(q: string) {
+        root.history-muted = true;
+        root.sync-history();
+        root.text = q;
+        root.edited(q);
+    }
+
+    changed text => {
+        root.sync-history();
+    }
+
     height: Layout.control-h;
-    border-radius: Layout.radius-s;
+    border-radius: root.height / 2;
+    // при открытом окошке нижние углы прямые: поле «переходит» в окошко (анимация синхронно с раскрытием)
+    // без анимации и по раскрытой высоте: углы прямые, пока окошко видно хоть на пиксель, — иначе
+    // при раскрытии между скруглёнными углами поля и прямым верхом окошка видны «дырки»
+    border-bottom-left-radius: root.history-shown > 0.5px ? 0px : root.height / 2;
+    border-bottom-right-radius: root.history-shown > 0.5px ? 0px : root.height / 2;
     background: Palette.surface;
-    border-width: input.has-focus ? 2px : 1px;
-    border-color: input.has-focus ? Palette.accent : Palette.outline;
+    border-width: root.field-bw;
+    border-color: root.edge-color;
     animate border-color { duration: Motion.hover; }
 
     init => {
@@ -360,7 +524,7 @@ export component SearchField inherits Rectangle {
         colorize: input.has-focus ? Palette.accent : Palette.secondary;
         width: 16px;
         height: 16px;
-        x: 12px;
+        x: 14px;
         y: (root.height - self.height) / 2;
         animate colorize { duration: Motion.hover; }
     }
@@ -377,10 +541,30 @@ export component SearchField inherits Rectangle {
         accessible-role: text-input;
         accessible-label: root.placeholder;
         edited => {
+            root.history-muted = false;
             root.edited(input.text);
         }
         accepted => {
             root.accepted();
+        }
+        // Esc закрывает окошко истории (без повторного открытия, пока не тронут поле или фокус)
+        key-pressed(event) => {
+            if (event.text == Key.Escape && root.history-open) {
+                root.history-muted = true;
+                root.close-history();
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            // history-muted здесь не снимаем: фокус возвращается в поле и сам (после закрытия
+            // окошка), а снова открывают историю клик по полю или ввод
+            if (input.has-focus) {
+                history-close.running = false;
+                root.sync-history();
+            } else {
+                history-close.running = true;
+            }
         }
     }
 
@@ -399,9 +583,9 @@ export component SearchField inherits Rectangle {
     if root.text == "" : Rectangle {
         x: root.width - 64px;
         y: (root.height - 20px) / 2;
-        width: 48px;
+        width: 50px;
         height: 20px;
-        border-radius: 4px;
+        border-radius: 10px;
         background: Palette.hover;
         Text {
             text: "Ctrl K";
@@ -424,6 +608,187 @@ export component SearchField inherits Rectangle {
             root.text = "";
             root.edited("");
             input.focus();
+        }
+    }
+
+    // пустое поле: клик открывает историю, даже если её закрыли Esc или кликом мимо
+    // (поверх TextInput только при пустом тексте — выделять мышью там нечего)
+    if root.show-history && root.text == "" && !root.history-visible : TouchArea {
+        x: input.x;
+        width: input.width;
+        height: root.height;
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            root.history-muted = false;
+            input.focus();
+            root.sync-history();
+        }
+    }
+
+    // окошко «История поиска». PopupWindow в Slint модальный: клики мимо него никуда не доходят,
+    // поэтому окно растянуто на всё окно приложения (Slint обрезает popup по окну), а клик мимо
+    // окошка ловит scrim и закрывает его с анимацией
+    history := PopupWindow {
+        close-policy: no-auto-close;
+        x: -root.absolute-position.x;
+        y: -root.absolute-position.y;
+        width: 10000px;
+        height: 10000px;
+
+        scrim := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            clicked => {
+                // клик по самому полю ничего не закрывает (фокус и так в поле)
+                if (self.mouse-x >= root.absolute-position.x && self.mouse-x <= root.absolute-position.x + root.width
+                        && self.mouse-y >= root.absolute-position.y && self.mouse-y <= root.absolute-position.y + root.height) {
+                    input.focus();
+                    return;
+                }
+                root.history-muted = true;
+                root.close-history();
+                input.clear-focus();
+            }
+        }
+
+        // раскрытие: clip обрезает содержимое по анимируемой высоте (сверху вниз), запас под тень снизу;
+        // окошко начинается на нижней рамке поля: рамки совпадают, стыка не видно
+        Rectangle {
+            x: root.absolute-position.x;
+            y: root.absolute-position.y + root.height - root.field-bw;
+            width: root.width;
+            height: root.history-win-h;
+            clip: true;
+            // фон и рамка как у поля; верхняя рамка уходит за край окна (стык без двойной линии),
+            // верхние углы прямые, нижние скруглены; мягкая тень снизу (функция, не украшение)
+            Rectangle {
+                x: 0px;
+                y: -root.field-bw;
+                width: root.width;
+                // по раскрытой высоте, а не по clip: clip выше на запас под тень, и фон торчал бы на 20 px
+                // ниже раскрытой части — в первых кадрах под ещё скруглёнными углами поля были «дырки»
+                height: root.history-shown + root.field-bw;
+                background: Palette.surface;
+                border-width: root.field-bw;
+                border-color: root.edge-color;
+                animate border-color { duration: Motion.hover; }
+                border-top-left-radius: 0px;
+                border-top-right-radius: 0px;
+                border-bottom-left-radius: Layout.radius-m;
+                border-bottom-right-radius: Layout.radius-m;
+                drop-shadow-blur: 24px;
+                drop-shadow-offset-y: 6px;
+                drop-shadow-color: #00000026;
+            }
+            // содержимое привязано к верху и проявляется (opacity 0 → 1)
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.history-shown;
+                clip: true;
+                opacity: root.history-fade;
+                // тонкая линия-разделитель между полем и списком, с отступами по бокам
+                Rectangle {
+                    x: 12px;
+                    y: 0px;
+                    width: parent.width - 24px;
+                    height: 1px;
+                    background: Palette.rule;
+                }
+                Text {
+                x: 12px;
+                y: 8px;
+                width: parent.width - 24px;
+                height: 28px;
+                text: @tr("История поиска");
+                color: Palette.text;
+                font-size: Type.body;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+            // строки отступают от рамок на 6 px: подсветка наведения не наезжает на рамку окошка
+            ScrollView {
+                x: 6px;
+                y: 36px;
+                width: parent.width - 12px;
+                height: Math.min(SearchHistory.items.length, 8) * 36px;
+                VerticalLayout {
+                    for item in SearchHistory.items : Rectangle {
+                        height: 36px;
+                        border-radius: Layout.radius-s;
+                        background: row-ta.has-hover ? Palette.hover : transparent;
+                        accessible-role: button;
+                        accessible-label: item;
+                        Image {
+                            source: Icons.clock;
+                            colorize: Palette.secondary;
+                            width: 16px;
+                            height: 16px;
+                            x: 6px;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Text {
+                            x: 34px;
+                            width: parent.width - 34px - 40px;
+                            height: parent.height;
+                            text: item;
+                            color: Palette.text;
+                            font-size: Type.body;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        // сначала фон строки (клик = поиск), потом «×» поверх него
+                        row-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.pick(item);
+                            }
+                        }
+                        IconButton {
+                            x: parent.width - 32px;
+                            y: (parent.height - 28px) / 2;
+                            size: 28px;
+                            icon-size: 16px;
+                            icon: Icons.x;
+                            base: transparent;
+                            label: @tr("Удалить из истории");
+                            clicked => {
+                                SearchHistory.remove(item);
+                                root.sync-history();
+                                input.focus();
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                x: 6px;
+                y: 36px + Math.min(SearchHistory.items.length, 8) * 36px;
+                width: parent.width - 12px;
+                height: 36px;
+                border-radius: Layout.radius-s;
+                background: clear-ta.has-hover ? Palette.hover : transparent;
+                accessible-role: button;
+                accessible-label: @tr("Очистить историю");
+                Text {
+                    x: 6px;
+                    width: parent.width - 12px;
+                    height: parent.height;
+                    text: @tr("Очистить историю");
+                    color: Palette.accent;
+                    font-size: Type.body;
+                    vertical-alignment: center;
+                }
+                clear-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        SearchHistory.clear();
+                        root.sync-history();
+                    }
+                }
+            }
+            }
         }
     }
 }
@@ -456,7 +821,7 @@ export component Slider inherits Rectangle {
         width: root.width;
         height: root.track-h;
         border-radius: root.track-h / 2;
-        background: Palette.rule;
+        background: Palette.dark ? Palette.outline : Palette.rule;
         animate height, border-radius { duration: Motion.hover; }
     }
 
@@ -652,11 +1017,8 @@ export component Chip inherits Rectangle {
         ? (area.pressed ? Palette.accent-down : Palette.accent)
         : (area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : Palette.surface));
     border-width: root.selected ? 0px : 1px;
-    border-color: Palette.outline;
+    border-color: Palette.hairline;
     animate background, border-color { duration: Motion.hover; }
-    // при нажатии чип сдвигается на 1 px вниз (как кнопки)
-    y: area.pressed ? 1px : 0px;
-    animate y { duration: Motion.press; }
     accessible-role: button;
     accessible-label: root.text;
 
@@ -664,7 +1026,8 @@ export component Chip inherits Rectangle {
         text: root.text;
         color: root.selected ? Palette.on-accent : Palette.text;
         font-size: Type.cap;
-        font-weight: Type.semibold;
+        font-weight: root.selected ? Type.semibold : Type.regular;
+        letter-spacing: Type.track-body;
         horizontal-alignment: center;
         vertical-alignment: center;
         animate color { duration: Motion.hover; }
@@ -684,9 +1047,9 @@ export component Toggle inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled(bool);
 
-    width: 36px;
-    height: 20px;
-    border-radius: 10px;
+    width: 40px;
+    height: 24px;
+    border-radius: 12px;
     background: !root.enabled ? Palette.disabled-bg : (root.checked ? Palette.accent : Palette.pressed);
     animate background { duration: Motion.pop; easing: ease-out-quad; }
     border-width: root.checked ? 0px : 1px;
@@ -701,10 +1064,10 @@ export component Toggle inherits Rectangle {
         property <bool> pressed: area.pressed && root.enabled;
         x: root.checked ? parent.width - self.width - 3px : 3px;
         y: 3px;
-        width: self.pressed ? 17px : 14px;
-        height: 14px;
+        width: self.pressed ? 22px : 18px;
+        height: 18px;
         border-radius: self.height / 2;
-        background: root.checked ? Palette.on-accent : Palette.outline;
+        background: root.checked ? #FFFFFF : Palette.outline;
         animate x { duration: Motion.pop; easing: ease-out-back; }
         animate width { duration: Motion.press; easing: ease-out-quad; }
         animate background { duration: Motion.pop; }
@@ -759,6 +1122,14 @@ export component TrackRow inherits Rectangle {
     // (замер: ~300 кадров/с при листании). Для остальных списков выключено.
     in property <bool> wheel-direct: false;
     callback wheel(float);
+    // Перенос строки мышью (экран «Избранное»): движение от 4 px с зажатой кнопкой начинает перенос,
+    // drag-move — y указателя внутри строки; после переноса щелчок не запускает трек.
+    in property <bool> draggable: false;
+    callback drag-start();
+    callback drag-move(length);
+    callback drag-end();
+    callback drag-cancel();
+    property <bool> did-drag: false;
 
     height: Layout.row-h;
     background: (area.has-hover || numarea.has-hover) ? Palette.hover : root.base;
@@ -817,9 +1188,40 @@ export component TrackRow inherits Rectangle {
     }
 
     area := TouchArea {
+        mouse-cursor: root.did-drag ? grabbing : default;
         clicked => {
+            if (root.did-drag) {
+                return;
+            }
             keys.focus();
             root.play();
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.show-menu) {
+                root.menu-requested(root.recording-id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.did-drag = false;
+            }
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.did-drag) {
+                root.drag-end();
+            }
+            if (e.kind == PointerEventKind.cancel && root.did-drag) {
+                root.did-drag = false;
+                root.drag-cancel();
+            }
+        }
+        moved => {
+            if (!root.draggable || !self.pressed) {
+                return;
+            }
+            if (!root.did-drag && (Math.abs(self.mouse-y - self.pressed-y) >= 4px || Math.abs(self.mouse-x - self.pressed-x) >= 4px)) {
+                root.did-drag = true;
+                root.drag-start();
+            }
+            if (root.did-drag) {
+                root.drag-move(self.mouse-y);
+            }
         }
         scroll-event(ev) => {
             if (root.wheel-direct) {
@@ -880,19 +1282,31 @@ export component TrackRow inherits Rectangle {
                     keys.focus();
                     root.play();
                 }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.show-menu) {
+                        root.menu-requested(root.recording-id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
             }
         }
 
-        Cover {
+        // Обложка по центру строки по вертикали: прямой ребёнок HorizontalLayout прижимался к верху
+        // (отступ сверху 0, снизу 8 px); обёртка VerticalLayout с alignment: center даёт (48 - 40) / 2 = 4 px с каждой стороны.
+        VerticalLayout {
             min-width: TrackCols.cover;
             max-width: TrackCols.cover;
-            min-height: TrackCols.cover;
-            max-height: TrackCols.cover;
-            source: root.cover;
-            has-image: root.has-cover;
-            icon-size: 16px;
-            radius: 4px;
-            source-mark: root.source;
+            alignment: center;
+            Cover {
+                min-width: TrackCols.cover;
+                max-width: TrackCols.cover;
+                min-height: TrackCols.cover;
+                max-height: TrackCols.cover;
+                source: root.cover;
+                has-image: root.has-cover;
+                icon-size: 16px;
+                radius: 4px;
+                source-mark: root.source;
+            }
         }
 
         // название (+ исполнитель в узком режиме)
@@ -1081,6 +1495,11 @@ export component CompactTrackRow inherits Rectangle {
             keys.focus();
             root.play();
         }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.show-menu) {
+                root.menu-requested(root.recording-id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
     }
 
     Rectangle {
@@ -1128,6 +1547,11 @@ export component CompactTrackRow inherits Rectangle {
                 clicked => {
                     keys.focus();
                     root.play();
+                }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.show-menu) {
+                        root.menu-requested(root.recording-id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
                 }
             }
         }
@@ -1196,17 +1620,20 @@ export component AlbumTile inherits Rectangle {
     in property <bool> want-cover: false;
     callback clicked();
     callback cover-requested(int);
+    // ПКМ по плитке: меню альбома (абсолютные координаты мыши); только если has-menu
+    callback menu-requested(length, length);
+    in property <bool> has-menu: false;
 
     // номер плитки в «лесенке» появления экрана (см. Motion.stagger)
     in property <int> enter-index: 0;
 
     height: root.width + 54px;
-    border-radius: Layout.radius-m;
+    border-radius: Layout.radius-l;
     background: area.has-hover ? Palette.hover : Palette.canvas;
     animate background { duration: Motion.hover; easing: linear; }
-    // тонкая рамка появляется при наведении
-    border-width: 1px;
-    border-color: area.has-hover ? Palette.rule : transparent;
+    // без рамки: карточку выделяет только смена фона (схема Apple — без каймы и теней)
+    border-width: 0px;
+    border-color: transparent;
     animate border-color { duration: Motion.lift-time; }
     accessible-role: button;
     accessible-label: root.title;
@@ -1242,6 +1669,11 @@ export component AlbumTile inherits Rectangle {
         clicked => {
             root.clicked();
         }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.has-menu) {
+                root.menu-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
     }
 
     // обёртка появления: проявление и сдвиг снизу; внутри — подъём при наведении
@@ -1264,7 +1696,9 @@ export component AlbumTile inherits Rectangle {
                 max-height: root.width - 16px;
                 source: root.cover;
                 has-image: root.has-cover;
-                radius: 4px;
+                radius: Layout.radius-m;
+                masked: true;
+                mask-bg: area.has-hover ? Palette.hover : Palette.canvas;
                 icon-size: 36px;
             }
             Text {
@@ -1532,7 +1966,7 @@ export component NavItem inherits Rectangle {
                 y: (parent.height - 24px) / 2;
                 width: 24px;
                 height: 24px;
-                border-radius: Layout.radius-s;
+                border-radius: 5px;
                 clip: true;
                 background: Palette.pressed;
                 property <bool> shown: false;
@@ -1549,7 +1983,7 @@ export component NavItem inherits Rectangle {
                 Rectangle {
                     width: parent.width;
                     height: parent.height;
-                    border-radius: Layout.radius-s;
+                    border-radius: 5px;
                     border-width: root.selected ? 1px : 0px;
                     border-color: Palette.accent;
                 }
@@ -1641,15 +2075,21 @@ export component QueueItem inherits Rectangle {
         spacing: 12px;
         alignment: stretch;
 
-        Cover {
+        // обложка по центру строки 48 px (см. TrackRow): обёртка с alignment: center
+        VerticalLayout {
             min-width: 40px;
             max-width: 40px;
-            min-height: 40px;
-            max-height: 40px;
-            source: root.cover;
-            has-image: root.has-cover;
-            icon-size: 16px;
-            radius: 4px;
+            alignment: center;
+            Cover {
+                min-width: 40px;
+                max-width: 40px;
+                min-height: 40px;
+                max-height: 40px;
+                source: root.cover;
+                has-image: root.has-cover;
+                icon-size: 16px;
+                radius: 4px;
+            }
         }
 
         VerticalLayout {
@@ -1758,8 +2198,9 @@ export component EmptyState inherits Rectangle {
                 text: root.title;
                 font-family: Fonts.meta;
                 color: Palette.text;
-                font-size: 24px;
+                font-size: Type.h2;
                 font-weight: Type.semibold;
+                letter-spacing: Type.track-title;
                 horizontal-alignment: center;
                 opacity: Motion.entering ? 0 : 1;
                 animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
@@ -1927,18 +2368,26 @@ export component ChoiceMenu inherits PopupWindow {
     width: root.menu-width;
     height: root.items.length * 36px + 8px;
     Rectangle {
+        // появление: меню выезжает на pop-offset сверху и проявляется (PopupWindow создаётся заново при show)
+        property <bool> shown: false;
+        init => { self.shown = true; }
+        y: self.shown ? 0px : -Motion.pop-offset;
+        opacity: self.shown ? 1 : 0;
+        animate y { duration: Motion.pop; easing: ease-out-quint; }
+        animate opacity { duration: Motion.pop; easing: ease-out-quad; }
         background: Palette.surface;
         border-width: 1px;
-        border-color: Palette.rule;
-        border-radius: 8px;
-        drop-shadow-blur: 16px;
-        drop-shadow-offset-y: 4px;
-        drop-shadow-color: #00000030;
+        border-color: Palette.hairline;
+        border-radius: Layout.radius-m;
+        // всплывающее меню: мягкая тень только для отделения от содержимого (функция, не украшение)
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000026;
         VerticalLayout {
             padding: 4px;
             for item[i] in root.items : Rectangle {
                 height: 36px;
-                border-radius: 4px;
+                border-radius: Layout.radius-s;
                 background: ta.has-hover ? Palette.hover : transparent;
                 accessible-role: button;
                 accessible-label: item;
@@ -1972,15 +2421,16 @@ export component FormField inherits Rectangle {
     in property <bool> secret: false;
 
     height: Layout.control-h;
-    border-radius: Layout.radius-s;
+    // однострочное поле — капсула (схема Apple)
+    border-radius: root.height / 2;
     background: Palette.surface;
     border-width: input.has-focus ? 2px : 1px;
-    border-color: input.has-focus ? Palette.accent : Palette.outline;
+    border-color: input.has-focus ? Palette.accent : Palette.hairline;
     min-width: 120px;
 
     input := TextInput {
-        x: 12px;
-        width: root.width - 24px;
+        x: 16px;
+        width: root.width - 32px;
         height: root.height;
         font-size: Type.body;
         color: Palette.text;
@@ -1992,8 +2442,8 @@ export component FormField inherits Rectangle {
     }
 
     Text {
-        x: 12px;
-        width: root.width - 24px;
+        x: 16px;
+        width: root.width - 32px;
         height: root.height;
         text: root.placeholder;
         color: Palette.secondary;

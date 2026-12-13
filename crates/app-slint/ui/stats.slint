@@ -76,16 +76,14 @@ export component StatsScreen inherits Rectangle {
             // карточка времени прослушивания: выезжает снизу и проявляется (первая в лесенке)
             Rectangle {
                 x: 24px;
-                y: root.cards-y + (Motion.entering ? Motion.enter-offset : 0px);
-                animate y { delay: Motion.entering ? 0ms : Motion.stagger(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+                y: root.cards-y + (Motion.entering ? Motion.rise-offset : 0px);
+                animate y { delay: Motion.entering ? 0ms : Motion.section(0); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
                 opacity: Motion.entering ? 0 : 1;
-                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                animate opacity { delay: Motion.entering ? 0ms : Motion.section(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.half-w;
                 height: root.card-h;
                 background: Palette.surface;
-                border-radius: Layout.radius-m;
-                border-width: 1px;
-                border-color: Palette.rule;
+                border-radius: Layout.radius-l;
                 VerticalLayout {
                     padding-left: 16px;
                     padding-right: 16px;
@@ -101,10 +99,11 @@ export component StatsScreen inherits Rectangle {
                         color: Palette.text;
                         font-size: Type.h2;
                         font-weight: Type.semibold;
+                        letter-spacing: Type.track-title;
                         overflow: elide;
                         // крупное число проявляется чуть позже карточки
                         opacity: Motion.entering ? 0 : 1;
-                        animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                        animate opacity { delay: Motion.entering ? 0ms : Motion.section(0) + Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                     }
                 }
             }
@@ -112,16 +111,14 @@ export component StatsScreen inherits Rectangle {
             // карточка числа прослушиваний
             Rectangle {
                 x: 24px + root.half-w + 16px;
-                y: root.cards-y + (Motion.entering ? Motion.enter-offset : 0px);
-                animate y { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+                y: root.cards-y + (Motion.entering ? Motion.rise-offset : 0px);
+                animate y { delay: Motion.entering ? 0ms : Motion.section(1); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
                 opacity: Motion.entering ? 0 : 1;
-                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                animate opacity { delay: Motion.entering ? 0ms : Motion.section(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.half-w;
                 height: root.card-h;
                 background: Palette.surface;
-                border-radius: Layout.radius-m;
-                border-width: 1px;
-                border-color: Palette.rule;
+                border-radius: Layout.radius-l;
                 VerticalLayout {
                     padding-left: 16px;
                     padding-right: 16px;
@@ -137,9 +134,10 @@ export component StatsScreen inherits Rectangle {
                         color: Palette.text;
                         font-size: Type.h2;
                         font-weight: Type.semibold;
+                        letter-spacing: Type.track-title;
                         overflow: elide;
                         opacity: Motion.entering ? 0 : 1;
-                        animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                        animate opacity { delay: Motion.entering ? 0ms : Motion.section(1) + Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                     }
                 }
             }
@@ -147,16 +145,14 @@ export component StatsScreen inherits Rectangle {
             // график: последние 7 локальных дней, столбики по доле от самого большого дня
             Rectangle {
                 x: 24px;
-                y: root.chart-y + (Motion.entering ? Motion.enter-offset : 0px);
-                animate y { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+                y: root.chart-y + (Motion.entering ? Motion.rise-offset : 0px);
+                animate y { delay: Motion.entering ? 0ms : Motion.section(2); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
                 opacity: Motion.entering ? 0 : 1;
-                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                animate opacity { delay: Motion.entering ? 0ms : Motion.section(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.width - 48px;
                 height: root.chart-h;
                 background: Palette.surface;
-                border-radius: Layout.radius-m;
-                border-width: 1px;
-                border-color: Palette.rule;
+                border-radius: Layout.radius-l;
 
                 Text {
                     x: 16px;
@@ -165,6 +161,7 @@ export component StatsScreen inherits Rectangle {
                     color: Palette.text;
                     font-size: Type.body;
                     font-weight: Type.semibold;
+                    letter-spacing: Type.track-body;
                 }
 
                 plot := Rectangle {
@@ -180,6 +177,8 @@ export component StatsScreen inherits Rectangle {
                         height: plot.height;
                         property <length> bar-h: day.ratio > 0 ? Math.max(3px, (plot.height - 22px) * day.ratio) : 0px;
                         property <bool> grown: false;
+                        // вырос: создан и экран уже открыт (при входе на экран столбики стоят на нуле)
+                        property <bool> up: col.grown && !Motion.entering;
                         init => { col.grown = true; }
                         // вся колонка дня — зона наведения
                         col-area := TouchArea { }
@@ -187,8 +186,8 @@ export component StatsScreen inherits Rectangle {
                             x: 8px;
                             width: parent.width - 16px;
                             y: parent.height - self.height;
-                            height: col.grown ? col.bar-h : 0px;
-                            animate height { delay: Motion.stagger(i); duration: Motion.expand; easing: ease-out-quint; }
+                            height: col.up ? col.bar-h : 0px;
+                            animate height { delay: Motion.entering ? 0ms : Motion.stagger(i); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
                             border-radius: Layout.radius-s;
                             background: col-area.has-hover ? Palette.accent-hover : Palette.accent;
                             animate background { duration: Motion.hover; easing: linear; }
@@ -196,8 +195,8 @@ export component StatsScreen inherits Rectangle {
                         Text {
                             x: 0;
                             width: parent.width;
-                            y: parent.height - (col.grown ? col.bar-h : 0px) - 20px;
-                            animate y { delay: Motion.stagger(i); duration: Motion.expand; easing: ease-out-quint; }
+                            y: parent.height - (col.up ? col.bar-h : 0px) - 20px;
+                            animate y { delay: Motion.entering ? 0ms : Motion.stagger(i); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
                             height: 18px;
                             text: day.value;
                             color: col-area.has-hover ? Palette.text : Palette.secondary;
@@ -234,6 +233,7 @@ export component StatsScreen inherits Rectangle {
                 color: Palette.text;
                 font-size: Type.h3;
                 font-weight: Type.semibold;
+                letter-spacing: Type.track-title;
                 vertical-alignment: center;
                 opacity: Motion.entering ? 0 : 1;
                 animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(3); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
@@ -247,6 +247,7 @@ export component StatsScreen inherits Rectangle {
                 color: Palette.text;
                 font-size: Type.h3;
                 font-weight: Type.semibold;
+                letter-spacing: Type.track-title;
                 vertical-alignment: center;
                 opacity: Motion.entering ? 0 : 1;
                 animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(3); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }

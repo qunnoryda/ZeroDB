@@ -259,6 +259,55 @@ fn manual_playlist_crud_and_play() {
     h.join.join().unwrap();
 }
 
+/// «Играть» продолжает с трека, на котором плейлист остановился; без явного элемента и без перемешивания.
+#[test]
+fn play_resumes_from_last_track_of_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("library.db");
+    fill_library(&db_path, &dir.path().join("missing-root"));
+    let h = start(&db_path, &dir.path().join("covers"), Options::default());
+    let recs = [titled(&db_path, "Song 0 Word0"), titled(&db_path, "Song 1 Word1"), titled(&db_path, "Song 2 Word2")];
+
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Create {
+        name: "Резюме".into(),
+        recordings: recs.iter().map(|r| (*r, None)).collect(),
+    }));
+    let CoreEvent::Playlist(PlaylistEvent::Created { playlist_id }) =
+        wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::Created { .. })))
+    else {
+        unreachable!()
+    };
+    wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::List { .. })));
+
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Open { playlist_id }));
+    let CoreEvent::Playlist(PlaylistEvent::Detail { items, .. }) =
+        wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::Detail { .. })))
+    else {
+        unreachable!()
+    };
+    let second = items[1].item_id;
+    let key = format!("playlist.resume.{}", playlist_id.0);
+    let saved = || Db::open(&db_path).unwrap().get_setting(&key).unwrap();
+
+    // Играем со второго трека: очередь собрана из плейлиста, ключ запоминает второй элемент.
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Play { playlist_id, start_item: Some(second), shuffle: false }));
+    wait_for(&h.rx, |e| matches!(e, CoreEvent::QueueDelta { ops, .. } if ops.iter().any(|op| matches!(op, QueueDeltaOp::Reset(r) if r.len() == 3))));
+    // Barrier: Open обрабатывается после Play, значит к его ответу все события Play уже пришли.
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Open { playlist_id }));
+    wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::Detail { .. })));
+    assert_eq!(saved().as_deref(), Some(second.0.to_string().as_str()));
+
+    // Play без элемента: должен начаться со второго трека, а не с первого.
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Play { playlist_id, start_item: None, shuffle: false }));
+    wait_for(&h.rx, |e| matches!(e, CoreEvent::QueueDelta { ops, .. } if ops.iter().any(|op| matches!(op, QueueDeltaOp::Reset(r) if r.len() == 3))));
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Open { playlist_id }));
+    wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::Detail { .. })));
+    assert_eq!(saved().as_deref(), Some(second.0.to_string().as_str()));
+
+    h.core.send(UiCommand::Shutdown);
+    h.join.join().unwrap();
+}
+
 #[test]
 fn download_all_counts_local_rows_as_already() {
     let dir = tempfile::tempdir().unwrap();
