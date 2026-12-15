@@ -22,6 +22,29 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 
+/// Ставит окну значки из ресурсов exe — для каждого размера свой кадр `icon.ico`
+/// (на 16 px — отдельный чёткий рисунок). Иначе Windows сама ужимает картинку 256 px,
+/// которую окну отдаёт Slint, и на панели задач получается мутное пятно.
+pub fn set_window_icons(hwnd: *mut std::ffi::c_void) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ICON_BIG, ICON_SMALL, SM_CXICON, SM_CYICON, WM_SETICON};
+    unsafe {
+        let hinstance = GetModuleHandleW(std::ptr::null());
+        for (kind, cx, cy) in [(ICON_SMALL, SM_CXSMICON, SM_CYSMICON), (ICON_BIG, SM_CXICON, SM_CYICON)] {
+            let icon = LoadImageW(
+                hinstance,
+                ICON_RESOURCE as usize as *const u16,
+                IMAGE_ICON,
+                GetSystemMetrics(cx),
+                GetSystemMetrics(cy),
+                LR_DEFAULTCOLOR,
+            );
+            if !icon.is_null() {
+                SendMessageW(hwnd as HWND, WM_SETICON, kind as WPARAM, icon as LPARAM);
+            }
+        }
+    }
+}
+
 /// Сообщение значка окну-приёмнику.
 const WM_TRAY: u32 = WM_APP + 1;
 /// Просьба второго запуска показать окно уже работающей копии.

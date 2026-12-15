@@ -1,6 +1,9 @@
 # Собирает установщик ZeroDB: release-плеер и адаптер YouTube/SoundCloud встраиваются в zerodb-setup.exe
 # (yt-dlp и deno установщик скачивает сам, если пользователь отметит галочку).
 # Результат: dist\ZeroDB-Setup-<версия>.exe (ставит для текущего пользователя, без прав администратора).
+# -PlayerOnly собирает плеер и адаптер с теми же флагами для последующей упаковки.
+# -Compact выбирает профиль compact и для отдельной сборки, и для упаковки.
+param([switch]$PlayerOnly, [switch]$Compact)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 Push-Location $repo
@@ -19,10 +22,12 @@ $env:CARGO_ENCODED_RUSTFLAGS = $remap -join [char]0x1f
 # То же для C-кода (aws-lc-sys под rustls вшивает __FILE__): MSVC обрезает префикс папки пользователя.
 $env:CFLAGS = "/d1trimfile:$homeDir\"
 try {
-    cargo build --release -p app-slint -p adapter-ytdlp
+    $profileName = if ($Compact) { 'compact' } else { 'release' }
+    cargo build --profile $profileName -p app-slint -p adapter-ytdlp
     if ($LASTEXITCODE -ne 0) { throw "сборка плеера или адаптера не удалась" }
-    $env:ZERODB_PAYLOAD = Join-Path $repo 'target\release\phonotheque.exe'
-    $env:ZERODB_ADAPTER = Join-Path $repo 'target\release\zerodb-ytdlp.exe'
+    if ($PlayerOnly) { return }
+    $env:ZERODB_PAYLOAD = Join-Path $repo "target\$profileName\phonotheque.exe"
+    $env:ZERODB_ADAPTER = Join-Path $repo "target\$profileName\zerodb-ytdlp.exe"
     cargo build --profile installer -p installer
     if ($LASTEXITCODE -ne 0) { throw "сборка установщика не удалась" }
     $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages |

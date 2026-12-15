@@ -3,7 +3,7 @@
 
 import { Palette, Layout, Type, Motion } from "theme.slint";
 import { Icons } from "icons.slint";
-import { IconButton, Button, FormField, CircleMask, Icon } from "components.slint";
+import { IconButton, Button, FormField, CircleMask, Icon, Glass } from "components.slint";
 
 // Затемнённый фон на всё окно и карточка по центру. Клик мимо карточки и Esc — close().
 // Сам элемент — FocusScope: Esc доходит до него из любого поля внутри карточки.
@@ -126,6 +126,16 @@ export component ModalOverlay inherits FocusScope {
         drop-shadow-offset-y: 6px;
         drop-shadow-color: #00000026;
 
+        // «матовое стекло»: размытый снимок окна под вуалью (внутри рамки 1 px)
+        Glass {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: Layout.radius-l - 1px;
+            tint: Palette.canvas;
+            veil: Palette.dark ? 0.62 : 0.7;
+        }
         // перехватывает клики по карточке, чтобы они не дошли до фона и не закрыли окно
         TouchArea {
             width: parent.width;
@@ -149,7 +159,7 @@ export component ModalOverlay inherits FocusScope {
     }
 }
 
-// Аватарка: фото (круг — CircleMask поверх квадрата; Slint не обрезает детей по радиусу),
+// Аватарка: фото (круг — обрезка по border-radius: software-рендерер Slint 1.19 это умеет),
 // либо заглавная буква имени на акцентном круге, либо значок пользователя, если имени нет.
 export component AccountAvatar inherits Rectangle {
     // заглавная буква имени; пусто — вход не выполнен, показываем значок
@@ -159,8 +169,9 @@ export component AccountAvatar inherits Rectangle {
     in property <length> size: 40px;
     // цвет под круглой маской: совпадает с фоном, на котором стоит аватар
     in property <color> bg: Palette.canvas;
-    // фото уже круглое в пикселях (artwork::rounded); маску можно выключить там, где фон полупрозрачный
-    in property <bool> masked: true;
+    // маска цветом фона (старый способ скругления): на полупрозрачном «стекле» она видна квадратом,
+    // поэтому по умолчанию выключена — круг даёт clip
+    in property <bool> masked: false;
 
     // размер задают min/max (Slint не допускает width вместе с min-width/max-width)
     min-width: root.size;
@@ -168,6 +179,12 @@ export component AccountAvatar inherits Rectangle {
     min-height: root.size;
     max-height: root.size;
     border-radius: root.size / 2;
+    // обрезка фото берёт угловые радиусы: задаём их явно (иначе вокруг круга квадрат)
+    border-top-left-radius: root.size / 2;
+    border-top-right-radius: root.size / 2;
+    border-bottom-left-radius: root.size / 2;
+    border-bottom-right-radius: root.size / 2;
+    clip: true;
     background: root.has-avatar ? transparent : root.initial == "" ? Palette.pressed : Palette.accent;
 
     if root.has-avatar : Image {
@@ -276,6 +293,8 @@ export component AccountPanel inherits Rectangle {
             Button {
                 text: @tr("Войти через Google");
                 kind: 1;
+                icon: Icons.brand-google;
+                has-icon: true;
                 horizontal-stretch: 1;
                 enabled: !root.acc-busy;
                 clicked => { root.sign-in-with(0); }
@@ -283,6 +302,8 @@ export component AccountPanel inherits Rectangle {
             Button {
                 text: @tr("Войти через GitHub");
                 kind: 1;
+                icon: Icons.brand-github;
+                has-icon: true;
                 horizontal-stretch: 1;
                 enabled: !root.acc-busy;
                 clicked => { root.sign-in-with(1); }
@@ -508,7 +529,7 @@ component AccountMenuRow inherits Rectangle {
 
     height: 36px;
     border-radius: Layout.radius-s;
-    background: ta.has-hover ? Palette.hover : transparent;
+    background: ta.has-hover ? Palette.glass-hover : transparent;
     animate background { duration: Motion.hover; easing: linear; }
     accessible-role: button;
     accessible-label: root.label;
@@ -668,6 +689,17 @@ export component AccountMenu inherits Rectangle {
             drop-shadow-offset-y: root.joined ? -4px : 6px;
             drop-shadow-color: #00000026;
 
+            // «матовое стекло»: размытый снимок окна под вуалью (внутри рамки 1 px)
+            Glass {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-top-left-radius: Layout.radius-m - 1px;
+                border-top-right-radius: Layout.radius-m - 1px;
+                border-bottom-left-radius: root.joined ? 0px : Layout.radius-m - 1px;
+                border-bottom-right-radius: root.joined ? 0px : Layout.radius-m - 1px;
+            }
             // глотает клики по меню, чтобы они не доходили до scrim; объявлен раньше содержимого
             TouchArea {
                 width: parent.width;

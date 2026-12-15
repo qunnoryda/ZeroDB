@@ -8,8 +8,8 @@ use core_model::i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use core_model::{CoverKey, OnlineAlbum, OnlineRelease, ReleaseKind};
-use metadata::{Deezer, DzAlbum, DzTrack, Http};
+use core_model::{CoverKey, OnlineAlbum, OnlinePlaylist, OnlineRelease, ReleaseKind};
+use metadata::{Deezer, DzAlbum, DzPlaylist, DzTrack, Http};
 use providers::covers::CoverStore;
 use sources::{Actions, License, ProviderKind, RemoteTrack};
 
@@ -17,6 +17,8 @@ use sources::{Actions, License, ProviderKind, RemoteTrack};
 pub const ALBUM_SEARCH_LIMIT: u32 = 12;
 /// Популярных треков на странице исполнителя.
 pub const TOP_LIMIT: u32 = 10;
+/// Публичных плейлистов в выдаче поиска.
+pub const PLAYLIST_SEARCH_LIMIT: u32 = 12;
 /// Потоков загрузки обложек.
 const COVER_THREADS: usize = 6;
 
@@ -262,10 +264,64 @@ pub fn fetch_albums(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, q
         .collect())
 }
 
+/// Публичные плейлисты Deezer по запросу поиска. Обложки качаются так же, как у альбомов.
+pub fn fetch_playlists(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, query: &str) -> Result<Vec<OnlinePlaylist>, String> {
+    let dz = Deezer::new(http.clone());
+    let found = dz.search_playlist(query, PLAYLIST_SEARCH_LIMIT).map_err(err_text)?;
+    Ok(playlists_from(found, |urls| fetch_covers(http, store, memo, urls)))
+}
+
+/// Плейлисты выдачи: без повторов по id; обложка — средняя (плитка 144 px), иначе крупнее.
+/// Загрузку обложек передаём снаружи, чтобы разбор можно было проверить без сети.
+fn playlists_from(found: Vec<DzPlaylist>, covers: impl FnOnce(Vec<String>) -> HashMap<String, CoverKey>) -> Vec<OnlinePlaylist> {
+    let mut seen = HashSet::new();
+    let items: Vec<(DzPlaylist, Option<String>)> = found
+        .into_iter()
+        .filter(|p| seen.insert(p.id))
+        .map(|p| {
+            let url = p.cover_medium.clone().or(p.cover_big.clone()).or(p.cover_xl.clone());
+            (p, url)
+        })
+        .collect();
+    let map = covers(items.iter().filter_map(|(_, u)| u.clone()).collect());
+    items
+        .into_iter()
+        .map(|(p, url)| OnlinePlaylist {
+            id: p.id,
+            title: p.title,
+            owner: p.owner,
+            track_count: p.nb_tracks,
+            cover_key: url.and_then(|u| map.get(&u).cloned()),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use metadata::DzArtist;
+
+    #[test]
+    fn playlists_keep_order_drop_repeats_and_take_cover_by_url() {
+        let pl = |id: u64, title: &str, cover: Option<&str>| DzPlaylist {
+            id,
+            title: title.into(),
+            owner: "Deezer".into(),
+            nb_tracks: Some(40),
+            cover_medium: cover.map(str::to_owned),
+            cover_big: None,
+            cover_xl: None,
+        };
+        let found = vec![pl(1, "Lofi", Some("c1")), pl(2, "Jazz", None), pl(1, "Lofi", Some("c1"))];
+        let out = playlists_from(found, |urls| {
+            assert_eq!(urls, vec!["c1".to_string()], "без обложки ссылку не качаем");
+            HashMap::from([("c1".to_string(), CoverKey("k1".into()))])
+        });
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].id, 1);
+        assert_eq!(out[0].cover_key, Some(CoverKey("k1".into())));
+        assert_eq!(out[1].cover_key, None);
+    }
 
     fn artist(id: u64, name: &str) -> DzArtist {
         DzArtist { id, name: name.into(), picture_big: None, picture_xl: None, nb_fan: None, nb_album: None }

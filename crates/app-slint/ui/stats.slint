@@ -4,10 +4,12 @@
 import { StatsDayData, StatsTrackData, StatsArtistData } from "types.slint";
 import { Palette, Layout, Type, Motion, Fmt } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, EmptyState, DirectScrollView } from "components.slint";
+import { Button, EmptyState, DirectScrollView, PageBg } from "components.slint";
 import { TopBar } from "screens.slint";
 
-export component StatsScreen inherits Rectangle {
+export component StatsScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     // 0 Неделя, 1 Месяц, 2 Год, 3 Всё время
     in property <int> period: 0;
     in property <string> listened;
@@ -20,7 +22,6 @@ export component StatsScreen inherits Rectangle {
     callback play-track(int);
     callback open-artist(string);
 
-    background: Palette.canvas;
     clip: true;
 
     // раскладка прокрутки, px: карточки, график, заголовки разделов, строки топов
@@ -40,9 +41,8 @@ export component StatsScreen inherits Rectangle {
         }
 
         // панель периодов 52
-        Rectangle {
+        PageBg {
             height: Layout.toolbar-h;
-            background: Palette.canvas;
             HorizontalLayout {
                 padding-left: 24px;
                 padding-right: 24px;
@@ -51,7 +51,7 @@ export component StatsScreen inherits Rectangle {
                 for label[i] in [@tr("Неделя"), @tr("Месяц"), @tr("Год"), @tr("Всё время")] : Button {
                     text: label;
                     kind: i == root.period ? 0 : 2;
-                    base: Palette.canvas;
+                    base: transparent;
                     width: 120px;
                     clicked => { root.period-picked(i); }
                 }
@@ -82,7 +82,7 @@ export component StatsScreen inherits Rectangle {
                 animate opacity { delay: Motion.entering ? 0ms : Motion.section(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.half-w;
                 height: root.card-h;
-                background: Palette.surface;
+                background: Palette.surface.with-alpha(0.55);
                 border-radius: Layout.radius-l;
                 VerticalLayout {
                     padding-left: 16px;
@@ -117,7 +117,7 @@ export component StatsScreen inherits Rectangle {
                 animate opacity { delay: Motion.entering ? 0ms : Motion.section(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.half-w;
                 height: root.card-h;
-                background: Palette.surface;
+                background: Palette.surface.with-alpha(0.55);
                 border-radius: Layout.radius-l;
                 VerticalLayout {
                     padding-left: 16px;
@@ -151,7 +151,7 @@ export component StatsScreen inherits Rectangle {
                 animate opacity { delay: Motion.entering ? 0ms : Motion.section(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.width - 48px;
                 height: root.chart-h;
-                background: Palette.surface;
+                background: Palette.surface.with-alpha(0.55);
                 border-radius: Layout.radius-l;
 
                 Text {

@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use core_model::i18n::{tr, trf, trn};
 use core_model::*;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
-use super::Presenter;
+use super::{Presenter, ROW_COVER_PX};
+use crate::artwork::Target;
 use crate::{AppWindow, SmartActions, SmartRowData, SmartRuleData, TrackRowData, with_presenter};
 
 /// Страница экрана умного плейлиста (app.slint, `page == 16`) и страница «Плейлисты» (10).
@@ -118,6 +119,7 @@ fn wire(ui: &AppWindow) {
     a.on_play_track(|i| with_presenter(move |p| p.smart_play_from(i, false)));
     a.on_play_all(|shuffle| with_presenter(move |p| p.smart_play_from(-1, shuffle)));
     a.on_toggle_favorite(|id| with_presenter(move |p| p.smart_toggle_favorite(i64::from(id))));
+    a.on_request_cover(|i| with_presenter(move |p| p.request_smart_cover(i)));
     a.on_ed_add_rule(|| with_presenter(|p| p.smart_rule_add()));
     a.on_ed_remove_rule(|i| with_presenter(move |p| p.smart_rule_remove(i)));
     a.on_ed_set_kind(|i, kind| with_presenter(move |p| p.smart_rule_kind(i, kind)));
@@ -146,6 +148,7 @@ impl Presenter {
                 if self.smart.open_uid.as_deref() != Some(playlist.uid.as_str()) {
                     return;
                 }
+                self.artwork.forget_targets(|t| matches!(t, Target::SmartTrack(_)));
                 let rows: Vec<TrackRowData> = tracks.iter().map(|t| self.track_row(t)).collect();
                 self.smart.detail_model.set_vec(rows);
                 let actions = ui.global::<SmartActions>();
@@ -171,6 +174,33 @@ impl Presenter {
                     ui.set_page(PAGE_PLAYLISTS);
                 }
             }
+        }
+    }
+
+    /// Строка умного плейлиста стала видна: подгрузить обложку (как у строк обычного плейлиста).
+    pub fn request_smart_cover(&mut self, index: i32) {
+        let Ok(index) = usize::try_from(index) else { return };
+        if self.smart.detail_model.row_data(index).is_some_and(|d| d.has_cover) {
+            return;
+        }
+        if let Some(key) = self.smart.detail_tracks.get(index).and_then(|t| t.cover_key.clone())
+            && let Some((img, _)) = self.request(&key, ROW_COVER_PX, Target::SmartTrack(index))
+        {
+            self.set_target_image(Target::SmartTrack(index), Some(img));
+        }
+    }
+
+    /// Ключ обложки строки (вызывается из `target_key`).
+    pub(super) fn smart_target_key(&self, i: usize) -> Option<CoverKey> {
+        self.smart.detail_tracks.get(i)?.cover_key.clone()
+    }
+
+    /// Картинка строки (вызывается из `set_target_image`).
+    pub(super) fn set_smart_image(&mut self, i: usize, img: Image, has: bool) {
+        if let Some(mut d) = self.smart.detail_model.row_data(i) {
+            d.cover = img;
+            d.has_cover = has;
+            self.smart.detail_model.set_row_data(i, d);
         }
     }
 

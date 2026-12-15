@@ -48,21 +48,21 @@ msgstr[0] "В «Избранное» добавлен {n} трек"
 msgstr[1] "В «Избранное» добавлено {n} трека"
 msgstr[2] "В «Избранное» добавлено {n} треков"
 
-#: app-slint/src/presenter/smart.rs:456
+#: app-slint/src/presenter/smart.rs:486
 msgid "не слушал {n} день"
 msgid_plural "не слушал {n} дней"
 msgstr[0] "не слушал {n} день"
 msgstr[1] "не слушал {n} дня"
 msgstr[2] "не слушал {n} дней"
 
-#: app-slint/src/presenter/smart.rs:457
+#: app-slint/src/presenter/smart.rs:487
 msgid "слушал {n} раз"
 msgid_plural "слушал {n} раз"
 msgstr[0] "слушал {n} раз"
 msgstr[1] "слушал {n} раза"
 msgstr[2] "слушал {n} раз"
 
-#: app-slint/src/presenter/smart.rs:459
+#: app-slint/src/presenter/smart.rs:489
 msgid "добавлен за {n} день"
 msgid_plural "добавлен за {n} дней"
 msgstr[0] "добавлен за {n} день"
@@ -99,14 +99,14 @@ msgstr[0] "{n} папка"
 msgstr[1] "{n} папки"
 msgstr[2] "{n} папок"
 
-#: ui/playlists.slint:487
+#: ui/playlists.slint:485
 msgid "{n} плейлист"
 msgid_plural "{n} плейлистов"
 msgstr[0] "{n} плейлист"
 msgstr[1] "{n} плейлиста"
 msgstr[2] "{n} плейлистов"
 
-#: ui/screens.slint:948
+#: ui/screens.slint:988
 #: ui/stats.slint:301
 #: ui/stats.slint:346
 msgid "{n} прослушивание"
@@ -115,31 +115,31 @@ msgstr[0] "{n} прослушивание"
 msgstr[1] "{n} прослушивания"
 msgstr[2] "{n} прослушиваний"
 
-#: ui/smart.slint:107
-#: ui/smart.slint:185
-#: ui/theme.slint:220
+#: ui/smart.slint:109
+#: ui/smart.slint:188
+#: ui/theme.slint:280
 msgid "{n} трек"
 msgid_plural "{n} треков"
 msgstr[0] "{n} трек"
 msgstr[1] "{n} трека"
 msgstr[2] "{n} треков"
 
-#: ui/theme.slint:224
-#: app-slint/src/presenter.rs:2975
+#: ui/theme.slint:284
+#: app-slint/src/presenter.rs:2994
 msgid "{n} альбом"
 msgid_plural "{n} альбомов"
 msgstr[0] "{n} альбом"
 msgstr[1] "{n} альбома"
 msgstr[2] "{n} альбомов"
 
-#: ui/theme.slint:228
+#: ui/theme.slint:288
 msgid "{n} исполнитель"
 msgid_plural "{n} исполнителей"
 msgstr[0] "{n} исполнитель"
 msgstr[1] "{n} исполнителя"
 msgstr[2] "{n} исполнителей"
 
-#: ui/tools.slint:125
+#: ui/tools.slint:133
 msgid "Теги: {n} трек"
 msgid_plural "Теги: {n} треков"
 msgstr[0] "Теги: {n} трек"

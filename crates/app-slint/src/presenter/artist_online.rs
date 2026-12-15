@@ -193,6 +193,7 @@ impl Presenter {
                 }
             }
             OnlineEvent::Albums { query, albums } => self.on_search_albums(query, albums),
+            OnlineEvent::Playlists { query, playlists } => self.on_search_playlists(query, playlists),
             OnlineEvent::SavedReleases(list) => self.on_saved_releases(ui, list),
             OnlineEvent::ArtistTracks { query, track_count } => {
                 if let Some(d) = self.online_artist.data.as_mut().filter(|d| d.query == query) {

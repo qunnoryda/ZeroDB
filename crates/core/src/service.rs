@@ -120,6 +120,30 @@ fn sanitize_speed(speed: f32) -> f32 {
     if speed.is_finite() { speed.clamp(SPEED_MIN, SPEED_MAX) } else { 1.0 }
 }
 
+/// Можно ли перематывать трек, который ещё скачивается.
+///
+/// Правило: назад — всегда, потому что отыгранная часть уже на диске. Вперёд — только в пределах
+/// скачанного, а для перевода байтов во время нужны и размер файла, и длительность трека. Если
+/// длительность неизвестна (у `.part` без заголовка её нет), вперёд нельзя: иначе перемотка
+/// блокировалась бы до конца загрузки. Когда загрузка готова, перемотка свободна.
+fn live_seek_ok(
+    position_ms: u64,
+    current_ms: u64,
+    done: bool,
+    written: u64,
+    total: Option<u64>,
+    duration_ms: Option<u64>,
+) -> bool {
+    if done || position_ms <= current_ms {
+        return true;
+    }
+    let (Some(total), Some(duration)) = (total.filter(|t| *t > 0), duration_ms) else {
+        return false;
+    };
+    let ready_ms = (u128::from(duration) * u128::from(written.min(total)) / u128::from(total)) as u64;
+    position_ms.saturating_add(LIVE_SEEK_MARGIN_MS) <= ready_ms
+}
+
 /// Сколько ссылок для «Скачать всё» запрашивается у источников одновременно.
 const BULK_RESOLVE_THREADS: usize = 2;
 
@@ -1389,19 +1413,11 @@ impl Core {
         self.emit(CoreEvent::OutputDevices { devices, selected: self.output_device.clone() });
     }
 
-    /// Перемотка трека, который ещё скачивается, — только в пределах скачанной части
-    /// (по доле байт; размер файла должен быть известен).
+    /// Можно ли перематывать трек, который ещё скачивается (правило в [`live_seek_ok`]).
     fn live_seek_allowed(&self, position_ms: u64) -> bool {
         let Some(live) = self.live.as_ref() else { return true };
         let snap = live.feed.snapshot();
-        if snap.done {
-            return true;
-        }
-        let (Some(total), Some(duration)) = (snap.total.filter(|t| *t > 0), self.duration_ms) else {
-            return false;
-        };
-        let ready_ms = (u128::from(duration) * u128::from(snap.written.min(total)) / u128::from(total)) as u64;
-        position_ms + LIVE_SEEK_MARGIN_MS <= ready_ms
+        live_seek_ok(position_ms, self.current_position(), snap.done, snap.written, snap.total, self.duration_ms)
     }
 
     /// Выключает таймер сна и возвращает громкость, если он успел её приглушить.
@@ -2966,6 +2982,42 @@ impl ListenSession {
             }
             None => listened >= 30_000,
         }
+    }
+}
+
+#[cfg(test)]
+mod live_seek_tests {
+    use super::*;
+
+    /// Файл 4 МБ, скачано 1 МБ, трек 4 минуты: скачано примерно первые 60 с.
+    const TOTAL: u64 = 4_000_000;
+    const WRITTEN: u64 = 1_000_000;
+    const DURATION: u64 = 240_000;
+
+    #[test]
+    fn backward_seek_is_always_allowed_while_downloading() {
+        // Отыгранная часть уже на диске, даже если длительность и размер неизвестны.
+        assert!(live_seek_ok(5_000, 30_000, false, 100, None, None));
+        assert!(live_seek_ok(0, 30_000, false, WRITTEN, Some(TOTAL), Some(DURATION)));
+    }
+
+    #[test]
+    fn forward_seek_needs_duration_and_size() {
+        // Без длительности переводить байты во время не из чего: вперёд нельзя.
+        assert!(!live_seek_ok(40_000, 10_000, false, WRITTEN, Some(TOTAL), None));
+        assert!(!live_seek_ok(40_000, 10_000, false, WRITTEN, None, Some(DURATION)));
+    }
+
+    #[test]
+    fn forward_seek_stays_inside_downloaded_part() {
+        // Скачано ~60 с (1/4 файла): 20 с с запасом 3 с — разрешено, 58 с — нет.
+        assert!(live_seek_ok(20_000, 10_000, false, WRITTEN, Some(TOTAL), Some(DURATION)));
+        assert!(!live_seek_ok(58_000, 10_000, false, WRITTEN, Some(TOTAL), Some(DURATION)));
+    }
+
+    #[test]
+    fn any_seek_is_allowed_after_download_finishes() {
+        assert!(live_seek_ok(200_000, 10_000, true, TOTAL, Some(TOTAL), None));
     }
 }
 

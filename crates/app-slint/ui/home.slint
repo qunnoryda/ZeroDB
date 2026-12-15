@@ -4,7 +4,7 @@
 import { TrackRowData, ArtistData, PlaylistTileData } from "types.slint";
 import { Palette, Layout, Type, Fonts, Motion, CoverSync, TrackCols } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, IconButton, SearchField, TrackRow, Cover, CircleMask, EmptyState, Icon, WheelForward, Scroll, PinActions } from "components.slint";
+import { Button, IconButton, SearchField, TrackRow, Cover, CircleMask, EmptyState, Icon, WheelForward, Scroll, PinActions, Glass, PageBg } from "components.slint";
 import { TrackMenu, TrackTableHead } from "screens.slint";
 import { PlMenuItem, PlMenuSeparator } from "playlists.slint";
 
@@ -54,7 +54,7 @@ component SectionHead inherits Rectangle {
         width: row.preferred-width + 16px;
         height: parent.height;
         border-radius: Layout.radius-s;
-        background: root.toggle && head-area.pressed ? Palette.pressed : (root.toggle && head-area.has-hover ? Palette.hover : Palette.canvas);
+        background: root.toggle && head-area.pressed ? Palette.pressed : (root.toggle && head-area.has-hover ? Palette.hover : transparent);
         animate background { duration: Motion.hover; easing: linear; }
         accessible-role: button;
         accessible-label: root.title + (root.count != "" ? ", " + root.count : "") + (root.toggle ? (root.open ? @tr(", развёрнуто") : @tr(", свёрнуто")) : "");
@@ -98,7 +98,7 @@ component SectionHead inherits Rectangle {
         width: link-row.preferred-width + 16px;
         height: parent.height;
         border-radius: Layout.radius-s;
-        background: link-area.has-hover ? Palette.hover : Palette.canvas;
+        background: link-area.has-hover ? Palette.hover : transparent;
         animate background { duration: Motion.hover; easing: linear; }
         accessible-role: button;
         accessible-label: root.link;
@@ -155,7 +155,7 @@ component HomeTile inherits Rectangle {
     width: 144px;
     height: root.cw + 8px + (root.subtitle != "" ? 52px : 32px);
     border-radius: Layout.radius-l;
-    background: area.has-hover ? Palette.hover : Palette.canvas;
+    background: area.has-hover ? Palette.hover : transparent;
     animate background { duration: Motion.hover; easing: linear; }
     opacity: Motion.entering ? 0 : 1;
     animate opacity { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
@@ -201,7 +201,7 @@ component HomeTile inherits Rectangle {
                 source: root.cover;
                 has-image: root.has-cover;
                 radius: Layout.radius-m;
-                masked: true;
+                masked: false;
                 // цвет маски углов — тот же анимированный фон плитки: без этого маска переключалась
                 // мгновенно, а фон плавно (Motion.hover), и на время перехода по углам обложки был виден шов
                 mask-bg: root.background;
@@ -304,7 +304,7 @@ component ArtistTile inherits Rectangle {
     width: 128px;
     height: root.width + 32px;
     border-radius: Layout.radius-l;
-    background: area.has-hover ? Palette.hover : Palette.canvas;
+    background: area.has-hover ? Palette.hover : transparent;
     animate background { duration: Motion.hover; easing: linear; }
     opacity: Motion.entering ? 0 : 1;
     animate opacity { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
@@ -332,26 +332,31 @@ component ArtistTile inherits Rectangle {
             y: area.has-hover ? 8px - Motion.lift : 8px;
             width: root.width - 16px;
             height: root.width - 16px;
+            // круглая подложка-заглушка (без неё за круглым фото виден серый квадрат)
+            border-radius: self.width / 2;
             background: Palette.pressed;
             animate y { duration: Motion.lift-time; easing: ease-out-quad; }
-            if root.has-cover : Image {
-                source: root.cover;
+            // круг обрезкой (clip + угловые радиусы), а не маской фоном: на «стекле» маска видна квадратом
+            Rectangle {
                 width: parent.width;
                 height: parent.height;
-                image-fit: ImageFit.cover;
-            }
-            if !root.has-cover : Image {
-                source: Icons.mic;
-                colorize: Palette.secondary;
-                width: 40px;
-                height: 40px;
-            }
-            CircleMask {
-                x: -2px;
-                y: -2px;
-                size: root.width - 16px;
-                inset: 2px;
-                bg: root.background;
+                clip: true;
+                border-top-left-radius: self.width / 2;
+                border-top-right-radius: self.width / 2;
+                border-bottom-left-radius: self.width / 2;
+                border-bottom-right-radius: self.width / 2;
+                if root.has-cover : Image {
+                    source: root.cover;
+                    width: parent.width;
+                    height: parent.height;
+                    image-fit: ImageFit.cover;
+                }
+                if !root.has-cover : Image {
+                    source: Icons.mic;
+                    colorize: Palette.secondary;
+                    width: 40px;
+                    height: 40px;
+                }
             }
             // кольцо accent при наведении: поверх маски, ровно в её поле 2 px; проявляется цветом
             Rectangle {
@@ -476,7 +481,8 @@ component SummaryCard inherits Rectangle {
     horizontal-stretch: 1;
     height: 132px;
     border-radius: Layout.radius-l;
-    background: Palette.surface;
+    // полупрозрачная в своём тоне: сквозь карточку видно фон центра
+    background: Palette.surface.with-alpha(0.55);
     opacity: Motion.entering ? 0 : 1;
     animate opacity { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: groupbox;
@@ -535,7 +541,9 @@ component SummaryCard inherits Rectangle {
     }
 }
 
-export component HomeScreen inherits Rectangle {
+export component HomeScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     in property <[PlaylistTileData]> playlists;
     in property <[ArtistData]> artists;
     // 2.0: новые релизы, «давно не слушали», итоги (заполняет presenter/home.rs)
@@ -608,7 +616,6 @@ export component HomeScreen inherits Rectangle {
     callback open-release(int);
     callback open-stats();
 
-    background: Palette.canvas;
     clip: true;
     accessible-role: groupbox;
     accessible-label: @tr("Главная");
@@ -649,6 +656,8 @@ export component HomeScreen inherits Rectangle {
     }
 
     ctx-menu := TrackMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: root.menu-x;
         y: root.menu-y;
         play-next => { root.play-next-track(root.menu-id); }
@@ -662,12 +671,11 @@ export component HomeScreen inherits Rectangle {
     }
 
     // ---------- топбар 64: заголовок слева (при ширине ≥ 800), поиск по центру
-    Rectangle {
+    PageBg {
         x: 0;
         y: 0;
         width: root.width;
         height: Layout.topbar-h;
-        background: Palette.canvas;
         if root.width >= 800px : Text {
             x: 32px - (Motion.entering ? Motion.slide-offset : 0px);
             height: parent.height;
@@ -984,7 +992,7 @@ export component HomeScreen inherits Rectangle {
                         favorite: t.favorite;
                         playing: t.playing;
                         want-cover: true;
-                        base: Palette.canvas;
+                        base: transparent;
                         play => { root.play-liked(i); }
                         favorite-clicked(id) => { root.toggle-favorite(id); }
                         menu-requested(id, x, y) => { root.open-menu(id, x, y); }
@@ -1055,7 +1063,7 @@ export component HomeScreen inherits Rectangle {
                         favorite: t.favorite;
                         playing: t.playing;
                         want-cover: true;
-                        base: Palette.canvas;
+                        base: transparent;
                         play => { root.play-recent(i); }
                         favorite-clicked(id) => { root.toggle-favorite(id); }
                         menu-requested(id, x, y) => { root.open-menu(id, x, y); }
@@ -1088,6 +1096,16 @@ export component HomeScreen inherits Rectangle {
             y: root.pl-menu-anim ? 0px : -Motion.pop-offset;
             animate opacity { duration: root.pl-menu-anim ? Motion.pop : 0ms; easing: ease-out-quad; }
             animate y { duration: root.pl-menu-anim ? Motion.pop : 0ms; easing: ease-out-quint; }
+            // «матовое стекло» (origin — положение всплывающего окна в окне приложения)
+            Glass {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: Layout.radius-m - 1px;
+                origin-x: root.absolute-position.x + (Math.max(0px, Math.min(root.pl-menu-x, root.width - 240px)));
+                origin-y: root.absolute-position.y + (root.pl-menu-y);
+            }
             VerticalLayout {
                 padding: 4px;
                 PlMenuItem {

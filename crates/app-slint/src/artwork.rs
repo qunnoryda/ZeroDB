@@ -38,6 +38,8 @@ pub enum Target {
     PlaylistCover(usize),
     /// Строка плейлиста (64 px).
     PlaylistTrack(usize),
+    /// Строка умного плейлиста (64 px).
+    SmartTrack(usize),
     /// «Главная»: плитка плейлиста, аватар исполнителя, лайкнутая и недавняя песня (256 px).
     HomePlaylist(usize),
     HomeArtist(usize),
@@ -50,6 +52,8 @@ pub enum Target {
     SearchTile(usize),
     /// Плитка альбома на вкладке «Всё» экрана поиска (256 px).
     SearchAlbumTile(usize),
+    /// Плитка публичного плейлиста на вкладке «Всё» экрана поиска (256 px).
+    SearchPlaylistTile(usize),
     /// Плитка сохранённого релиза в «Избранном» (256 px).
     SavedAlbum(usize),
     /// Страница исполнителя, данные из сети: популярный трек (64 px), плитки релизов (256 px).

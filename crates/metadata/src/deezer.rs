@@ -67,6 +67,20 @@ pub struct DzAlbum {
     pub cover_xl: Option<String>,
 }
 
+/// Публичный плейлист Deezer (`/search/playlist`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DzPlaylist {
+    pub id: u64,
+    pub title: String,
+    /// Имя автора плейлиста (`user.name`); может быть пустым.
+    pub owner: String,
+    /// Число треков; если Deezer его не отдал — `None`.
+    pub nb_tracks: Option<u32>,
+    pub cover_medium: Option<String>,
+    pub cover_big: Option<String>,
+    pub cover_xl: Option<String>,
+}
+
 /// Релиз с треклистом (`/album/{id}`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DzAlbumDetail {
@@ -155,6 +169,16 @@ impl Deezer {
         }
     }
 
+    /// Публичные плейлисты по запросу (до `limit`). Без ключа, как и остальной Deezer.
+    pub fn search_playlist(&self, query: &str, limit: u32) -> Result<Vec<DzPlaylist>> {
+        let url = format!("{BASE}/search/playlist");
+        let limit = limit.to_string();
+        match self.http.get_text(Service::Deezer, &url, &[("q", query), ("limit", limit.as_str())])? {
+            Some(body) => parse_playlist_search(&body),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Free-text track search with `track:"…" artist:"…"` fielded syntax.
     pub fn search_track(&self, title: &str, artist: &str) -> Result<Vec<DzTrack>> {
         let q = format!(
@@ -222,6 +246,34 @@ pub fn parse_album_search(json: &str) -> Result<Vec<(DzAlbum, String)>> {
         let album: DzAlbum = serde_json::from_value(item.clone())?;
         let artist = item.pointer("/artist/name").and_then(Value::as_str).unwrap_or_default().to_owned();
         out.push((album, artist));
+    }
+    Ok(out)
+}
+
+/// Parse `/search/playlist`: плейлисты с `user.name` (автор) и `nb_tracks`. Элементы без `id` или
+/// `title` пропускаем: по ним не открыть плейлист.
+pub fn parse_playlist_search(json: &str) -> Result<Vec<DzPlaylist>> {
+    let v: Value = serde_json::from_str(json)?;
+    if is_no_data(&v)? {
+        return Ok(Vec::new());
+    }
+    let Some(data) = v.get("data").and_then(Value::as_array) else { return Ok(Vec::new()) };
+    let text = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
+    let mut out = Vec::with_capacity(data.len());
+    for item in data {
+        let (Some(id), Some(title)) = (item.get("id").and_then(Value::as_u64), text(item, "title")) else { continue };
+        if title.trim().is_empty() {
+            continue;
+        }
+        out.push(DzPlaylist {
+            id,
+            title,
+            owner: item.pointer("/user/name").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            nb_tracks: item.get("nb_tracks").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()),
+            cover_medium: text(item, "picture_medium"),
+            cover_big: text(item, "picture_big"),
+            cover_xl: text(item, "picture_xl"),
+        });
     }
     Ok(out)
 }
@@ -354,6 +406,27 @@ mod artist_tests {
         assert_eq!(albums[0].release_date, "2001-03-07");
         assert_eq!(albums[0].nb_tracks, Some(14));
         assert!(parse_list::<DzAlbum>(r#"{"error":{"code":800,"message":"no data"}}"#).unwrap().is_empty());
+    }
+
+    #[test]
+    fn parses_playlist_search_and_skips_broken_items() {
+        let json = r#"{"data":[
+                {"id":908622995,"title":"Lofi Beats","nb_tracks":120,"picture_medium":"m.jpg","picture_xl":"x.jpg",
+                 "user":{"id":5,"name":"Deezer Editorial"},"type":"playlist"},
+                {"id":7,"title":"  ","nb_tracks":3,"user":{"name":"пусто"}},
+                {"title":"без id"},
+                {"id":8,"title":"Без автора"}],"total":4}"#;
+        let found = parse_playlist_search(json).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].id, 908622995);
+        assert_eq!(found[0].owner, "Deezer Editorial");
+        assert_eq!(found[0].nb_tracks, Some(120));
+        assert_eq!(found[0].cover_medium.as_deref(), Some("m.jpg"));
+        assert_eq!(found[0].cover_big, None);
+        assert_eq!(found[1].owner, "");
+        assert_eq!(found[1].nb_tracks, None);
+        assert!(parse_playlist_search(r#"{"error":{"code":800,"message":"no data"}}"#).unwrap().is_empty());
+        assert!(parse_playlist_search(r#"{"error":{"code":4,"message":"quota"}}"#).is_err());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 import { PlaylistTileData, PlaylistTrackData, MatchRowData, MatchOptionData } from "types.slint";
 import { Palette, Layout, Type, Motion, Fmt, Fonts, TrackCols, CoverSync } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Icon, IconButton, Button, Cover, RoundMask, DirectScrollView, WheelForward, Scroll, PinActions } from "components.slint";
+import { Icon, IconButton, Button, Cover, DirectScrollView, WheelForward, Scroll, PinActions, Glass, PageBg } from "components.slint";
 import { TopBar } from "screens.slint";
 import { SmartStrip } from "smart.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
@@ -17,7 +17,7 @@ component CompactButton inherits Rectangle {
     in property <image> icon;
     in property <bool> has-icon: false;
     in property <int> kind: 1;                  // 0 primary, 1 secondary, 2 ghost
-    in property <color> base: Palette.canvas;
+    in property <color> base: transparent;
     callback clicked();
 
     property <color> fg: root.kind == 0 ? Palette.on-accent : Palette.text;
@@ -105,13 +105,18 @@ component PlaylistCover inherits Rectangle {
     in property <length> size: 184px;
 
     // маска углов: software-рендерер не режет картинки по радиусу, поэтому фон под мозаикой — отдельно
-    in property <color> mask-bg: Palette.canvas;
+    in property <color> mask-bg: transparent;
 
     width: root.size;
     height: root.size;
     border-radius: Layout.radius-l;
+    // обрезка картинок берёт угловые радиусы — задаём явно (маска фоном на «стекле» видна квадратом)
+    border-top-left-radius: Layout.radius-l;
+    border-top-right-radius: Layout.radius-l;
+    border-bottom-left-radius: Layout.radius-l;
+    border-bottom-right-radius: Layout.radius-l;
     clip: true;
-    background: root.covers.length >= 4 ? Palette.canvas : Palette.pressed;
+    background: root.covers.length >= 4 ? transparent : Palette.pressed;
 
     if root.covers.length >= 4 : Image {
         x: 0;
@@ -158,12 +163,6 @@ component PlaylistCover inherits Rectangle {
         source: Icons.list-music;
         colorize: Palette.secondary;
     }
-    RoundMask {
-        width: root.width;
-        height: root.height;
-        radius: Layout.radius-l;
-        bg: root.mask-bg;
-    }
 }
 
 // Пункт попап-меню 36 с подсказкой справа (F2, Del) и необязательной иконкой.
@@ -180,7 +179,7 @@ export component PlMenuItem inherits Rectangle {
 
     height: 36px;
     border-radius: Layout.radius-s;
-    background: area.has-hover ? Palette.hover : Palette.surface;
+    background: area.has-hover ? Palette.glass-hover : transparent;
     animate background { duration: Motion.hover; }
     opacity: root.shown ? 1 : 0;
     animate opacity {
@@ -269,7 +268,7 @@ component PlaylistTile inherits Rectangle {
     height: 240px;
     // плитка — карточка радиуса 18 без рамки и тени; выделение — сменой фона
     border-radius: Layout.radius-l;
-    background: area.has-hover ? Palette.hover : Palette.canvas;
+    background: area.has-hover ? Palette.hover : transparent;
     animate background { duration: Motion.hover; }
     accessible-role: button;
     accessible-label: root.name;
@@ -341,6 +340,10 @@ component PlaylistTile inherits Rectangle {
             width: 176px;
             height: 176px;
             border-radius: Layout.radius-l;
+            border-top-left-radius: Layout.radius-l;
+            border-top-right-radius: Layout.radius-l;
+            border-bottom-left-radius: Layout.radius-l;
+            border-bottom-right-radius: Layout.radius-l;
             clip: true;
             background: Palette.pressed;
             animate y { duration: Motion.lift-time; easing: ease-out-quad; }
@@ -356,12 +359,6 @@ component PlaylistTile inherits Rectangle {
                 size: 40px;
                 source: Icons.list-music;
                 colorize: Palette.secondary;
-            }
-            RoundMask {
-                width: parent.width;
-                height: parent.height;
-                radius: Layout.radius-l;
-                bg: area.has-hover ? Palette.hover : Palette.canvas;
             }
         }
 
@@ -423,7 +420,9 @@ component PlaylistTile inherits Rectangle {
 
 // ---------- 10: Плейлисты
 
-export component PlaylistsScreen inherits Rectangle {
+export component PlaylistsScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     in property <[PlaylistTileData]> playlists;
     callback open-playlist(int);
     callback create-clicked();
@@ -459,7 +458,6 @@ export component PlaylistsScreen inherits Rectangle {
         tile-menu.show();
     }
 
-    background: Palette.canvas;
     clip: true;
 
     // сетка: колонок = floor((W − 48 + 16) / 208), плитка 192, шаг 208 / 256
@@ -491,9 +489,8 @@ export component PlaylistsScreen inherits Rectangle {
         SmartStrip { }
 
         // панель инструментов 52 (есть плейлисты)
-        if root.playlists.length > 0 : Rectangle {
+        if root.playlists.length > 0 : PageBg {
             height: Layout.toolbar-h;
-            background: Palette.canvas;
             // кнопки выезжают снизу блоком «раздела» (section): содержимое — внутренний блок, строка остаётся в раскладке
             Rectangle {
                 width: parent.width;
@@ -539,7 +536,7 @@ export component PlaylistsScreen inherits Rectangle {
         // пустое состояние
         if root.playlists.length == 0 : Rectangle {
             vertical-stretch: 1;
-            background: Palette.canvas;
+            background: transparent;
             VerticalLayout {
                 alignment: center;
                 spacing: 16px;
@@ -669,6 +666,16 @@ export component PlaylistsScreen inherits Rectangle {
             y: root.tile-menu-anim ? 0px : -Motion.pop-offset;
             animate opacity { duration: root.tile-menu-anim ? Motion.pop : 0ms; easing: ease-out-quad; }
             animate y { duration: root.tile-menu-anim ? Motion.pop : 0ms; easing: ease-out-quint; }
+            // «матовое стекло» (origin — положение всплывающего окна в окне приложения)
+            Glass {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: Layout.radius-m - 1px;
+                origin-x: root.absolute-position.x + (Math.max(0px, Math.min(root.tile-menu-x, root.width - 240px)));
+                origin-y: root.absolute-position.y + (root.tile-menu-y);
+            }
             VerticalLayout {
                 padding: 4px;
                 PlMenuItem {
@@ -754,7 +761,7 @@ component PlTrackRow inherits Rectangle {
 
     property <bool> hot: area.has-hover || menu-btn.hovered;
     property <bool> unavailable: root.availability == 2;
-    property <color> row-bg: root.selected ? Palette.selected : (root.hot ? Palette.hover : Palette.canvas);
+    property <color> row-bg: root.selected ? Palette.selected : (root.hot ? Palette.hover : transparent);
     property <color> fg: root.unavailable ? Palette.disabled-fg : Palette.text;
     property <bool> press-down: false;
     property <bool> did-drag: false;
@@ -1025,9 +1032,8 @@ component PlTrackRow inherits Rectangle {
 }
 
 // Заголовок таблицы 32: те же колонки, что у строк.
-component PlTableHead inherits Rectangle {
+component PlTableHead inherits PageBg {
     height: Layout.table-head-h;
-    background: Palette.canvas;
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
@@ -1102,7 +1108,9 @@ component PlTableHead inherits Rectangle {
     }
 }
 
-export component PlaylistScreen inherits Rectangle {
+export component PlaylistScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     in property <int> playlist-id: -1;
     in property <string> title-text;
     in property <string> meta-text;
@@ -1144,7 +1152,6 @@ export component PlaylistScreen inherits Rectangle {
     in property <length> initial-scroll: 0px;
     callback scroll-changed(length);
 
-    background: Palette.canvas;
     clip: true;
 
     // кнопки шапки не помещаются с подписями
@@ -1362,9 +1369,8 @@ export component PlaylistScreen inherits Rectangle {
 
     VerticalLayout {
         // назад 52
-        Rectangle {
+        PageBg {
             height: Layout.toolbar-h;
-            background: Palette.canvas;
             HorizontalLayout {
                 // иконка на линии контента (24 px), кнопка по центру панели
                 padding-left: 16px;
@@ -1375,7 +1381,7 @@ export component PlaylistScreen inherits Rectangle {
                     size: 36px;
                     icon: Icons.chevron-left;
                     label: @tr("Назад к плейлистам");
-                    base: Palette.canvas;
+                    base: transparent;
                     clicked => { root.back(); }
                 }
                 Rectangle { horizontal-stretch: 1; }
@@ -1802,6 +1808,16 @@ export component PlaylistScreen inherits Rectangle {
             y: root.menu-anim ? 0px : -Motion.pop-offset;
             animate opacity { duration: root.menu-anim ? Motion.pop : 0ms; easing: ease-out-quad; }
             animate y { duration: root.menu-anim ? Motion.pop : 0ms; easing: ease-out-quint; }
+            // «матовое стекло» (origin — положение всплывающего окна в окне приложения)
+            Glass {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: Layout.radius-m - 1px;
+                origin-x: root.absolute-position.x + (root.hdr-menu-x);
+                origin-y: root.absolute-position.y + (root.hdr-menu-y);
+            }
             VerticalLayout {
                 padding: 4px;
                 PlMenuItem {
@@ -1872,6 +1888,16 @@ export component PlaylistScreen inherits Rectangle {
             y: root.menu-anim ? 0px : -Motion.pop-offset;
             animate opacity { duration: root.menu-anim ? Motion.pop : 0ms; easing: ease-out-quad; }
             animate y { duration: root.menu-anim ? Motion.pop : 0ms; easing: ease-out-quint; }
+            // «матовое стекло» (origin — положение всплывающего окна в окне приложения)
+            Glass {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: Layout.radius-m - 1px;
+                origin-x: root.absolute-position.x + (root.row-menu-x);
+                origin-y: root.absolute-position.y + (root.row-menu-y);
+            }
             VerticalLayout {
                 padding: 4px;
                 PlMenuItem {
@@ -2065,6 +2091,14 @@ export component AddToPlaylistPopup inherits Rectangle {
     opacity: root.shown ? 1 : 0;
     animate opacity { duration: Motion.pop; easing: ease-out-quad; }
 
+    // «матовое стекло»: размытый снимок окна под вуалью (внутри рамки 1 px)
+    Glass {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: Layout.radius-m - 1px;
+    }
     keys := FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
@@ -2119,7 +2153,7 @@ export component AddToPlaylistPopup inherits Rectangle {
             width: root.width - 8px;
             height: 36px;
             border-radius: Layout.radius-s;
-            background: (area.has-hover || root.sel == i) ? Palette.hover : Palette.surface;
+            background: (area.has-hover || root.sel == i) ? Palette.glass-hover : transparent;
             animate background { duration: Motion.hover; }
             opacity: root.shown ? 1 : 0;
             animate opacity {
@@ -2181,7 +2215,7 @@ export component AddToPlaylistPopup inherits Rectangle {
         width: root.width - 8px;
         height: 36px;
         border-radius: Layout.radius-s;
-        background: (new-area.has-hover || root.sel == root.count) ? Palette.hover : Palette.surface;
+        background: (new-area.has-hover || root.sel == root.count) ? Palette.glass-hover : transparent;
         animate background { duration: Motion.hover; }
         opacity: root.shown ? 1 : 0;
         animate opacity {
@@ -2526,7 +2560,7 @@ export component ImportWizard inherits Rectangle {
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 72px;
-                    background: Palette.canvas;
+                    background: transparent;
                     border-radius: Layout.radius-l;
                     VerticalLayout {
                         padding: 12px;
@@ -2548,7 +2582,7 @@ export component ImportWizard inherits Rectangle {
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 72px;
-                    background: Palette.canvas;
+                    background: transparent;
                     border-radius: Layout.radius-l;
                     VerticalLayout {
                         padding: 12px;
@@ -2570,7 +2604,7 @@ export component ImportWizard inherits Rectangle {
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 72px;
-                    background: Palette.canvas;
+                    background: transparent;
                     border-radius: Layout.radius-l;
                     VerticalLayout {
                         padding: 12px;
@@ -2848,7 +2882,7 @@ component ReportRow inherits Rectangle {
     callback play-option(int);
     callback close-panel();
 
-    background: root.expanded ? Palette.hover : (hover-area.has-hover ? Palette.hover : Palette.canvas);
+    background: root.expanded ? Palette.hover : (hover-area.has-hover ? Palette.hover : transparent);
     animate background { duration: Motion.hover; }
     accessible-role: list-item;
     accessible-label: root.line-title;
@@ -3004,7 +3038,7 @@ component ReportRow inherits Rectangle {
         if root.expanded : panel := Rectangle {
             height: 40px + (root.options.length > 0 ? root.options.length : (root.searching ? 3 : 1)) * 48px + 12px;
             // карточка без рамки: отделяется фоном
-            background: Palette.canvas;
+            background: transparent;
             border-radius: Layout.radius-l;
             clip: true;
             // панель раскрывается: проявляется и подъезжает снизу
@@ -3094,7 +3128,9 @@ component ReportRow inherits Rectangle {
     }
 }
 
-export component ImportReportScreen inherits Rectangle {
+export component ImportReportScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     in property <string> report-name;
     in property <int> report-playlist-id: -1;
     in property <int> report-found: 0;
@@ -3115,7 +3151,6 @@ export component ImportReportScreen inherits Rectangle {
     callback row-play(int);
     callback close-panel();
 
-    background: Palette.canvas;
     clip: true;
 
     init => { keys.focus(); }
@@ -3139,9 +3174,8 @@ export component ImportReportScreen inherits Rectangle {
 
     VerticalLayout {
         // шапка 64
-        Rectangle {
+        PageBg {
             height: Layout.topbar-h;
-            background: Palette.canvas;
             HorizontalLayout {
                 padding-left: 16px;
                 padding-right: 24px;
@@ -3153,7 +3187,7 @@ export component ImportReportScreen inherits Rectangle {
                     size: 36px;
                     icon: Icons.chevron-left;
                     label: @tr("К плейлисту");
-                    base: Palette.canvas;
+                    base: transparent;
                     clicked => { root.back(); }
                 }
                 VerticalLayout {
@@ -3259,9 +3293,8 @@ export component ImportReportScreen inherits Rectangle {
         }
 
         // заголовок колонок 28
-        Rectangle {
+        PageBg {
             height: 28px;
-            background: Palette.canvas;
             HorizontalLayout {
                 padding-left: 24px;
                 padding-right: 24px;
@@ -3437,6 +3470,14 @@ export component ServiceImportDialog inherits Rectangle {
     opacity: root.shown ? 1 : 0;
     animate opacity { duration: Motion.enter; easing: ease-out-quad; }
 
+    // «матовое стекло»
+    Glass {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: Layout.radius-l - 1px;
+    }
     init => { keys.focus(); }
     keys := FocusScope {
         key-pressed(event) => {
@@ -3571,7 +3612,7 @@ export component ServiceImportDialog inherits Rectangle {
             if root.svc.collections && root.svc.connected && !root.loading : Rectangle {
                 vertical-stretch: 1;
                 min-height: 120px;
-                background: Palette.canvas;
+                background: transparent;
                 border-radius: Layout.radius-l;
                 coll-list := ListView {
                     for c in root.collections : Rectangle {
@@ -3587,11 +3628,13 @@ export component ServiceImportDialog inherits Rectangle {
                             padding-left: 12px;
                             padding-right: 8px;
                             spacing: 10px;
-                            Icon {
-                                y: (parent.height - self.height) / 2;
-                                size: 18px;
-                                source: c.likes ? Icons.heart : Icons.list-music;
-                                colorize: c.likes ? Palette.accent : Palette.secondary;
+                            VerticalLayout {
+                                alignment: center;
+                                Icon {
+                                    size: 18px;
+                                    source: c.likes ? Icons.heart : Icons.list-music;
+                                    colorize: c.likes ? Palette.accent : Palette.secondary;
+                                }
                             }
                             VerticalLayout {
                                 horizontal-stretch: 1;
@@ -3628,7 +3671,7 @@ export component ServiceImportDialog inherits Rectangle {
                     border-radius: self.height / 2;
                     border-width: 1px;
                     border-color: link-input.has-focus ? Palette.accent : Palette.outline;
-                    background: Palette.canvas;
+                    background: transparent;
                     link-input := TextInput {
                         x: 16px;
                         width: parent.width - 32px;

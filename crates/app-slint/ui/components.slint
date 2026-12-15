@@ -1,7 +1,7 @@
 // Базовые компоненты: кнопки, поле поиска, слайдер, бейдж, переключатель, строки, плитки, обложка.
 // Компоненты принимают поля по отдельности (не структуры контракта), чтобы не тянуть импорт из app.slint.
 
-import { Palette, Layout, Type, Motion, TrackCols, Fonts, CoverSync } from "theme.slint";
+import { Palette, Layout, Type, Motion, TrackCols, Fonts, CoverSync, Frost, Ambient } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ScrollView } from "std-widgets.slint";
 
@@ -9,6 +9,104 @@ import { ScrollView } from "std-widgets.slint";
 // Сглаживание Flickable — физическая анимация на 180 мс, которая гонит кадры без ограничения
 // частоты (замер: ~300 кадров/с, около ядра при быстром листании). Поэтому колесо двигает список
 // сразу: строка или фон содержимого берёт событие раньше Flickable и сдвигает content-y сам.
+// «Матовое стекло» — фон всплывающего меню или окна: размытый снимок окна (Frost) под вуалью цвета
+// поверхности. Ставится первым ребёнком поверхности на всю её площадь, с тем же border-radius.
+// Каждое стекло держит свой снимок — сделанный при его появлении (или refresh()), когда сам элемент
+// ещё прозрачен: так окно поверх другого стеклянного окна не меняет фон нижнего. Пока снимка нет —
+// непрозрачная заливка tint.
+export component Glass inherits Rectangle {
+    in property <color> tint: Palette.surface;
+    // плотность вуали: чем больше, тем меньше просвечивает размытое содержимое
+    in property <float> veil: Palette.dark ? 0.6 : 0.7;
+    // положение в окне корня PopupWindow, внутри которого стоит Glass: absolute-position внутри
+    // PopupWindow отсчитывается от угла самого всплывающего окна, а не от окна приложения
+    in property <length> origin-x: 0px;
+    in property <length> origin-y: 0px;
+    private property <image> shot;
+    private property <length> shot-w;
+    private property <length> shot-h;
+    private property <bool> has-shot: false;
+    private property <bool> waiting: false;
+    private property <int> serial: Frost.serial;
+    changed serial => {
+        if (root.waiting) {
+            root.shot = Frost.snap;
+            root.shot-w = Frost.win-w;
+            root.shot-h = Frost.win-h;
+            root.has-shot = true;
+            root.waiting = false;
+        }
+    }
+    // новый снимок под стеклом (элемент, который не создаётся заново, а показывается и прячется)
+    public function refresh() {
+        root.waiting = true;
+        Frost.capture();
+    }
+    // угловые свойства равны 0, если задан только общий border-radius: обрезка и вуаль берут большее
+    private property <length> r-tl: Math.max(root.border-top-left-radius, root.border-radius);
+    private property <length> r-tr: Math.max(root.border-top-right-radius, root.border-radius);
+    private property <length> r-bl: Math.max(root.border-bottom-left-radius, root.border-radius);
+    private property <length> r-br: Math.max(root.border-bottom-right-radius, root.border-radius);
+    init => {
+        root.refresh();
+    }
+    // снимок — в своём прямоугольнике с явными угловыми радиусами (clip самого Glass брал нулевые
+    // угловые радиусы, и картинка торчала квадратом в углах)
+    Rectangle {
+        clip: true;
+        border-top-left-radius: root.r-tl;
+        border-top-right-radius: root.r-tr;
+        border-bottom-left-radius: root.r-bl;
+        border-bottom-right-radius: root.r-br;
+        if root.has-shot : Image {
+            x: -root.absolute-position.x - root.origin-x;
+            y: -root.absolute-position.y - root.origin-y;
+            width: root.shot-w;
+            height: root.shot-h;
+            source: root.shot;
+            image-fit: ImageFit.fill;
+            image-rendering: smooth;
+        }
+    }
+    // вуаль — цвет с альфой и свои скругления, а не opacity: элемент с opacity рисуется отдельным
+    // слоем, и скруглённая обрезка родителя к нему не применяется (были квадратные углы)
+    Rectangle {
+        background: root.has-shot ? root.tint.with-alpha(root.veil) : root.tint;
+        border-top-left-radius: root.r-tl;
+        border-top-right-radius: root.r-tr;
+        border-bottom-left-radius: root.r-bl;
+        border-bottom-right-radius: root.r-br;
+    }
+}
+
+// Фон центра экрана: цвет страницы, а при включённом размытии центра — кусок размытой обложки
+// (Ambient.cover растянута на всё окно и стыкуется с панелями) под вуалью цвета темы.
+// Экраны и их «липкие» шапки наследуют его вместо сплошного Palette.canvas.
+export component PageBg inherits Rectangle {
+    // false — экран целиком: фон рисует контейнер центра (иначе при проявлении экрана обложка мигала бы);
+    // true — «липкая» шапка поверх прокручиваемого содержимого: свой кусок обложки, кроме времени проявления
+    in property <bool> solid: true;
+    // контейнер центра: рисует всегда, он не проявляется
+    in property <bool> steady: false;
+    property <bool> blur-on: Ambient.center && Ambient.has-cover;
+    property <bool> draw: root.solid && (root.steady || !(root.blur-on && Ambient.fading));
+    background: root.draw ? Palette.canvas : transparent;
+    clip: true;
+    if root.draw && root.blur-on : Image {
+        x: -root.absolute-position.x;
+        y: -root.absolute-position.y;
+        width: Ambient.win-w;
+        height: Ambient.win-h;
+        source: Ambient.cover;
+        image-fit: ImageFit.fill;
+        image-rendering: smooth;
+    }
+    if root.draw && root.blur-on : Rectangle {
+        // та же плотность, что у вуали боковых и нижней панелей
+        background: Ambient.veil-color.with-alpha(Ambient.veil);
+    }
+}
+
 export global Scroll {
     // Новое положение содержимого после шага колеса `dy`, в пределах [видимое − содержимое, 0].
     pure public function step(y: length, dy: length, visible: length, content: length) -> length {
@@ -109,7 +207,7 @@ export component Icon inherits Rectangle {
 // фоном под картинкой. Software-рендерер не обрезает картинки по border-radius — углы закрываем фигурой.
 export component RoundMask inherits Path {
     in property <length> radius: Layout.radius-s;
-    in property <color> bg: Palette.canvas;
+    in property <color> bg: transparent;
     property <float> w: root.width / 1px;
     property <float> h: root.height / 1px;
     property <float> r: Math.min(root.radius / 1px, Math.min(self.w, self.h) / 2);
@@ -150,12 +248,17 @@ export component Cover inherits Rectangle {
     // Значок источника в правом нижнем углу: «YouTube» / «SoundCloud» / «Deezer»; иначе — нет.
     in property <string> source-mark;
     in property <bool> masked: false;
-    in property <color> mask-bg: Palette.canvas;
+    in property <color> mask-bg: transparent;
 
     // подложка-заглушка только пока нет картинки: под готовой обложкой её край (светлее фона)
     // выглядывал тонкой полоской по контуру, когда обложка поднимается при наведении
     background: root.has-image ? transparent : Palette.pressed;
     border-radius: root.radius;
+    // обрезка картинки берёт угловые радиусы: задаём их явно (иначе углы картинки квадратные)
+    border-top-left-radius: root.radius;
+    border-top-right-radius: root.radius;
+    border-bottom-left-radius: root.radius;
+    border-bottom-right-radius: root.radius;
     clip: true;
 
     Image {
@@ -210,7 +313,8 @@ export component Button inherits Rectangle {
     in property <int> kind: 1;
     in property <bool> enabled: true;
     // фон под ghost-кнопкой (чтобы не использовать прозрачность)
-    in property <color> base: Palette.canvas;
+    // фон без наведения: прозрачный — на обычном фоне то же самое, а на «стекле» нет сплошного пятна
+    in property <color> base: transparent;
     callback clicked();
 
     height: Layout.control-h;
@@ -296,7 +400,8 @@ export component IconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <length> size: Layout.control-h;
     in property <length> icon-size: Layout.icon;
-    in property <color> base: Palette.canvas;
+    // фон без наведения: прозрачный — на обычном фоне то же самое, а на «стекле» нет сплошного пятна
+    in property <color> base: transparent;
     in property <string> label;
     // сдвиг значка по x при нажатии («назад»/«вперёд» толкаются в свою сторону)
     in property <length> press-dx: 0px;
@@ -505,7 +610,8 @@ export component SearchField inherits Rectangle {
     // при раскрытии между скруглёнными углами поля и прямым верхом окошка видны «дырки»
     border-bottom-left-radius: root.history-shown > 0.5px ? 0px : root.height / 2;
     border-bottom-right-radius: root.history-shown > 0.5px ? 0px : root.height / 2;
-    background: Palette.surface;
+    // полупрозрачное в своём тоне (как поля ввода); с открытой историей — плотное, как само окошко
+    background: root.history-shown > 0.5px ? Palette.surface : Palette.surface.with-alpha(0.6);
     border-width: root.field-bw;
     border-color: root.edge-color;
     animate border-color { duration: Motion.hover; }
@@ -679,6 +785,17 @@ export component SearchField inherits Rectangle {
                 drop-shadow-blur: 24px;
                 drop-shadow-offset-y: 6px;
                 drop-shadow-color: #00000026;
+                // «матовое стекло» внутри рамки (рамка поля 1–2 px); не в слое содержимого: у того opacity,
+                // а элемент в слое с opacity теряет скруглённую обрезку (были квадратные нижние углы).
+                // Всплывающее окно начинается в углу окна приложения: origin = 0.
+                Glass {
+                    x: root.field-bw;
+                    y: root.field-bw;
+                    width: parent.width - 2 * root.field-bw;
+                    height: parent.height - 2 * root.field-bw;
+                    border-bottom-left-radius: Layout.radius-m - root.field-bw;
+                    border-bottom-right-radius: Layout.radius-m - root.field-bw;
+                }
             }
             // содержимое привязано к верху и проявляется (opacity 0 → 1)
             Rectangle {
@@ -717,7 +834,7 @@ export component SearchField inherits Rectangle {
                     for item in SearchHistory.items : Rectangle {
                         height: 36px;
                         border-radius: Layout.radius-s;
-                        background: row-ta.has-hover ? Palette.hover : transparent;
+                        background: row-ta.has-hover ? Palette.glass-hover : transparent;
                         accessible-role: button;
                         accessible-label: item;
                         Image {
@@ -768,7 +885,7 @@ export component SearchField inherits Rectangle {
                 width: parent.width - 12px;
                 height: 36px;
                 border-radius: Layout.radius-s;
-                background: clear-ta.has-hover ? Palette.hover : transparent;
+                background: clear-ta.has-hover ? Palette.glass-hover : transparent;
                 accessible-role: button;
                 accessible-label: @tr("Очистить историю");
                 Text {
@@ -1015,7 +1132,7 @@ export component Chip inherits Rectangle {
     border-radius: 16px;
     background: root.selected
         ? (area.pressed ? Palette.accent-down : Palette.accent)
-        : (area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : Palette.surface));
+        : (area.pressed ? Palette.pressed.with-alpha(0.7) : (area.has-hover ? Palette.hover.with-alpha(0.7) : Palette.surface.with-alpha(0.55)));
     border-width: root.selected ? 0px : 1px;
     border-color: Palette.hairline;
     animate background, border-color { duration: Motion.hover; }
@@ -1107,7 +1224,7 @@ export component TrackRow inherits Rectangle {
     in property <bool> want-cover: false;
     in property <bool> focusable: true;
     in property <bool> show-menu: true;
-    in property <color> base: Palette.canvas;
+    in property <color> base: transparent;
     // 2: wide, 1: medium, 0: narrow — задаёт экран (единый с заголовком), см. TrackCols.mode-for
     in property <int> mode: 2;
     // номер строки в «лесенке» появления экрана (см. Motion.stagger)
@@ -1450,7 +1567,7 @@ export component CompactTrackRow inherits Rectangle {
     callback menu-requested(int, length, length);
 
     height: Layout.row-h-compact;
-    background: (area.has-hover || numarea.has-hover || menu.hovered) ? Palette.hover : Palette.canvas;
+    background: (area.has-hover || numarea.has-hover || menu.hovered) ? Palette.hover : transparent;
     animate background { duration: Motion.hover; easing: linear; }
     opacity: Motion.entering ? 0 : 1;
     animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
@@ -1591,7 +1708,7 @@ export component CompactTrackRow inherits Rectangle {
                 icon-size: 16px;
                 icon: Icons.more-horizontal;
                 label: @tr("Действия");
-                base: Palette.canvas;
+                base: transparent;
                 clicked => {
                     root.menu-requested(root.recording-id, menu.absolute-position.x, menu.absolute-position.y + menu.height);
                 }
@@ -1629,7 +1746,7 @@ export component AlbumTile inherits Rectangle {
 
     height: root.width + 54px;
     border-radius: Layout.radius-l;
-    background: area.has-hover ? Palette.hover : Palette.canvas;
+    background: area.has-hover ? Palette.hover : transparent;
     animate background { duration: Motion.hover; easing: linear; }
     // без рамки: карточку выделяет только смена фона (схема Apple — без каймы и теней)
     border-width: 0px;
@@ -1697,8 +1814,8 @@ export component AlbumTile inherits Rectangle {
                 source: root.cover;
                 has-image: root.has-cover;
                 radius: Layout.radius-m;
-                masked: true;
-                mask-bg: area.has-hover ? Palette.hover : Palette.canvas;
+                masked: false;
+                mask-bg: area.has-hover ? Palette.hover : transparent;
                 icon-size: 36px;
             }
             Text {
@@ -1751,7 +1868,7 @@ export component AlbumTile inherits Rectangle {
 // под аватаром. Slint не обрезает детей по border-radius, поэтому углы закрываем фигурой.
 export component CircleMask inherits Path {
     in property <length> size: 48px;
-    in property <color> bg: Palette.canvas;
+    in property <color> bg: transparent;
     // поле маски за краем круга: края картинки (и их сглаживание) уходят под сплошную заливку,
     // иначе на границе остаются тонкие линии. Маску ставят на x/y = -inset.
     in property <length> inset: 0px;
@@ -1799,7 +1916,7 @@ export component ArtistRow inherits Rectangle {
 
     height: 56px;
     border-radius: Layout.radius-s;
-    background: area.has-hover ? Palette.hover : Palette.canvas;
+    background: area.has-hover ? Palette.hover : transparent;
     animate background { duration: Motion.hover; easing: linear; }
     accessible-role: button;
     accessible-label: root.name;
@@ -1861,22 +1978,25 @@ export component ArtistRow inherits Rectangle {
                 max-width: 48px;
                 min-height: 48px;
                 max-height: 48px;
-                Cover {
-                    x: 0;
-                    y: 0;
+                // круг обрезкой (clip + угловые радиусы), а не маской фоном: на «стекле» маска видна квадратом
+                Rectangle {
                     width: parent.width;
                     height: parent.height;
-                    source: root.cover;
-                    has-image: root.has-cover;
-                    radius: 0px;
-                    icon-size: 20px;
-                }
-                CircleMask {
-                    x: -2px;
-                    y: -2px;
-                    inset: 2px;
-                    size: 48px;
-                    bg: area.has-hover ? Palette.hover : Palette.canvas;
+                    clip: true;
+                    border-top-left-radius: self.width / 2;
+                    border-top-right-radius: self.width / 2;
+                    border-bottom-left-radius: self.width / 2;
+                    border-bottom-right-radius: self.width / 2;
+                    Cover {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.cover;
+                        has-image: root.has-cover;
+                        radius: 0px;
+                        icon-size: 20px;
+                    }
                 }
             }
         }
@@ -1915,7 +2035,8 @@ export component NavItem inherits Rectangle {
     in property <string> count;
     in property <bool> selected: false;
     in property <bool> compact: false;
-    in property <color> base: Palette.canvas;
+    // подложка невыбранного пункта: прозрачная — сайдбар лежит на «стекле» размытой обложки
+    in property <color> base: transparent;
     // false — выделение рисует родитель (скользящая подложка сайдбара), сам пункт прозрачен
     in property <bool> own-highlight: true;
     callback clicked();
@@ -1923,8 +2044,8 @@ export component NavItem inherits Rectangle {
     height: 36px;
     border-radius: Layout.radius-s;
     background: root.selected
-        ? (root.own-highlight ? Palette.selected : transparent)
-        : (area.has-hover ? Palette.hover : (root.own-highlight ? root.base : transparent));
+        ? (root.own-highlight ? Palette.glass-selected : transparent)
+        : (area.has-hover ? Palette.glass-hover : (root.own-highlight ? root.base : transparent));
     animate background { duration: Motion.hover; easing: linear; }
     accessible-role: tab;
     accessible-label: root.label;
@@ -2034,7 +2155,7 @@ export component QueueItem inherits Rectangle {
 
     height: Layout.row-h;
     border-radius: Layout.radius-s;
-    background: root.current ? Palette.selected : (area.has-hover ? Palette.hover : Palette.surface);
+    background: root.current ? Palette.glass-selected : (area.has-hover ? Palette.glass-hover : transparent);
     animate background { duration: Motion.hover; easing: linear; }
     opacity: root.reveal;
     accessible-role: list-item;
@@ -2238,7 +2359,7 @@ export component VolumePopButton inherits Rectangle {
     in property <bool> muted: false;
     in property <length> size: 40px;
     in property <length> icon-size: 22px;
-    in property <color> base: Palette.canvas;
+    in property <color> base: transparent;
     callback set-volume(float);
     callback toggle-mute();
 
@@ -2364,13 +2485,24 @@ export component ChoiceMenu inherits PopupWindow {
     in property <[string]> items;
     in property <int> current: -1;
     in property <length> menu-width: 220px;
+    // положение меню в окне (для «стекла»): на месте объявления — self.absolute-position
+    in property <length> frost-x: 0px;
+    in property <length> frost-y: 0px;
     callback picked(int);
     width: root.menu-width;
     height: root.items.length * 36px + 8px;
     Rectangle {
         // появление: меню выезжает на pop-offset сверху и проявляется (PopupWindow создаётся заново при show)
         property <bool> shown: false;
-        init => { self.shown = true; }
+        // shown — через кадр: значение из init приходит без анимации, и меню попало бы в снимок для «стекла»
+        Timer {
+            interval: 16ms;
+            running: true;
+            triggered => {
+                self.running = false;
+                parent.shown = true;
+            }
+        }
         y: self.shown ? 0px : -Motion.pop-offset;
         opacity: self.shown ? 1 : 0;
         animate y { duration: Motion.pop; easing: ease-out-quint; }
@@ -2383,12 +2515,22 @@ export component ChoiceMenu inherits PopupWindow {
         drop-shadow-blur: 24px;
         drop-shadow-offset-y: 6px;
         drop-shadow-color: #00000026;
+        // «матовое стекло»: размытый снимок окна под вуалью (внутри рамки 1 px)
+        Glass {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: Layout.radius-m - 1px;
+            origin-x: root.frost-x;
+            origin-y: root.frost-y;
+        }
         VerticalLayout {
             padding: 4px;
             for item[i] in root.items : Rectangle {
                 height: 36px;
                 border-radius: Layout.radius-s;
-                background: ta.has-hover ? Palette.hover : transparent;
+                background: ta.has-hover ? Palette.glass-hover : transparent;
                 accessible-role: button;
                 accessible-label: item;
                 Text {
@@ -2423,7 +2565,8 @@ export component FormField inherits Rectangle {
     height: Layout.control-h;
     // однострочное поле — капсула (схема Apple)
     border-radius: root.height / 2;
-    background: Palette.surface;
+    // полупрозрачное: поля стоят на «стекле» окон и диалогов
+    background: Palette.surface.with-alpha(0.6);
     border-width: input.has-focus ? 2px : 1px;
     border-color: input.has-focus ? Palette.accent : Palette.hairline;
     min-width: 120px;
@@ -2451,5 +2594,54 @@ export component FormField inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
         visible: root.text == "" && !input.has-focus;
+    }
+}
+
+
+// Размытый фон из обложки (картинку считает Rust, backdrop.rs) с кроссфейдом при смене картинки.
+// Два слоя, нижний A всегда непрозрачен. Новая картинка идёт в B, и B проявляется поверх старой A;
+// следующая — в A под непрозрачным B, и B гаснет, открывая её. Так середина перехода не просвечивает
+// фоном (как было бы при встречном гашении двух слоёв). Кадры рисуются только Motion.backdrop после смены.
+export component BlurBackdrop inherits Rectangle {
+    in property <image> source;
+    in property <bool> shown: false;
+    // Кроссфейд при смене картинки. Без него картинка меняется сразу: кроссфейд на software-рендерере
+    // перерисовывает всю площадь 0,6 с (замер: ~0,55 с CPU на смену трека для трёх панелей).
+    in property <bool> fade: false;
+    private property <image> img-a: root.source;
+    private property <image> img-b;
+    private property <bool> a-front: true;
+
+    changed source => {
+        if (!root.fade) {
+            root.img-a = root.source;
+            root.a-front = true;
+        } else {
+            if (root.a-front) {
+                root.img-b = root.source;
+            } else {
+                root.img-a = root.source;
+            }
+            root.a-front = !root.a-front;
+        }
+    }
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.img-a;
+        image-fit: ImageFit.cover;
+        image-rendering: smooth;
+        opacity: root.shown ? 1 : 0;
+        animate opacity { duration: Motion.backdrop; easing: ease-out-quad; }
+    }
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.img-b;
+        image-fit: ImageFit.cover;
+        image-rendering: smooth;
+        opacity: root.shown && !root.a-front ? 1 : 0;
+        animate opacity { duration: Motion.backdrop; easing: ease-out-quad; }
     }
 }

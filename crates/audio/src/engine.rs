@@ -912,6 +912,8 @@ struct PreparedTrack {
     track_gain: f32,
     /// Длительность кроссфейда при переходе на этот трек (0 — беспрерывный переход).
     crossfade_ms: u32,
+    /// Растущий файл, если трек открыт во время загрузки (нужен для перечтения при перемотке).
+    live: Option<Arc<LiveFile>>,
 }
 
 /// A gapless switch the decoder has made: the new track starts at stream output frame `boundary`.
@@ -1368,19 +1370,21 @@ impl Drop for AudioEngine {
     }
 }
 
+/// Перематывает демультиплексор и сбрасывает декодер. `false`, если демультиплексор не умеет
+/// прыгать (например, растущий файл, чья длина ещё неизвестна): тогда позицию надо брать иначе.
 fn seek_format_and_decoder(
     format: &mut Box<dyn FormatReader>,
     decoder: &mut Box<dyn AudioDecoder>,
     track_id: u32,
     position_ms: u64,
-) {
+) -> bool {
     let Some(time) = Time::try_new(
         (position_ms / 1000) as i64,
         ((position_ms % 1000) * 1_000_000) as u32,
     ) else {
-        return;
+        return false;
     };
-    if format
+    let sought = format
         .seek(
             SeekMode::Accurate,
             SeekTo::Time {
@@ -1388,10 +1392,11 @@ fn seek_format_and_decoder(
                 track_id: Some(track_id),
             },
         )
-        .is_ok()
-    {
+        .is_ok();
+    if sought {
         decoder.reset();
     }
+    sought
 }
 
 /// Открытый для чтения трек в потоке декодера.
@@ -1405,6 +1410,10 @@ struct Source {
     pos_frames: u64,
     /// Длина трека в кадрах источника, если известна.
     duration_frames: Option<u64>,
+    /// Файл трека и растущий источник (если трек играет по мере загрузки): нужны, чтобы
+    /// перечитать трек, когда демультиплексор не может прыгнуть.
+    path: PathBuf,
+    live: Option<Arc<LiveFile>>,
 }
 
 impl Source {
@@ -1412,6 +1421,7 @@ impl Source {
         let p = p.take()?;
         let duration_frames = p.info.duration_ms.map(|ms| ms * u64::from(p.src_rate) / 1000);
         let pos = (p.first_pcm.len() / p.src_channels.max(1)) as u64;
+        let path = p.info.path.clone();
         Some((
             Self {
                 format: p.format,
@@ -1421,6 +1431,8 @@ impl Source {
                 src_channels: p.src_channels,
                 pos_frames: pos,
                 duration_frames,
+                path,
+                live: p.live,
             },
             p.info,
             p.first_pcm,
@@ -1429,9 +1441,49 @@ impl Source {
         ))
     }
 
+    /// Перематывает трек. Если демультиплексор отказал, трек открывается заново и читается до
+    /// нужной позиции. Так звук и позиция, которую видит пользователь, не расходятся: иначе
+    /// декодер продолжал бы играть со старого места, а полоска показывала бы новое.
     fn seek(&mut self, position_ms: u64) {
-        seek_format_and_decoder(&mut self.format, &mut self.decoder, self.track_id, position_ms);
-        self.pos_frames = position_ms * u64::from(self.src_rate) / 1000;
+        let target_frames = position_ms * u64::from(self.src_rate) / 1000;
+        if seek_format_and_decoder(&mut self.format, &mut self.decoder, self.track_id, position_ms) {
+            self.pos_frames = target_frames;
+            return;
+        }
+        log::warn!("перемотка демультиплексором не удалась, трек читается заново до {position_ms} мс");
+        match self.reopen_and_skip(target_frames) {
+            Ok(pos) => self.pos_frames = pos,
+            Err(e) => log::error!("перемотка не выполнена, позиция может не совпасть со звуком: {e:#}"),
+        }
+    }
+
+    /// Открывает трек заново и пропускает кадры до `target_frames`. Возвращает позицию, до которой
+    /// дошли (кратно пакету: последний пакет целиком уходит в пропуск, отставание ≤ одного пакета).
+    fn reopen_and_skip(&mut self, target_frames: u64) -> Result<u64> {
+        let PreparedTrack { mut format, mut decoder, track_id, src_channels, first_pcm, .. } =
+            prepare_track(&self.path, None, self.live.clone())?;
+        let ch = src_channels.max(1);
+        // Первый пакет уже декодирован при открытии: он лежит в начале трека.
+        let mut pos = (first_pcm.len() / ch) as u64;
+        let mut scratch: Vec<f32> = Vec::new();
+        while pos < target_frames {
+            let Some(pkt) = format.next_packet()? else { break };
+            if pkt.track_id != track_id {
+                continue;
+            }
+            match decoder.decode(&pkt) {
+                Ok(buf) => {
+                    buf.copy_to_vec_interleaved(&mut scratch);
+                    pos += (scratch.len() / ch) as u64;
+                }
+                Err(SymphoniaError::DecodeError(_)) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        self.format = format;
+        self.decoder = decoder;
+        self.track_id = track_id;
+        Ok(pos)
     }
 
     /// Следующий пакет этого трека: `Ok(Some(pcm))`, `Ok(None)` в конце, ошибка демультиплексора
@@ -2044,7 +2096,7 @@ fn prepare_track(
     limit_visual_bytes: Option<usize>,
     live: Option<Arc<LiveFile>>,
 ) -> Result<PreparedTrack> {
-    let (mut format, seek_switch) = open_format(path, limit_visual_bytes, live)?;
+    let (mut format, seek_switch) = open_format(path, limit_visual_bytes, live.clone())?;
 
     let track = format
         .tracks()
@@ -2127,6 +2179,7 @@ fn prepare_track(
         first_pcm: first_pkt_pcm,
         track_gain: 1.0,
         crossfade_ms: 0,
+        live,
     })
 }
 
@@ -3132,5 +3185,59 @@ mod tests {
             other => panic!("unexpected event: {other:?}"),
         }
         assert!(rx.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod seek_fallback_tests {
+    use super::*;
+
+    /// Пишет моно WAV (16 бит, 44,1 кГц) длиной `seconds` с.
+    fn write_wav(path: &Path, seconds: u32) {
+        const RATE: u32 = 44_100;
+        let data_len = RATE * seconds * 2;
+        let mut out = Vec::with_capacity(44 + data_len as usize);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        out.extend_from_slice(&1u16.to_le_bytes()); // моно
+        out.extend_from_slice(&RATE.to_le_bytes());
+        out.extend_from_slice(&(RATE * 2).to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        for i in 0..RATE * seconds {
+            let s = ((i % 100) as i16 - 50) * 300;
+            out.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn reopen_and_skip_lands_within_one_packet_of_target() {
+        let path = std::env::temp_dir().join(format!("seek_fallback_{}.wav", std::process::id()));
+        write_wav(&path, 3);
+        let prepared = prepare_track(&path, None, None).unwrap();
+        let mut slot = Some(prepared);
+        let (mut src, _, _, _, _) = Source::from_prepared(&mut slot).unwrap();
+
+        let target = 2 * u64::from(src.src_rate); // 2 с
+        let pos = src.reopen_and_skip(target).unwrap();
+        // Пакет WAV короткий; отставание от цели не больше одного пакета (с запасом 4096 кадров).
+        assert!(pos >= target, "pos {pos} < target {target}");
+        assert!(pos < target + 4096, "pos {pos} слишком далеко от цели {target}");
+
+        // После перечтения декодер читает дальше с этого места: до конца остаётся около секунды.
+        let mut rest = Vec::new();
+        let mut frames = 0u64;
+        while src.next_pcm(&mut rest).unwrap().is_some() {
+            frames += (rest.len() / src.src_channels.max(1)) as u64;
+        }
+        let remaining = u64::from(src.src_rate) * 3 - pos;
+        assert!(frames.abs_diff(remaining) <= 4096, "осталось {frames}, ожидалось ~{remaining}");
+        let _ = std::fs::remove_file(&path);
     }
 }

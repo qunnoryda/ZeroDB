@@ -20,6 +20,7 @@ use crate::media_controls::{MediaSmtc, Playback, TrackMeta};
 use crate::{AlbumData, AppWindow, ArtistData, CoverSync, HistoryRowData, LyricsActions, QueueRowData, SearchItemData, TrackRowData, TransferRowData};
 
 mod adapters;
+mod blur_zones;
 mod albums_online;
 mod artist_online;
 mod equalizer;
@@ -58,6 +59,8 @@ enum SearchMeta {
     Artist,
     /// Ряд плиток альбомов вкладки «Всё».
     AlbumStrip,
+    /// Ряд плиток публичных плейлистов вкладки «Всё».
+    PlaylistStrip,
     /// Строка вкладки «Альбомы» (индекс в `albums_online.hits`).
     Album(usize),
     Record { recording: RecordingId, remote: bool },
@@ -219,6 +222,8 @@ pub struct Presenter {
     acc_avatar_key: Option<(Option<std::path::PathBuf>, u64)>,
     /// Файл `onboarding.json` в папке данных; `None`, пока онбординг не запущен (presenter/onboarding.rs).
     onboarding_path: Option<std::path::PathBuf>,
+    /// `blur.json`: в каких частях окна размытая обложка (настройка «Размытие»)
+    blur_zones_path: Option<std::path::PathBuf>,
 }
 
 impl Presenter {
@@ -305,6 +310,7 @@ impl Presenter {
             lang: lang::LangState::default(),
             acc_avatar_key: None,
             onboarding_path: None,
+            blur_zones_path: None,
         };
         ui.set_lyrics_lines(ModelRc::from(p.lyrics_model.clone()));
         ui.set_tracks(ModelRc::from(p.tracks_model.clone()));
@@ -955,6 +961,7 @@ impl Presenter {
         }
         if retry.is_none() {
             self.request_search_albums();
+            self.request_search_playlists();
         }
         self.search_ui.searching = true;
         // С чипом одного источника локального батча нет: ждём именно этот источник.
@@ -988,6 +995,7 @@ impl Presenter {
     pub fn search_filter_changed(&mut self, filter: i32) {
         self.search_filter = filter;
         self.reset_search_albums();
+        self.reset_search_playlists();
         if self.search_query.trim().chars().count() >= MIN_SEARCH_CHARS {
             self.start_search(None);
         }
@@ -1211,6 +1219,12 @@ impl Presenter {
                 meta.push(SearchMeta::AlbumStrip);
                 covers.push(None);
             }
+            if tab == 0 && self.search_filter == 0 && !self.search_ui.playlists.is_empty() {
+                push_search_header(&mut items, &mut meta, &mut covers, &tr("Плейлисты"));
+                items.push(SearchItemData { kind: 7, ..Default::default() });
+                meta.push(SearchMeta::PlaylistStrip);
+                covers.push(None);
+            }
             if !local.is_empty() {
                 push_search_header(&mut items, &mut meta, &mut covers, &tr("Треки"));
                 for r in &local {
@@ -1236,6 +1250,7 @@ impl Presenter {
         }
         self.refresh_search_tiles();
         self.refresh_album_tiles();
+        self.refresh_playlist_tiles();
         // Выдача короткая — обложки сразу для первых строк.
         for i in 0..self.search_meta.len().min(60) {
             if let Some(key) = self.search_covers[i].clone()
@@ -1716,6 +1731,7 @@ impl Presenter {
             Target::ArtistTrack(i) => self.artist_tracks.get(i)?.cover_key.clone(),
             Target::ArtistHeader => self.artist_cover_key.clone(),
             Target::PlaylistTile(_) | Target::PlaylistTrack(_) | Target::PlaylistCover(_) => self.playlist_target_key(t),
+            Target::SmartTrack(i) => self.smart_target_key(i),
             Target::HomePlaylist(_)
             | Target::HomeArtist(_)
             | Target::HomeLiked(_)
@@ -1724,6 +1740,7 @@ impl Presenter {
             | Target::HomeForgotten(_) => self.home_target_key(t),
             Target::SearchTile(i) => self.search_tile_key(i),
             Target::SearchAlbumTile(i) => self.album_tile_key(i),
+            Target::SearchPlaylistTile(i) => self.playlist_tile_key(i),
             Target::SavedAlbum(i) => self.saved_album_key(i),
             Target::OnlineTop(_) | Target::OnlineLatest(_) | Target::OnlineAlbum(_) => self.online_target_key(t),
             Target::SidebarPinned(_) | Target::SidebarRecent(_) => self.sidebar_target_key(t),
@@ -1810,6 +1827,7 @@ impl Presenter {
                 }
             }
             Target::PlaylistTile(_) | Target::PlaylistCover(_) | Target::PlaylistTrack(_) => self.set_playlist_image(t, img, has),
+            Target::SmartTrack(i) => self.set_smart_image(i, img, has),
             Target::HomePlaylist(_)
             | Target::HomeArtist(_)
             | Target::HomeLiked(_)
@@ -1818,6 +1836,7 @@ impl Presenter {
             | Target::HomeForgotten(_) => self.set_home_image(t, img, has),
             Target::SearchTile(i) => self.set_search_tile_image(i, img, has),
             Target::SearchAlbumTile(i) => self.set_album_tile_image(i, img, has),
+            Target::SearchPlaylistTile(i) => self.set_playlist_tile_image(i, img, has),
             Target::SavedAlbum(i) => self.set_saved_album_image(i, img, has),
             Target::OnlineTop(_) | Target::OnlineLatest(_) | Target::OnlineAlbum(_) => self.set_online_image(t, img, has),
             Target::SidebarPinned(_) | Target::SidebarRecent(_) => self.set_sidebar_image(t, img, has),

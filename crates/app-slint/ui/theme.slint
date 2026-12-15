@@ -30,6 +30,14 @@ export global Palette {
     out property <color> success-soft: dark ? #22362A : #E3EEE6;
     out property <color> disabled-fg: dark ? #6E6E73 : #8E8E93;
     out property <color> disabled-bg: dark ? #2C2C2E : #E8E8ED;
+    // «Стекло»: полупрозрачные наведение, нажатие и выделение поверх размытого фона (Glass, обложка за
+    // панелями). Непрозрачные hover/pressed/selected закрыли бы стекло сплошным пятном.
+    out property <color> glass-hover: dark ? #FFFFFF14 : #0000000D;
+    out property <color> glass-pressed: dark ? #FFFFFF21 : #00000017;
+    out property <color> glass-selected: dark ? #F0A48D24 : #8C38261A;
+    // карточка на стекле (правая панель «Сейчас играет»): светлее фона, но пропускает размытие
+    out property <color> glass-card: dark ? #FFFFFF0F : #FFFFFF73;
+    out property <color> glass-card-hover: dark ? #FFFFFF1C : #FFFFFFB3;
     // единственная тень системы — под крупной обложкой («товар на поверхности»), не под кнопками и карточками
     out property <color> cover-shadow: #00000038;
 }
@@ -42,7 +50,8 @@ export global Layout {
     out property <length> toolbar-h: 52px;
     out property <length> table-head-h: 32px;
     out property <length> transport-h: 76px;
-    out property <length> queue-w: 304px;
+    // очередь той же ширины, что панель «Сейчас играет»: открываются на одном месте
+    out property <length> queue-w: 320px;
     out property <length> now-panel-w: 320px;
     out property <length> row-h: 48px;
     out property <length> row-h-compact: 40px;
@@ -163,6 +172,8 @@ export global Motion {
     out property <duration> sheet-close: reduced ? 0ms : 300ms;
     // Затемнение под окном «Настройки»: короткое — пока оно меняется, перерисовывается всё окно.
     out property <duration> sheet-dim: reduced ? 0ms : 110ms;
+    // Размытый фон из обложки: проявление при появлении обложки и кроссфейд при смене трека.
+    out property <duration> backdrop: reduced ? 0ms : 600ms;
 
     // true на один кадр после смены экрана (ставит AppWindow): всё, что привязано к флагу, мгновенно
     // прячется, а при сбросе в false — выезжает. Элементы, созданные позже (прокрутка), уже видят false
@@ -184,6 +195,55 @@ export global Motion {
     pure public function section(i: int) -> duration {
         return Motion.reduced ? 0ms : Math.min(Math.max(i, 0), 8) * 70ms;
     }
+}
+
+// «Матовое стекло» под меню и окнами. Software-рендерер не размывает то, что под элементом, поэтому
+// при открытии всплывающего элемента Rust снимает кадр окна (Window::take_snapshot), размывает его
+// (backdrop.rs) и кладёт сюда; компонент Glass показывает нужный кусок под полупрозрачной вуалью.
+// Кадр снимается один раз на открытие: дальше это обычная картинка, кадры анимации ничего не стоят.
+// Размытая обложка играющего трека за панелями окна и какие зоны её показывают (настройка
+// «Размытие» в «Оформлении», файл blur.json в папке данных). cover — уже размытая картинка
+// (backdrop.rs), растянутая на всё окно: каждая зона показывает свой кусок, и они стыкуются.
+// Правый верхний угол окна: там кнопка «Показать панель „Сейчас играет“», пока панель скрыта.
+// Шапки экранов (TopBar) отодвигают свои кнопки справа, чтобы не наезжать на неё.
+export global Chrome {
+    in property <bool> corner-button: false;
+}
+
+export global Ambient {
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    in property <length> win-w: 0px;
+    in property <length> win-h: 0px;
+    in-out property <bool> left: true;
+    in-out property <bool> center: true;
+    in-out property <bool> right: true;
+    in-out property <bool> bottom: true;
+    // ползунки настройки «Размытие»: clarity — прозрачность вуали (0 плотнее … 1 прозрачнее, 0,5 по умолчанию),
+    // tone — её тон (0 темнее … 1 светлее, 0,5 — цвет темы)
+    in-out property <float> clarity: 0.5;
+    in-out property <float> tone: 0.5;
+    // плотность и цвет вуали над размытой обложкой — общие для всех частей окна
+    out property <float> veil: Math.clamp(0.98 - root.clarity * 0.36 + (Palette.dark ? 0 : 0.04), 0, 1);
+    out property <color> veil-color: root.tone < 0.5
+        ? Palette.canvas.mix(#000000, root.tone * 2)
+        : Palette.canvas.mix(#FFFFFF, 1 - (root.tone - 0.5));
+    // идёт появление экрана (прозрачность 0 → 1): шапки не рисуют свой кусок обложки — software-рендерер
+    // умножает прозрачность на каждый слой, и обложка под вуалью на время проявления светлела бы
+    in-out property <bool> fading: false;
+    // пользователь переключил зону: Rust сохраняет blur.json
+    callback zones-changed();
+}
+
+export global Frost {
+    // последний размытый кадр окна и размер окна в логических px, к которому он растягивается
+    in property <image> snap;
+    in property <length> win-w: 0px;
+    in property <length> win-h: 0px;
+    // номер снимка: растёт с каждым новым кадром (Glass по нему забирает свой)
+    in property <int> serial: 0;
+    // просьба снять кадр (Glass при появлении); Rust снимает его на следующем шаге цикла событий
+    callback capture();
 }
 
 // Смена значения = «запросить обложки видимых строк заново» (после восстановления окна):

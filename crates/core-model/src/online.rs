@@ -92,6 +92,20 @@ pub struct OnlineAlbum {
     pub artist: String,
 }
 
+/// Публичный плейлист из сети (Deezer): строка выдачи «Плейлисты». Открывается импортом по ссылке
+/// (сервис `deezer` адаптера), поэтому здесь только то, что нужно для плитки.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnlinePlaylist {
+    /// Id плейлиста в Deezer (ссылка `https://www.deezer.com/playlist/{id}`).
+    pub id: u64,
+    pub title: String,
+    /// Автор плейлиста (пустой, если Deezer не отдал).
+    pub owner: String,
+    /// Число треков, если известно.
+    pub track_count: Option<u32>,
+    pub cover_key: Option<CoverKey>,
+}
+
 #[derive(Clone, Debug)]
 pub enum OnlineCommand {
     /// Найти исполнителя по имени: придёт `OnlineEvent::Artist`.
@@ -100,6 +114,8 @@ pub enum OnlineCommand {
     OpenRelease { release_id: u64 },
     /// Альбомы каталога по запросу поиска: придёт `OnlineEvent::Albums`.
     SearchAlbums { query: String },
+    /// Публичные плейлисты по запросу поиска: придёт `OnlineEvent::Playlists`.
+    SearchPlaylists { query: String },
     /// Сохранить релиз в избранное (без сети): придёт `OnlineEvent::SavedReleases`.
     SaveRelease(OnlineAlbum),
     /// Убрать релиз из избранного: придёт `OnlineEvent::SavedReleases`.
@@ -115,6 +131,8 @@ pub enum OnlineEvent {
     ReleaseFailed { release_id: u64, message: String },
     /// Альбомы по запросу (пусто — ничего не нашли или сеть не ответила).
     Albums { query: String, albums: Vec<OnlineAlbum> },
+    /// Публичные плейлисты по запросу (пусто — ничего не нашли или сеть не ответила).
+    Playlists { query: String, playlists: Vec<OnlinePlaylist> },
     /// Сохранённые релизы, недавно сохранённые сначала (при старте и после каждого изменения).
     SavedReleases(Vec<OnlineAlbum>),
     /// Число треков дискографии досчитано после `Artist` (по запросу к каждому релизу).

@@ -8,7 +8,9 @@ use core_model::*;
 use providers::covers::CoverStore;
 
 use super::{Core, Msg};
-use crate::online::{ArtistFetch, ReleaseFetch, fetch_albums, fetch_artist, fetch_discography_tracks, fetch_release};
+use crate::online::{
+    ArtistFetch, ReleaseFetch, fetch_albums, fetch_artist, fetch_discography_tracks, fetch_playlists, fetch_release,
+};
 
 /// Ключ `kv_settings` со списком сохранённых релизов (JSON).
 const SAVED_RELEASES_KEY: &str = "online.saved_releases";
@@ -21,6 +23,7 @@ pub(super) enum OnlineMsg {
     Artist { query: String, result: Result<ArtistFetch, String> },
     Release { id: u64, result: Result<ReleaseFetch, String> },
     Albums { query: String, albums: Vec<OnlineAlbum> },
+    Playlists { query: String, playlists: Vec<OnlinePlaylist> },
     /// Треки дискографии досчитаны (после `Artist`).
     ArtistTracks { query: String, album_count: u32, track_count: u32 },
 }
@@ -178,6 +181,7 @@ impl Core {
                 OnlineCommand::Artist { name } => OnlineEvent::ArtistFailed { query: name, message },
                 OnlineCommand::OpenRelease { release_id } => OnlineEvent::ReleaseFailed { release_id, message },
                 OnlineCommand::SearchAlbums { query } => OnlineEvent::Albums { query, albums: Vec::new() },
+                OnlineCommand::SearchPlaylists { query } => OnlineEvent::Playlists { query, playlists: Vec::new() },
                 OnlineCommand::SaveRelease(_) | OnlineCommand::ForgetRelease { .. } => return,
             };
             return self.emit(CoreEvent::Online(event));
@@ -210,6 +214,13 @@ impl Core {
                         Vec::new()
                     });
                     OnlineMsg::Albums { query, albums }
+                }
+                OnlineCommand::SearchPlaylists { query } => {
+                    let playlists = fetch_playlists(&http, store.as_ref(), &memo, &query).unwrap_or_else(|e| {
+                        log::info!("поиск плейлистов: {e}");
+                        Vec::new()
+                    });
+                    OnlineMsg::Playlists { query, playlists }
                 }
                 OnlineCommand::SaveRelease(_) | OnlineCommand::ForgetRelease { .. } => return,
             };
@@ -258,6 +269,7 @@ impl Core {
                 OnlineEvent::Release(OnlineReleaseDetail { release: r.release, artist: r.artist, tracks, playable })
             }
             OnlineMsg::Albums { query, albums } => OnlineEvent::Albums { query, albums },
+            OnlineMsg::Playlists { query, playlists } => OnlineEvent::Playlists { query, playlists },
             OnlineMsg::ArtistTracks { query, album_count, track_count } => {
                 if let Err(e) = self.db.store_artist_online_counts(&query, album_count, Some(track_count)) {
                     log::warn!("счётчики исполнителя не сохранены: {e}");

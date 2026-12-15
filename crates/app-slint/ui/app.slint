@@ -5,12 +5,12 @@
 import "../assets/fonts/Inter.ttf";
 import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, TransferRowData, PlaylistTileData, PlaylistTrackData, MatchRowData, MatchOptionData, AdapterData, AccountData, ServiceChipData, EqBandData, ProblemRowData, StatsDayData, StatsTrackData, StatsArtistData, SidebarItemData } from "types.slint";
 import { StatsScreen } from "stats.slint";
-import { Palette, Layout, Motion, CoverSync, Type } from "theme.slint";
+import { Palette, Layout, Motion, CoverSync, Type, Frost, Ambient, Chrome } from "theme.slint";
 import { ListView } from "std-widgets.slint";
 import { Sidebar, TransportBar, QueuePanel, MiniPlayer } from "shell.slint";
 import { TracksScreen, FavoritesScreen, HistoryScreen, AlbumsScreen, AlbumScreen, ArtistsScreen, ArtistScreen, SearchScreen, SettingsScreen, EmptyLibrary, NowPlayingScreen, NowPanel } from "screens.slint";
 import { AddToPlaylistPopup, PlaylistsScreen, PlaylistScreen, ImportWizard, ImportReportScreen, ServiceImportDialog, ImportServiceData, CollectionData } from "playlists.slint";
-import { IconButton, WheelForward, Scroll, Button, LibraryActions, LyricsActions, PinActions } from "components.slint";
+import { IconButton, WheelForward, Scroll, Button, LibraryActions, LyricsActions, PinActions, PageBg } from "components.slint";
 import { TagEditorDialog, DropDialog, ProblemsScreen, LyricsPasteDialog, FavoritesOfferDialog } from "tools.slint";
 import { HomeScreen, HomeSummaryData } from "home.slint";
 import { Icons } from "icons.slint";
@@ -24,6 +24,7 @@ export { TrayPlayer } from "tray.slint";
 export { LibraryActions, LyricsActions, PinActions, SidebarItemData, ProblemRowData, StatsDayData, StatsTrackData, StatsArtistData, HomeSummaryData }
 export { SmartActions, SmartRowData, SmartRuleData }
 export { SearchHistory } from "components.slint";
+export { Frost, Ambient }
 
 export component AppWindow inherits Window {
     title: "ZeroDB";
@@ -62,7 +63,19 @@ export component AppWindow inherits Window {
         // Переход между экранами: новый экран мгновенно ставится ниже и прозрачным, затем выезжает.
         root.page-entering = true;
         Motion.entering = true;
+        Ambient.fading = true;
         page-enter-timer.running = true;
+        page-fade-timer.running = false;
+        page-fade-timer.running = true;
+    }
+    // конец проявления экрана с запасом на лесенку шапок: шапки снова рисуют свой кусок обложки
+    page-fade-timer := Timer {
+        interval: Motion.enter + 400ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            Ambient.fading = false;
+        }
     }
     // true — экран только что сменился (сдвинут и прозрачен, без анимации); false — выезжает на место.
     property <bool> page-entering: false;
@@ -279,6 +292,9 @@ export component AppWindow inherits Window {
     in property <[ArtistData]> search-artist-tiles;
     // плитки альбомов вкладки «Всё» (до 6: фонотека, затем каталог Deezer)
     in property <[AlbumData]> search-album-tiles;
+    // публичные плейлисты (Deezer) вкладки «Всё» (до 6): плитка — название и автор
+    in property <[AlbumData]> search-playlist-tiles;
+    callback open-search-playlist(int);   // индекс в выдаче плейлистов → импорт и открытие
     // сохранённые («лайкнутые») релизы — раздел в «Избранном»
     in property <[AlbumData]> saved-albums;
     // экран «Альбом» показывает онлайн-релиз (есть сердечко) и сохранён ли он
@@ -520,6 +536,8 @@ export component AppWindow inherits Window {
     callback toggle-shuffle();
     callback cycle-repeat();
     callback toggle-favorite-current();
+    // полноэкранный режим окна «Сейчас играет»: включить/выключить (Rust ставит окно и window-fullscreen)
+    callback set-fullscreen(bool);
     // очередь
     callback queue-play(int);               // entry-id
     callback queue-remove(int);             // entry-id
@@ -650,7 +668,20 @@ export component AppWindow inherits Window {
     animate banner-h { duration: Motion.expand; easing: ease-out-quad; }
     // экран «Сейчас играет» (page 5) закрывает всё окно: без сайдбара, транспорта и основной области
     property <bool> now-playing-open: root.page == 5;
+    // «Сейчас играет»: текст песни (скрыт/виден), полноэкранный режим окна, счётчик нажатий клавиш (будит панель)
+    in-out property <bool> now-lyrics-open: true;
+    in-out property <bool> window-fullscreen: false;
+    in-out property <int> now-activity: 0;
+    // закрыли «Сейчас играет» — полноэкранный режим выключаем
+    changed now-playing-open => {
+        if (!root.now-playing-open && root.window-fullscreen) {
+            root.set-fullscreen(false);
+        }
+    }
     property <bool> now-panel-shown: root.now-panel-open && !root.now-playing-open && root.width >= 1100px;
+    // кнопка «Показать панель» в правом верхнем углу: панель скрыта, но для неё хватает ширины
+    property <bool> panel-corner-button: !root.now-panel-open && !root.now-playing-open && !root.queue-open && root.width >= 1100px;
+    changed panel-corner-button => { Chrome.corner-button = root.panel-corner-button; }
     property <length> now-panel-w: root.now-panel-shown ? Layout.now-panel-w : 0px;
     // панель «Сейчас играет» выезжает справа, основная область плавно сужается
     animate now-panel-w { duration: Motion.expand; easing: ease-out-quint; }
@@ -669,12 +700,31 @@ export component AppWindow inherits Window {
     init => {
         Palette.mode = root.theme-mode;
         Motion.reduced = root.reduce-motion;
+        Ambient.cover = root.now-backdrop;
+        Ambient.has-cover = root.now-has-backdrop;
+        Ambient.win-w = root.width;
+        Ambient.win-h = root.height;
+        Chrome.corner-button = root.panel-corner-button;
     }
     changed theme-mode => {
         Palette.mode = root.theme-mode;
     }
     changed reduce-motion => {
         Motion.reduced = root.reduce-motion;
+    }
+
+    // размытая обложка за панелями (Ambient): картинка и размер окна, к которому она растягивается
+    changed now-backdrop => {
+        Ambient.cover = root.now-backdrop;
+    }
+    changed now-has-backdrop => {
+        Ambient.has-cover = root.now-has-backdrop;
+    }
+    changed width => {
+        Ambient.win-w = root.width;
+    }
+    changed height => {
+        Ambient.win-h = root.height;
     }
 
     // Прокрутка: списки и сетки увеличивают Motion.scroll-tick при смене content-y.
@@ -748,6 +798,8 @@ export component AppWindow inherits Window {
             key-scope.focus();
         }
         key-pressed(event) => {
+            // любая клавиша будит панель «Сейчас играет» (автоскрытие)
+            root.now-activity += 1;
             // первоначальная настройка открыта: клавиши приложения не работают
             if (root.onboarding-open) {
                 return reject;
@@ -824,8 +876,12 @@ export component AppWindow inherits Window {
                     return accept;
                 }
             }
-            // Esc — закрыть «Сейчас играет»
+            // Esc — сначала выйти из полноэкранного режима, затем закрыть «Сейчас играет»
             if (event.text == Key.Escape && root.now-playing-open) {
+                if (root.window-fullscreen) {
+                    root.set-fullscreen(false);
+                    return accept;
+                }
                 root.page = root.return-page == 5 ? 0 : root.return-page;
                 return accept;
             }
@@ -839,7 +895,7 @@ export component AppWindow inherits Window {
         height: root.height - root.transport-h;
         visible: !root.now-playing-open;
         backdrop: root.now-backdrop;
-        has-backdrop: root.now-has-backdrop;
+        has-backdrop: root.now-has-backdrop && Ambient.left;
         backdrop-x: -self.x;
         backdrop-y: -self.y;
         backdrop-w: root.width;
@@ -879,13 +935,13 @@ export component AppWindow inherits Window {
     }
 
     // основная область: плашка ошибки и экраны
-    Rectangle {
+    PageBg {
+        steady: true;
         x: root.sidebar-w;
         y: 0;
         width: root.width - root.sidebar-w - root.now-panel-w;
         height: root.height - root.transport-h;
         clip: true;
-        background: Palette.canvas;
         visible: !root.now-playing-open;
 
         Rectangle {
@@ -1157,10 +1213,12 @@ export component AppWindow inherits Window {
                 search-searching: root.search-searching;
                 search-artist-tiles: root.search-artist-tiles;
                 search-album-tiles: root.search-album-tiles;
+                search-playlist-tiles: root.search-playlist-tiles;
                 album-clicked(i) => {
                     root.album-return-page = 3;
                     root.open-search-album(i);
                 }
+                playlist-clicked(i) => { root.open-search-playlist(i); }
                 search-tab-changed(t) => { root.search-tab-changed(t); }
                 artist-clicked(n) => {
                     if (root.search-artist-library-name(n) != "") {
@@ -1399,7 +1457,7 @@ export component AppWindow inherits Window {
         cover: root.now-cover-big;
         has-cover: root.now-big-has-cover;
         backdrop: root.now-backdrop;
-        has-backdrop: root.now-has-backdrop;
+        has-backdrop: root.now-has-backdrop && Ambient.right;
         backdrop-x: -self.x;
         backdrop-y: -self.y;
         backdrop-w: root.width;
@@ -1454,6 +1512,10 @@ export component AppWindow inherits Window {
         online-metadata: root.online-metadata;
         volume: root.volume;
         muted: root.muted;
+        fullscreen: root.window-fullscreen;
+        request-fullscreen(v) => { root.set-fullscreen(v); }
+        lyrics-open <=> root.now-lyrics-open;
+        activity-tick: root.now-activity;
         set-volume(v) => { root.set-volume(v); }
         toggle-mute => { root.toggle-mute(); }
         lyrics-state: root.lyrics-state;
@@ -1474,6 +1536,16 @@ export component AppWindow inherits Window {
         seek(ms) => { root.seek(ms); }
         toggle-shuffle => { root.toggle-shuffle(); }
         cycle-repeat => { root.cycle-repeat(); }
+    }
+
+    // открыть панель «Сейчас играет»: на том же месте, где у открытой панели кнопка «закрыть»
+    if root.panel-corner-button : IconButton {
+        // по центру шапки экрана и в 16 px от правого края; поиск в шапке (TopBar) стоит на той же высоте
+        x: root.width - 16px - self.width;
+        y: (Layout.topbar-h - self.height) / 2;
+        icon: Icons.panel-right;
+        label: @tr("Показать панель «Сейчас играет»");
+        clicked => { root.now-panel-open = true; }
     }
 
     QueuePanel {
@@ -1503,7 +1575,7 @@ export component AppWindow inherits Window {
         visible: !root.now-playing-open;
         compact: root.compact-transport;
         backdrop: root.now-backdrop;
-        has-backdrop: root.now-has-backdrop;
+        has-backdrop: root.now-has-backdrop && Ambient.bottom;
         backdrop-x: -self.x;
         backdrop-y: -self.y;
         backdrop-w: root.width;

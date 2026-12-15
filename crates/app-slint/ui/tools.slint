@@ -3,7 +3,7 @@
 import { ProblemRowData } from "types.slint";
 import { Palette, Layout, Type, Motion } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, IconButton, Icon } from "components.slint";
+import { Button, IconButton, Icon, Glass, PageBg } from "components.slint";
 import { TopBar } from "screens.slint";
 import { ListView, TextEdit } from "std-widgets.slint";
 
@@ -31,6 +31,14 @@ export component DialogFrame inherits Rectangle {
     drop-shadow-offset-y: 6px;
     drop-shadow-color: #00000026;
 
+    // «матовое стекло»: размытый снимок окна под вуалью (внутри рамки 1 px)
+    Glass {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: Layout.radius-l - 1px;
+    }
     init => { keys.focus(); }
     keys := FocusScope {
         key-pressed(event) => {
@@ -367,7 +375,9 @@ export component FavoritesOfferDialog inherits DialogFrame {
 }
 
 // ---------- 14: Проверка фонотеки
-export component ProblemsScreen inherits Rectangle {
+export component ProblemsScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     in property <[ProblemRowData]> rows;
     in property <string> summary;
     in property <bool> loading: false;
@@ -379,14 +389,12 @@ export component ProblemsScreen inherits Rectangle {
     // путь, который ждёт подтверждения «В корзину»
     property <string> confirm-path;
 
-    background: Palette.canvas;
     clip: true;
 
     VerticalLayout {
         // назад — над заголовком, как на экране альбома (52 px, ссылка по содержимому)
-        Rectangle {
+        PageBg {
             height: Layout.toolbar-h;
-            background: Palette.canvas;
             HorizontalLayout {
                 padding-left: 8px;
                 padding-top: (Layout.toolbar-h - Layout.control-h) / 2;
@@ -396,7 +404,7 @@ export component ProblemsScreen inherits Rectangle {
                     text: @tr("Настройки");
                     horizontal-stretch: 0;
                     kind: 2;
-                    base: Palette.canvas;
+                    base: transparent;
                     has-icon: true;
                     icon: Icons.chevron-left;
                     clicked => { root.navigate(4); }
@@ -440,7 +448,7 @@ export component ProblemsScreen inherits Rectangle {
             for row[i] in root.rows : Rectangle {
                 height: row.kind == 0 ? 52px : row.kind == 1 ? 36px : 52px;
                 border-radius: Layout.radius-s;
-                background: row.kind == 2 && area.has-hover ? Palette.hover : Palette.canvas;
+                background: row.kind == 2 && area.has-hover ? Palette.hover : transparent;
                 animate background { duration: Motion.hover; }
                 // появление списка лесенкой: первые строки выезжают по номеру
                 opacity: Motion.entering ? 0 : 1;

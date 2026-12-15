@@ -1,10 +1,10 @@
 // Оболочка: сайдбар (208 / рейка 64), транспортная панель (76 / компактная), панель очереди (304).
 
 import { TrackRowData, AlbumData, QueueRowData, PlaylistTileData, SidebarItemData } from "types.slint";
-import { Palette, Layout, Type, Motion, Fmt, Fonts } from "theme.slint";
+import { Palette, Layout, Type, Motion, Fmt, Fonts, Ambient } from "theme.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Icons } from "icons.slint";
-import { IconButton, Button, Cover, Slider, NavItem, QueueItem, Icon, Scroll, ChoiceMenu } from "components.slint";
+import { IconButton, Button, Cover, Slider, NavItem, QueueItem, Icon, Scroll, ChoiceMenu, BlurBackdrop, Glass } from "components.slint";
 import { AccountAvatar, AccountMenu } from "account.slint";
 
 // Заголовок раздела сайдбара («ФОНОТЕКА», «ЗАКРЕПЛЁННОЕ»): клик сворачивает и разворачивает раздел.
@@ -147,21 +147,19 @@ export component Sidebar inherits Rectangle {
     background: Palette.canvas;
     clip: true;
 
-    Image {
+    BlurBackdrop {
         x: root.backdrop-x;
         y: root.backdrop-y;
         width: root.backdrop-w;
         height: root.backdrop-h;
         source: root.backdrop;
-        image-fit: ImageFit.cover;
-        image-rendering: smooth;
-        opacity: root.has-backdrop ? 1 : 0;
-        animate opacity { duration: Motion.reduced ? 0ms : 600ms; easing: ease-out-quad; }
+        shown: root.has-backdrop;
     }
     Rectangle {
-        background: Palette.canvas;
-        opacity: root.has-backdrop ? (Palette.dark ? 0.72 : 0.78) : 1;
-        animate opacity { duration: Motion.reduced ? 0ms : 600ms; }
+        // вуаль та же, что у центра (PageBg): панели и центр одной затемнённости (настройка «Размытие»)
+        background: root.has-backdrop ? Ambient.veil-color : Palette.canvas;
+        opacity: root.has-backdrop ? Ambient.veil : 1;
+        animate opacity { duration: Motion.backdrop; }
     }
 
     // правая граница 1 px (тихая: hairline)
@@ -214,7 +212,7 @@ export component Sidebar inherits Rectangle {
                 width: nav-home.width;
                 height: 36px;
                 border-radius: Layout.radius-s;
-                background: Palette.selected;
+                background: Palette.glass-selected;
                 opacity: root.sel-shown ? 1 : 0;
                 animate y { duration: Motion.reduced ? 0ms : 300ms; easing: ease-out-quint; }
                 animate opacity { duration: Motion.pop; }
@@ -459,7 +457,7 @@ export component Sidebar inherits Rectangle {
                             }
                             opacity: self.shown ? 1 : 0;
                             animate opacity { delay: self.shown ? Motion.stagger(i) : 0ms; duration: self.shown ? Motion.pop : 0ms; easing: ease-out-quad; }
-                            background: self.sel ? Palette.selected : (pin-ov.has-hover ? Palette.hover : transparent);
+                            background: self.sel ? Palette.glass-selected : (pin-ov.has-hover ? Palette.glass-hover : transparent);
                             animate background { duration: Motion.hover; }
                             // полоса выбранного пункта слева
                             Rectangle {
@@ -557,7 +555,7 @@ export component Sidebar inherits Rectangle {
             border-top-right-radius: acc-menu.joined-now ? 0px : Layout.radius-m;
             border-width: acc-menu.joined-now ? 1px : 0px;
             border-color: Palette.hairline;
-            background: acc-menu.joined-now ? Palette.surface : acc-ov.has-hover ? Palette.hover : transparent;
+            background: acc-menu.joined-now ? Palette.glass-hover : acc-ov.has-hover ? Palette.glass-hover : transparent;
             animate background { duration: Motion.hover; easing: linear; }
             accessible-role: button;
             accessible-label: @tr("Аккаунт");
@@ -600,7 +598,7 @@ export component Sidebar inherits Rectangle {
                     icon-size: 16px;
                     icon: Icons.settings;
                     label: @tr("Настройки");
-                    base: acc-menu.joined-now ? Palette.surface : acc-ov.has-hover ? Palette.hover : transparent;
+                    base: acc-menu.joined-now ? Palette.glass-hover : acc-ov.has-hover ? Palette.glass-hover : transparent;
                     clicked => { root.open-settings(); }
                 }
             }
@@ -622,6 +620,8 @@ export component Sidebar inherits Rectangle {
 
     // меню закреплённого пункта (правая кнопка): единственный пункт «Открепить»
     pin-menu := ChoiceMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         menu-width: 180px;
         x: root.pin-x;
         y: root.pin-y;
@@ -932,6 +932,8 @@ export component TransportBar inherits Rectangle {
     // меню скорости и таймера сна открываются над своей кнопкой (центр кнопки по x)
     property <length> menu-anchor-x: 0px;
     speed-menu := ChoiceMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: Math.min(root.menu-anchor-x - self.width / 2, root.width - self.width - 8px);
         y: -self.height - 8px;
         menu-width: 168px;
@@ -940,6 +942,8 @@ export component TransportBar inherits Rectangle {
         picked(i) => { root.pick-speed(i); }
     }
     sleep-menu := ChoiceMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: Math.min(root.menu-anchor-x - self.width / 2, root.width - self.width - 8px);
         y: -self.height - 8px;
         menu-width: 200px;
@@ -957,22 +961,20 @@ export component TransportBar inherits Rectangle {
     clip: true;
 
     // «матовое стекло»: размытая обложка под плотной вуалью цвета панели — лёгкий цветной отлив
-    Image {
+    BlurBackdrop {
         x: root.backdrop-x;
         y: root.backdrop-y;
         width: root.backdrop-w;
         height: root.backdrop-h;
         source: root.backdrop;
-        image-fit: ImageFit.cover;
-        image-rendering: smooth;
-        opacity: root.has-backdrop ? 1 : 0;
-        animate opacity { duration: Motion.reduced ? 0ms : 600ms; easing: ease-out-quad; }
+        shown: root.has-backdrop;
     }
     Rectangle {
         // вуаль та же, что у панели «Сейчас играет»: стекло выглядит единым
-        background: root.has-backdrop ? Palette.canvas : Palette.surface;
-        opacity: root.has-backdrop ? (Palette.dark ? 0.72 : 0.78) : 1;
-        animate opacity { duration: Motion.reduced ? 0ms : 600ms; }
+        background: root.has-backdrop ? Ambient.veil-color : Palette.surface;
+        // вуаль та же, что у центра (PageBg): панели и центр одной затемнённости (настройка «Размытие»)
+        opacity: root.has-backdrop ? Ambient.veil : 1;
+        animate opacity { duration: Motion.backdrop; }
     }
 
     // верхний разделитель 1 px (тихий: hairline, без теней панели)
@@ -1327,14 +1329,6 @@ export component TransportBar inherits Rectangle {
                     label: @tr("Мини-плеер");
                     base: transparent;
                     clicked => { root.mini(); }
-                }
-                IconButton {
-                    icon: Icons.panel-right;
-                    active: root.panel-open && root.panel-available;
-                    enabled: root.panel-available;
-                    label: root.panel-open ? @tr("Скрыть панель «Сейчас играет»") : @tr("Показать панель «Сейчас играет»");
-                    base: transparent;
-                    clicked => { root.panel-open = !root.panel-open; }
                 }
                 IconButton {
                     icon: Icons.list-music;
@@ -1709,7 +1703,19 @@ export component QueuePanel inherits Rectangle {
     callback play(int);
     callback remove(int);
 
-    background: Palette.surface;
+    // фон — «матовое стекло»: при каждом открытии новый снимок того, что под панелью
+    background: transparent;
+    changed visible => {
+        if (self.visible) {
+            queue-glass.refresh();
+        }
+    }
+    queue-glass := Glass {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+    }
     // доля открытия 0..1 (1 — открыта): задаёт app.slint по текущему сдвигу, панель не знает ширину окна
     in property <float> open-t: 1;
     opacity: root.open-t;
@@ -1762,7 +1768,7 @@ export component QueuePanel inherits Rectangle {
             Button {
                 text: @tr("Очистить");
                 kind: 2;
-                base: Palette.surface;
+                base: transparent;
                 enabled: root.queue.length > 0;
                 width: 96px;
                 clicked => {
@@ -1773,7 +1779,7 @@ export component QueuePanel inherits Rectangle {
             IconButton {
                 icon: Icons.x;
                 label: @tr("Закрыть очередь");
-                base: Palette.surface;
+                base: transparent;
                 clicked => { root.close(); }
             }
         }

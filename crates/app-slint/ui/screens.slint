@@ -1,23 +1,25 @@
 // Экраны: Треки, Избранное, История, Альбомы, Альбом, Поиск, Настройки, пустая фонотека.
 
 import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, AdapterData, AccountData, ServiceChipData, EqBandData } from "types.slint";
-import { Palette, Layout, Type, Fmt, TrackCols, Fonts, Motion, CoverSync } from "theme.slint";
+import { Palette, Layout, Type, Fmt, TrackCols, Fonts, Motion, CoverSync, Ambient, Chrome } from "theme.slint";
 import { Icons } from "icons.slint";
-import { LibraryActions, LyricsActions, PinActions, Button, IconButton, SearchField, TrackRow, CompactTrackRow, AlbumTile, ArtistRow, CircleMask, Badge, Chip, Toggle, EmptyState, Cover, Icon, Slider, VSlider, VolumePopButton, DirectScrollView, WheelForward, Scroll, ChoiceMenu, FormField } from "components.slint";
+import { LibraryActions, LyricsActions, PinActions, Button, IconButton, SearchField, TrackRow, CompactTrackRow, AlbumTile, ArtistRow, CircleMask, Badge, Chip, Toggle, EmptyState, Cover, Icon, Slider, VSlider, VolumePopButton, DirectScrollView, WheelForward, Scroll, ChoiceMenu, FormField, BlurBackdrop, Glass, PageBg } from "components.slint";
 import { AccountAvatar } from "account.slint";
 import { PlayButton } from "shell.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
 // Заголовок экрана 64 px: заголовок h2 + подпись; справа — @children.
-export component TopBar inherits Rectangle {
+export component TopBar inherits PageBg {
     in property <string> title;
     in property <string> subtitle;
-    background: Palette.canvas;
     height: Layout.topbar-h;
+    // отступ правых элементов от правого края — как у кнопки панели «Сейчас играет» в углу окна
+    property <length> edge: 16px;
 
     HorizontalLayout {
         padding-left: 24px;
-        padding-right: 24px;
+        // справа — тот же отступ, что у кнопки панели «Сейчас играет» в углу окна, и место под неё
+        padding-right: Chrome.corner-button ? root.edge + 44px : root.edge;
         spacing: 16px;
         alignment: stretch;
         // обёртка в раскладке: сама не двигается, двигается внутренний блок заголовка
@@ -57,7 +59,14 @@ export component TopBar inherits Rectangle {
                 }
             }
         }
-        @children
+        // правые элементы: по центру шапки — на одной высоте с кнопкой панели в углу окна
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 16px;
+                @children
+            }
+        }
     }
 }
 
@@ -66,6 +75,9 @@ export component TopBar inherits Rectangle {
 // по `shown` пункты выезжают каскадом, а сама подложка опускается на место.
 component MenuBox inherits Rectangle {
     out property <bool> shown: false;
+    // положение корня всплывающего окна в окне приложения (для «стекла»)
+    in property <length> origin-x: 0px;
+    in property <length> origin-y: 0px;
     Timer {
         interval: 16ms;
         running: true;
@@ -88,6 +100,16 @@ component MenuBox inherits Rectangle {
     animate y { duration: Motion.pop; easing: ease-out-quint; }
     opacity: root.shown ? 1 : 0;
     animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+    // «матовое стекло»: размытый снимок окна под вуалью (внутри рамки 1 px)
+    Glass {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: Layout.radius-m - 1px;
+        origin-x: root.origin-x;
+        origin-y: root.origin-y;
+    }
     @children
 }
 
@@ -104,7 +126,7 @@ component MenuItem inherits Rectangle {
     property <length> base-x: root.has-icon ? 40px : 12px;
     height: 36px;
     border-radius: Layout.radius-s;
-    background: area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : Palette.surface);
+    background: area.pressed ? Palette.glass-pressed : (area.has-hover ? Palette.glass-hover : transparent);
     animate background { duration: Motion.hover; }
     accessible-role: button;
     accessible-label: root.text;
@@ -137,6 +159,9 @@ component MenuItem inherits Rectangle {
 
 // Контекстное меню строки ⋯ (общее для экранов с таблицей треков): 248 px, пункты по 36 px с иконкой слева.
 export component TrackMenu inherits PopupWindow {
+    // положение меню в окне (для «стекла»): на месте объявления — self.absolute-position
+    in property <length> frost-x: 0px;
+    in property <length> frost-y: 0px;
     // очередь («Играть следующим», «В конец очереди»); у «Сейчас играет» выключено
     in property <bool> queue-items: true;
     // «Добавить в плейлист…» (экраны с попапом плейлистов)
@@ -160,6 +185,8 @@ export component TrackMenu inherits PopupWindow {
     width: 264px;
     height: root.menu-rows * 36px + 8px;
     box := MenuBox {
+        origin-x: root.frost-x;
+        origin-y: root.frost-y;
         VerticalLayout {
             padding: 4px;
             // оценка: пять звёзд; щелчок по текущей снимает оценку (текст выровнен по пунктам с иконкой)
@@ -294,6 +321,9 @@ export component TrackMenu inherits PopupWindow {
 // album-index — индекс в списке альбомов фонотеки (albums): закрепление, игра и очередь.
 // Открытие страницы делает экран (у него свой индекс плитки), поэтому здесь только запросы.
 export component AlbumMenu inherits PopupWindow {
+    // положение меню в окне (для «стекла»): на месте объявления — self.absolute-position
+    in property <length> frost-x: 0px;
+    in property <length> frost-y: 0px;
     in property <int> album-index: -1;
     callback open-requested();
     callback play-requested(bool);     // true = перемешать
@@ -301,6 +331,8 @@ export component AlbumMenu inherits PopupWindow {
     width: 264px;
     height: 6 * 36px + 8px;
     box := MenuBox {
+        origin-x: root.frost-x;
+        origin-y: root.frost-y;
         VerticalLayout {
             padding: 4px;
             MenuItem {
@@ -375,11 +407,10 @@ export component AlbumMenu inherits PopupWindow {
 
 // Заголовок таблицы треков 32 px: те же колонки и режимы, что у TrackRow (TrackCols).
 // album-label — подпись колонки справа от исполнителя («Альбом» или «Когда» в истории).
-export component TrackTableHead inherits Rectangle {
+export component TrackTableHead inherits PageBg {
     in property <int> mode: 2;
     in property <string> album-label: @tr("Альбом");
     height: Layout.table-head-h;
-    background: Palette.canvas;
     HorizontalLayout {
         padding-left: TrackCols.pad;
         padding-right: TrackCols.pad;
@@ -447,7 +478,9 @@ export component TrackTableHead inherits Rectangle {
 }
 
 // ---------- 0: Треки
-export component TracksScreen inherits Rectangle {
+export component TracksScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     in property <[TrackRowData]> tracks;
     in property <int> track-count: 0;
     in property <bool> scanning: false;
@@ -467,7 +500,6 @@ export component TracksScreen inherits Rectangle {
     in property <int> sort-index: 0;
     callback sort-picked(int);
 
-    background: Palette.canvas;
     clip: true;
 
     // режим колонок: общий для заголовка и строк (TrackCols.mode-for)
@@ -493,6 +525,8 @@ export component TracksScreen inherits Rectangle {
 
     // контекстное меню строки ⋯
     ctx-menu := TrackMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: root.menu-x;
         y: root.menu-y;
         track-id: root.menu-id;
@@ -524,9 +558,8 @@ export component TracksScreen inherits Rectangle {
         }
 
         // панель инструментов 52
-        Rectangle {
+        PageBg {
             height: Layout.toolbar-h;
-            background: Palette.canvas;
             HorizontalLayout {
                 padding-left: 24px;
                 padding-right: 24px;
@@ -554,13 +587,15 @@ export component TracksScreen inherits Rectangle {
                 sort-btn := Button {
                     text: @tr("Порядок: {}", (root.sort-items.length > root.sort-index ? root.sort-items[root.sort-index] : ""));
                     kind: 2;
-                    base: Palette.canvas;
+                    base: transparent;
                     has-icon: true;
                     icon: Icons.chevron-down;
                     clicked => { sort-menu.show(); }
                 }
             }
             sort-menu := ChoiceMenu {
+                frost-x: self.absolute-position.x;
+                frost-y: self.absolute-position.y;
                 x: parent.width - self.width - 24px;
                 y: parent.height - 4px;
                 menu-width: 240px;
@@ -590,7 +625,7 @@ export component TracksScreen inherits Rectangle {
                 rating: track.rating;
                 playing: track.playing;
                 want-cover: true;
-                base: Palette.canvas;
+                base: transparent;
                 play => { root.play-track(i); }
                 favorite-clicked(id) => { root.toggle-favorite(id); }
                 menu-requested(id, x, y) => { root.open-menu(id, x, y); }
@@ -603,7 +638,9 @@ export component TracksScreen inherits Rectangle {
 }
 
 // ---------- 6: Избранное: та же таблица, что у «Треки»; очередь = список избранного (с выбранной строки)
-export component FavoritesScreen inherits Rectangle {
+export component FavoritesScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     in property <[TrackRowData]> tracks;
     // сохранённые релизы (сердечко на странице онлайн-альбома)
     in property <[AlbumData]> saved-albums;
@@ -625,7 +662,6 @@ export component FavoritesScreen inherits Rectangle {
     property <length> drag-view-y: 0px;
     property <length> autoscroll-edge: 48px;
 
-    background: Palette.canvas;
     clip: true;
 
     property <int> mode: TrackCols.mode-for(root.width);
@@ -643,6 +679,8 @@ export component FavoritesScreen inherits Rectangle {
     }
 
     ctx-menu := TrackMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: root.menu-x;
         y: root.menu-y;
         track-id: root.menu-id;
@@ -741,9 +779,8 @@ export component FavoritesScreen inherits Rectangle {
         }
 
         // панель инструментов 52: проявляется при открытии экрана
-        Rectangle {
+        PageBg {
             height: Layout.toolbar-h;
-            background: Palette.canvas;
             opacity: Motion.entering ? 0 : 1;
             animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
             HorizontalLayout {
@@ -896,7 +933,9 @@ export component FavoritesScreen inherits Rectangle {
 }
 
 // ---------- 7: История: последние прослушивания (новые сверху); клик по строке — играет этот трек
-export component HistoryScreen inherits Rectangle {
+export component HistoryScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     in property <[HistoryRowData]> history;
     callback play-entry(int);
     callback clear-history();
@@ -908,7 +947,6 @@ export component HistoryScreen inherits Rectangle {
     // убрать прослушивание (номер строки истории)
     callback remove-entry(int);
 
-    background: Palette.canvas;
     clip: true;
 
     property <int> mode: TrackCols.mode-for(root.width);
@@ -927,6 +965,8 @@ export component HistoryScreen inherits Rectangle {
     }
 
     ctx-menu := TrackMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: root.menu-x;
         y: root.menu-y;
         track-id: root.menu-id;
@@ -949,9 +989,8 @@ export component HistoryScreen inherits Rectangle {
         }
 
         // панель инструментов 52
-        Rectangle {
+        PageBg {
             height: Layout.toolbar-h;
-            background: Palette.canvas;
             HorizontalLayout {
                 padding-left: 24px;
                 padding-right: 24px;
@@ -1022,7 +1061,7 @@ export component HistoryScreen inherits Rectangle {
                     favorite: entry.favorite;
                     playing: entry.playing;
                     want-cover: true;
-                    base: Palette.canvas;
+                    base: transparent;
                     play => { root.play-entry(i); }
                     favorite-clicked(id) => { root.toggle-favorite(id); }
                     menu-requested(id, x, y) => {
@@ -1037,7 +1076,9 @@ export component HistoryScreen inherits Rectangle {
 }
 
 // ---------- 1: Альбомы (сетка плиток, Flickable + for)
-export component AlbumsScreen inherits Rectangle {
+export component AlbumsScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     in property <[AlbumData]> albums;
     in property <int> track-count: 0;
     in property <bool> scanning: false;
@@ -1051,7 +1092,6 @@ export component AlbumsScreen inherits Rectangle {
     property <length> menu-x;
     property <length> menu-y;
 
-    background: Palette.canvas;
     clip: true;
 
     // сетка: колонок = floor((W + 16) / 192), плитка = (W − 16·(колонок − 1)) / колонок
@@ -1099,6 +1139,8 @@ export component AlbumsScreen inherits Rectangle {
     }
 
     album-menu := AlbumMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: root.menu-x;
         y: root.menu-y;
         album-index: root.menu-tile;
@@ -1109,7 +1151,9 @@ export component AlbumsScreen inherits Rectangle {
 }
 
 // ---------- 2: Альбом
-export component AlbumScreen inherits Rectangle {
+export component AlbumScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     in property <string> album-title;
     in property <string> album-artist;
     in property <string> album-meta;
@@ -1137,7 +1181,6 @@ export component AlbumScreen inherits Rectangle {
     callback playlist-picker-requested(int, length, length);
     callback refresh-metadata(int);
 
-    background: Palette.canvas;
     clip: true;
 
     property <int> menu-id: -1;
@@ -1152,6 +1195,8 @@ export component AlbumScreen inherits Rectangle {
     }
 
     ctx-menu := TrackMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: root.menu-x;
         y: root.menu-y;
         track-id: root.menu-id;
@@ -1167,9 +1212,8 @@ export component AlbumScreen inherits Rectangle {
 
     VerticalLayout {
         // назад 52
-        Rectangle {
+        PageBg {
             height: Layout.toolbar-h;
-            background: Palette.canvas;
             HorizontalLayout {
                 // шеврон на линии контента (24 px): у ghost-кнопки внутренний отступ 16
                 padding-left: 8px;
@@ -1180,7 +1224,7 @@ export component AlbumScreen inherits Rectangle {
                     text: root.back-page == 9 ? @tr("Исполнитель") : root.back-page == 3 ? @tr("Поиск") : root.back-page == 6 ? @tr("Избранное") : root.back-page == 13 ? @tr("Главная") : @tr("Альбомы");
                     horizontal-stretch: 0;
                     kind: 2;
-                    base: Palette.canvas;
+                    base: transparent;
                     has-icon: true;
                     icon: Icons.chevron-left;
                     clicked => { root.navigate(root.back-page); }
@@ -1198,21 +1242,18 @@ export component AlbumScreen inherits Rectangle {
             // размытая обложка во всю шапку и вуаль цвета подложки поверх (текст читается, маски углов
             // обложки почти совпадают с фоном)
             clip: true;
-            Image {
+            BlurBackdrop {
                 x: -24px;
                 y: -24px;
                 width: parent.width + 48px;
                 height: parent.height + 48px;
                 source: root.album-backdrop;
-                image-fit: ImageFit.cover;
-                image-rendering: smooth;
-                opacity: root.album-has-backdrop ? 1 : 0;
-                animate opacity { duration: Motion.reduced ? 0ms : 600ms; easing: ease-out-quad; }
+                shown: root.album-has-backdrop;
             }
             Rectangle {
                 background: root.album-band;
                 opacity: root.album-has-backdrop ? 0.5 : 1;
-                animate opacity { duration: Motion.reduced ? 0ms : 600ms; easing: ease-out-quad; }
+                animate opacity { duration: Motion.backdrop; easing: ease-out-quad; }
             }
             HorizontalLayout {
                 padding: 24px;
@@ -1233,7 +1274,7 @@ export component AlbumScreen inherits Rectangle {
                         has-image: root.album-has-cover;
                         // обложка-«герой»: крупный радиус, маска по фону шапки и мягкая тень
                         radius: Layout.radius-l;
-                        masked: true;
+                        masked: false;
                         mask-bg: root.album-band;
                         drop-shadow-color: Palette.cover-shadow;
                         drop-shadow-blur: 30px;
@@ -1372,7 +1413,7 @@ export component AlbumScreen inherits Rectangle {
                         if !root.album-online : Button {
                             text: @tr("Изменить теги");
                             kind: 2;
-                            base: Palette.canvas;
+                            base: transparent;
                             enabled: root.album-tracks.length > 0;
                             clicked => { root.edit-album-tags(); }
                         }
@@ -1476,14 +1517,15 @@ export component AlbumScreen inherits Rectangle {
 }
 
 // ---------- 8: Исполнители: строки 56 px (аватар 48, имя, «N альбомов · M треков»)
-export component ArtistsScreen inherits Rectangle {
+export component ArtistsScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     in property <[ArtistData]> artists;
     in property <bool> scanning: false;
     in property <string> scan-status;
     callback open-artist(string);
     callback request-artist-cover(int);
 
-    background: Palette.canvas;
     clip: true;
 
     VerticalLayout {
@@ -1514,7 +1556,9 @@ export component ArtistsScreen inherits Rectangle {
 
 // ---------- 9: Исполнитель: подложка 232 с круглым аватаром 184, альбомы (сетка плиток) и треки (таблица)
 // Прокрутка — одна ScrollView: высота содержимого задана явно (сумма секций), как у «Альбомы».
-export component ArtistScreen inherits Rectangle {
+export component ArtistScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     in property <string> artist-name;
     in property <string> artist-meta;
     in property <image> artist-cover;
@@ -1557,7 +1601,6 @@ export component ArtistScreen inherits Rectangle {
     callback album-play(int, bool);
     callback album-queue(int, bool);
 
-    background: Palette.canvas;
     clip: true;
 
     property <int> mode: TrackCols.mode-for(root.width);
@@ -1614,6 +1657,8 @@ export component ArtistScreen inherits Rectangle {
     }
 
     ctx-menu := TrackMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: root.menu-x;
         y: root.menu-y;
         track-id: root.menu-id;
@@ -1628,6 +1673,8 @@ export component ArtistScreen inherits Rectangle {
     }
 
     album-menu := AlbumMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: root.album-menu-x;
         y: root.album-menu-y;
         album-index: root.album-menu-lib;
@@ -1652,9 +1699,8 @@ export component ArtistScreen inherits Rectangle {
             width: root.width;
 
             // назад 52
-            Rectangle {
+            PageBg {
                 height: Layout.toolbar-h;
-                background: Palette.canvas;
                 HorizontalLayout {
                     // шеврон на линии контента (24 px): у ghost-кнопки внутренний отступ 16
                     padding-left: 8px;
@@ -1672,7 +1718,7 @@ export component ArtistScreen inherits Rectangle {
                             : @tr("Назад");
                         horizontal-stretch: 0;
                         kind: 2;
-                        base: Palette.canvas;
+                        base: transparent;
                         has-icon: true;
                         icon: Icons.chevron-left;
                         clicked => { root.navigate(root.back-page); }
@@ -1689,21 +1735,18 @@ export component ArtistScreen inherits Rectangle {
                 // размытая обложка во всю шапку и вуаль цвета подложки поверх (текст читается, маски углов
                 // обложки почти совпадают с фоном)
                 clip: true;
-                Image {
+                BlurBackdrop {
                     x: -24px;
                     y: -24px;
                     width: parent.width + 48px;
                     height: parent.height + 48px;
                     source: root.artist-backdrop;
-                    image-fit: ImageFit.cover;
-                    image-rendering: smooth;
-                    opacity: root.artist-has-backdrop ? 1 : 0;
-                    animate opacity { duration: Motion.reduced ? 0ms : 600ms; easing: ease-out-quad; }
+                    shown: root.artist-has-backdrop;
                 }
                 Rectangle {
                     background: root.artist-band;
                     opacity: root.artist-has-backdrop ? 0.5 : 1;
-                    animate opacity { duration: Motion.reduced ? 0ms : 600ms; easing: ease-out-quad; }
+                    animate opacity { duration: Motion.backdrop; easing: ease-out-quad; }
                 }
                 HorizontalLayout {
                     padding: 24px;
@@ -1879,7 +1922,7 @@ export component ArtistScreen inherits Rectangle {
                     playing: track.playing;
                     source: track.source;
                     want-cover: !track.has-cover;
-                    base: Palette.canvas;
+                    base: transparent;
                     play => {
                         if (root.online-playable) {
                             root.play-online-top(i);
@@ -2027,9 +2070,8 @@ export component ArtistScreen inherits Rectangle {
             }
 
             // треки: та же таблица, что у «Избранное»; очередь = треки исполнителя с выбранной строки
-            if root.tracks-title-h > 0 : Rectangle {
+            if root.tracks-title-h > 0 : PageBg {
                 height: root.tracks-title-h;
-                background: Palette.canvas;
                 Text {
                     x: 24px;
                     width: root.width - 48px;
@@ -2062,7 +2104,7 @@ export component ArtistScreen inherits Rectangle {
                 rating: track.rating;
                 playing: track.playing;
                 want-cover: true;
-                base: Palette.canvas;
+                base: transparent;
                 play => { root.play-artist-track(i); }
                 favorite-clicked(id) => { root.toggle-favorite(id); }
                 menu-requested(id, x, y) => { root.open-menu(id, x, y); }
@@ -2093,7 +2135,7 @@ component SearchRecordRow inherits Rectangle {
     in property <bool> favorite: false;
     in property <bool> playing: false;
     in property <bool> selected: false;
-    in property <color> base: Palette.canvas;
+    in property <color> base: transparent;
     callback play();
     callback select();
     callback toggle-copies();
@@ -2282,7 +2324,7 @@ component SearchCopyRow inherits Rectangle {
     in property <bool> can-unpin: false;
     in property <bool> can-open: false;
     in property <bool> selected: false;
-    in property <color> base: Palette.canvas;
+    in property <color> base: transparent;
     callback action(int);
     callback playlist-clicked(length, length);
     callback select();
@@ -2392,7 +2434,7 @@ component SearchArtistTile inherits Rectangle {
     width: 96px;
     height: 112px;
     border-radius: Layout.radius-m;
-    background: area.has-hover ? Palette.hover : Palette.canvas;
+    background: area.has-hover ? Palette.hover : transparent;
     animate background { duration: Motion.hover; easing: linear; }
     // лесенка появления плиток
     opacity: Motion.entering ? 0 : 1;
@@ -2411,6 +2453,7 @@ component SearchArtistTile inherits Rectangle {
         animate y { duration: Motion.lift-time; easing: ease-out-quad; }
         width: 72px;
         height: 72px;
+        border-radius: 36px;
         background: Palette.pressed;
         // кольцо accent вокруг аватара при наведении (само кольцо 2 px снаружи)
         Rectangle {
@@ -2423,26 +2466,29 @@ component SearchArtistTile inherits Rectangle {
             border-color: Palette.accent;
             animate border-width { duration: Motion.hover; easing: ease-out-quad; }
         }
-        if root.has-cover : Image {
-            source: root.cover;
+        // круг обрезкой (clip + угловые радиусы), а не маской фоном: на «стекле» маска видна квадратом
+        Rectangle {
             width: parent.width;
             height: parent.height;
-            image-fit: ImageFit.cover;
-        }
-        if !root.has-cover : Image {
-            source: Icons.mic;
-            colorize: Palette.secondary;
-            width: 28px;
-            height: 28px;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-        }
-        CircleMask {
-            x: -2px;
-            y: -2px;
-            inset: 2px;
-            size: 72px;
-            bg: root.background;
+            clip: true;
+            border-top-left-radius: self.width / 2;
+            border-top-right-radius: self.width / 2;
+            border-bottom-left-radius: self.width / 2;
+            border-bottom-right-radius: self.width / 2;
+            if root.has-cover : Image {
+                source: root.cover;
+                width: parent.width;
+                height: parent.height;
+                image-fit: ImageFit.cover;
+            }
+            if !root.has-cover : Image {
+                source: Icons.mic;
+                colorize: Palette.secondary;
+                width: 28px;
+                height: 28px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
         }
     }
     Text {
@@ -2471,7 +2517,7 @@ component SearchArtistRow inherits Rectangle {
 
     in property <int> enter-index: 0;
     height: 56px;
-    background: root.selected ? Palette.selected : (area.has-hover ? Palette.hover : Palette.canvas);
+    background: root.selected ? Palette.selected : (area.has-hover ? Palette.hover : transparent);
     animate background { duration: Motion.hover; easing: linear; }
     opacity: Motion.entering ? 0 : 1;
     animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
@@ -2511,27 +2557,31 @@ component SearchArtistRow inherits Rectangle {
                     animate x { duration: Motion.lift-time; easing: ease-out-quad; }
                     width: 40px;
                     height: 40px;
+                    border-radius: 20px;
                     background: Palette.pressed;
-                    if root.has-cover : Image {
-                        source: root.cover;
+                    // круг обрезкой (clip + угловые радиусы), а не маской фоном: на «стекле» маска видна квадратом
+                    Rectangle {
                         width: parent.width;
                         height: parent.height;
-                        image-fit: ImageFit.cover;
-                    }
-                    if !root.has-cover : Image {
-                        source: Icons.mic;
-                        colorize: Palette.secondary;
-                        width: 18px;
-                        height: 18px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                    }
-                    CircleMask {
-                        x: -2px;
-                        y: -2px;
-                        inset: 2px;
-                        size: 40px;
-                        bg: root.background;
+                        clip: true;
+                        border-top-left-radius: self.width / 2;
+                        border-top-right-radius: self.width / 2;
+                        border-bottom-left-radius: self.width / 2;
+                        border-bottom-right-radius: self.width / 2;
+                        if root.has-cover : Image {
+                            source: root.cover;
+                            width: parent.width;
+                            height: parent.height;
+                            image-fit: ImageFit.cover;
+                        }
+                        if !root.has-cover : Image {
+                            source: Icons.mic;
+                            colorize: Palette.secondary;
+                            width: 18px;
+                            height: 18px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
                     }
                 }
             }
@@ -2572,7 +2622,7 @@ component SearchAlbumRow inherits Rectangle {
     in property <bool> selected: false;
     callback clicked();
 
-    background: root.selected ? Palette.selected : (area.has-hover ? Palette.hover : Palette.canvas);
+    background: root.selected ? Palette.selected : (area.has-hover ? Palette.hover : transparent);
     animate background { duration: Motion.hover; easing: linear; }
     accessible-role: button;
     accessible-label: @tr("{}, альбом, {}", root.title, root.artist);
@@ -2629,7 +2679,9 @@ component SearchAlbumRow inherits Rectangle {
     }
 }
 
-export component SearchScreen inherits Rectangle {
+export component SearchScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     in-out property <string> search-query;
     // фильтр источников: 0 Все, 1 Локально, 2 Navidrome, 3 Jamendo, 4 Internet Archive, 5 Audius
     in-out property <int> search-filter: 0;
@@ -2649,7 +2701,10 @@ export component SearchScreen inherits Rectangle {
     in property <[ArtistData]> search-artist-tiles;
     // плитки альбомов вкладки «Всё» (до 6)
     in property <[AlbumData]> search-album-tiles;
+    // плитки публичных плейлистов вкладки «Всё» (до 6)
+    in property <[AlbumData]> search-playlist-tiles;
     callback album-clicked(int);
+    callback playlist-clicked(int);
     // строка с клавиатуры (−1 — нет выбора)
     property <int> selected-index: -1;
     callback search-tab-changed(int);
@@ -2664,13 +2719,13 @@ export component SearchScreen inherits Rectangle {
     callback retry-source();
     callback back();
 
-    background: Palette.canvas;
     clip: true;
 
     // заголовки (2) и ряды плиток (3, 5) клавиатурой не выбираются; подряд их бывает до трёх
     pure function skippable(n: int) -> bool {
         return n >= 0 && n < root.search-items.length
-            && (root.search-items[n].kind == 2 || root.search-items[n].kind == 3 || root.search-items[n].kind == 5);
+            && (root.search-items[n].kind == 2 || root.search-items[n].kind == 3 || root.search-items[n].kind == 5
+                || root.search-items[n].kind == 7);
     }
 
     function step(d: int) {
@@ -2770,9 +2825,8 @@ export component SearchScreen inherits Rectangle {
             width: parent.width;
             height: parent.height;
             // топбар 64: «Назад» и заголовок слева, поле по центру — там же, где на «Главной»
-            Rectangle {
+            PageBg {
                 height: Layout.topbar-h;
-                background: Palette.canvas;
                 HorizontalLayout {
                     x: 16px;
                     spacing: 8px;
@@ -2963,7 +3017,7 @@ export component SearchScreen inherits Rectangle {
 
             if !root.search-too-short && root.search-query == "" : Rectangle {
                 vertical-stretch: 1;
-                background: Palette.canvas;
+                background: transparent;
                 Text {
                     y: 48px;
                     width: root.width;
@@ -2975,7 +3029,7 @@ export component SearchScreen inherits Rectangle {
             }
             if root.search-too-short : Rectangle {
                 vertical-stretch: 1;
-                background: Palette.canvas;
+                background: transparent;
                 Text {
                     y: 48px;
                     width: root.width;
@@ -2987,7 +3041,7 @@ export component SearchScreen inherits Rectangle {
             }
             if !root.search-too-short && root.search-query != "" && root.search-items.length == 0 && !root.search-searching : Rectangle {
                 vertical-stretch: 1;
-                background: Palette.canvas;
+                background: transparent;
                 Text {
                     y: 48px;
                     width: root.width;
@@ -3016,9 +3070,10 @@ export component SearchScreen inherits Rectangle {
                         : item.kind == 3 ? 116px
                         : item.kind == 4 ? 56px
                         : item.kind == 5 ? 144px + 54px + 8px
+                        : item.kind == 7 ? 144px + 54px + 8px
                         : item.kind == 6 ? 64px
                         : 32px;
-                    background: Palette.canvas;
+                    background: transparent;
 
                     if item.kind == 3 : HorizontalLayout {
                         padding-left: 12px;
@@ -3050,6 +3105,22 @@ export component SearchScreen inherits Rectangle {
                             clicked => { root.album-clicked(k); }
                         }
                     }
+                    // ряд плиток публичных плейлистов (вкладка «Всё»)
+                    if item.kind == 7 : Rectangle {
+                        for p[k] in root.search-playlist-tiles : AlbumTile {
+                            x: 24px + k * 156px;
+                            y: 4px;
+                            width: 144px;
+                            visible: self.x + self.width <= parent.width;
+                            index: k;
+                            enter-index: k;
+                            title: p.title;
+                            artist: p.artist;
+                            cover: p.cover;
+                            has-cover: p.has-cover;
+                            clicked => { root.playlist-clicked(k); }
+                        }
+                    }
                     // строка вкладки «Альбомы»
                     if item.kind == 6 : SearchAlbumRow {
                         width: parent.width;
@@ -3076,7 +3147,7 @@ export component SearchScreen inherits Rectangle {
                     }
 
                     if item.kind == 2 : Rectangle {
-                        background: Palette.canvas;
+                        background: transparent;
                         Text {
                             x: 24px;
                             height: parent.height;
@@ -3109,7 +3180,7 @@ export component SearchScreen inherits Rectangle {
                         favorite: item.favorite;
                         playing: item.playing;
                         selected: i == root.selected-index;
-                        base: Palette.canvas;
+                        base: transparent;
                         play => { root.selected-index = i; root.play-search-result(i); }
                         select => { root.selected-index = i; key-scope.focus(); }
                         toggle-copies => { root.toggle-copies(i); }
@@ -3129,7 +3200,7 @@ export component SearchScreen inherits Rectangle {
                         can-unpin: item.can-unpin;
                         can-open: item.can-open;
                         selected: i == root.selected-index;
-                        base: Palette.canvas;
+                        base: transparent;
                         action(a) => { root.copy-action(i, a); }
                         playlist-clicked(x, y) => { root.playlist-picker-requested(i, x, y); }
                         select => { root.selected-index = i; key-scope.focus(); }
@@ -3141,6 +3212,190 @@ export component SearchScreen inherits Rectangle {
 }
 
 // ---------- 4: Настройки
+// Одна часть миниатюры окна в настройке «Размытие»: нажатие включает или выключает размытие в ней.
+component BlurZone inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    callback clicked();
+    border-radius: 6px;
+    border-width: root.on ? 2px : 1px;
+    border-color: root.on ? Palette.accent : (ta.has-hover ? Palette.outline : Palette.hairline);
+    background: root.on ? Palette.accent.with-alpha(ta.has-hover ? 0.28 : 0.18) : (ta.has-hover ? Palette.hover : transparent);
+    animate background, border-color { duration: Motion.hover; easing: linear; }
+    accessible-role: checkbox;
+    accessible-checked: root.on;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        alignment: center;
+        padding: 4px;
+        spacing: 2px;
+        Text {
+            text: root.label;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            font-size: Type.cap;
+            color: root.on ? Palette.text : Palette.secondary;
+        }
+        Text {
+            text: root.on ? @tr("вкл") : @tr("выкл");
+            horizontal-alignment: center;
+            font-size: Type.cap;
+            font-weight: Type.semibold;
+            color: root.on ? Palette.accent : Palette.secondary;
+        }
+    }
+}
+
+// Настройка «Размытие»: серая миниатюра окна, поделённая на части, как само окно (левая панель,
+// центр, правая панель, нижняя панель). Состояние — Ambient, сохраняет Rust (blur.json).
+component BlurZonesCard inherits Rectangle {
+    height: 316px;
+    border-radius: Layout.radius-m;
+    background: Palette.surface.with-alpha(0.55);
+    VerticalLayout {
+        padding: 12px;
+        spacing: 4px;
+        Text {
+            text: @tr("Размытие");
+            color: Palette.text;
+            font-size: Type.body;
+            font-weight: Type.semibold;
+        }
+        Text {
+            text: @tr("Размытая обложка играющего трека за частями окна. Нажмите на часть, чтобы включить или выключить.");
+            color: Palette.secondary;
+            font-size: Type.cap;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            padding-top: 10px;
+            spacing: 24px;
+            // миниатюра окна 420×240
+            Rectangle {
+                width: 420px;
+                height: 240px;
+                border-radius: 10px;
+                background: Palette.dark ? #2E2E32 : #DCDCE0;
+                border-width: 1px;
+                border-color: Palette.hairline;
+                BlurZone {
+                    x: 8px;
+                    y: 8px;
+                    width: 88px;
+                    height: 176px;
+                    label: @tr("Левая панель");
+                    on: Ambient.left;
+                    clicked => { Ambient.left = !Ambient.left; Ambient.zones-changed(); }
+                }
+                BlurZone {
+                    x: 104px;
+                    y: 8px;
+                    width: 212px;
+                    height: 176px;
+                    label: @tr("Центр");
+                    on: Ambient.center;
+                    clicked => { Ambient.center = !Ambient.center; Ambient.zones-changed(); }
+                }
+                BlurZone {
+                    x: 324px;
+                    y: 8px;
+                    width: 88px;
+                    height: 176px;
+                    label: @tr("Правая панель");
+                    on: Ambient.right;
+                    clicked => { Ambient.right = !Ambient.right; Ambient.zones-changed(); }
+                }
+                BlurZone {
+                    x: 8px;
+                    y: 192px;
+                    width: 404px;
+                    height: 40px;
+                    label: @tr("Нижняя панель");
+                    on: Ambient.bottom;
+                    clicked => { Ambient.bottom = !Ambient.bottom; Ambient.zones-changed(); }
+                }
+            }
+            // справа — ползунки: прозрачность и тон вуали над размытой обложкой
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 6px;
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        text: @tr("Прозрачность");
+                        color: Palette.text;
+                        font-size: Type.body;
+                    }
+                    Text {
+                        text: Math.round(Ambient.clarity * 100) + "%";
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                        vertical-alignment: center;
+                    }
+                }
+                Slider {
+                    value: Ambient.clarity;
+                    moved-to(v) => { Ambient.clarity = v; }
+                    committed(v) => { Ambient.clarity = v; Ambient.zones-changed(); }
+                }
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        text: @tr("плотнее");
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                    }
+                    Text {
+                        text: @tr("прозрачнее");
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                    }
+                }
+                Rectangle { height: 14px; }
+                Text {
+                    text: @tr("Тон");
+                    color: Palette.text;
+                    font-size: Type.body;
+                }
+                Slider {
+                    value: Ambient.tone;
+                    moved-to(v) => { Ambient.tone = v; }
+                    committed(v) => { Ambient.tone = v; Ambient.zones-changed(); }
+                }
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        text: @tr("темнее");
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                    }
+                    Text {
+                        text: @tr("светлее");
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                    }
+                }
+                Rectangle { height: 8px; }
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        kind: 1;
+                        text: @tr("Сбросить");
+                        width: 112px;
+                        clicked => { Ambient.clarity = 0.5; Ambient.tone = 0.5; Ambient.zones-changed(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component ThemeCard inherits Rectangle {
     in property <string> label;
     in property <int> value;
@@ -3217,7 +3472,10 @@ component SettingsRow inherits Rectangle {
     in property <string> title;
     in property <string> description;
     height: 64px;
-    background: area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : Palette.canvas);
+    // скруглённая, как карточки и пункты меню
+    border-radius: Layout.radius-m;
+    // полупрозрачная в своём (тёмном) тоне: сквозь строку видно «стекло» окна «Настройки»
+    background: area.pressed ? Palette.pressed.with-alpha(0.7) : (area.has-hover ? Palette.hover.with-alpha(0.7) : Palette.canvas.with-alpha(0.45));
     animate background { duration: Motion.hover; easing: linear; }
     // подсветка строки при наведении; TouchArea первым — кнопки и переключатели поверх него получают клики
     area := TouchArea { }
@@ -3255,10 +3513,11 @@ component SettingsRow inherits Rectangle {
             }
         }
     }
+    // разделитель между строками — с отступом на скругление, чтобы не торчал за углы
     Rectangle {
-        x: 0;
+        x: Layout.radius-m;
         y: root.height - 1px;
-        width: root.width;
+        width: root.width - 2 * Layout.radius-m;
         height: 1px;
         background: Palette.hairline;
     }
@@ -3301,11 +3560,29 @@ component WarningDialog inherits Rectangle {
     callback cancelled();
     // при появлении: подложка проявляется, окно выезжает снизу
     property <bool> appeared: false;
-    init => { root.appeared = true; }
+    // appeared — через кадр, а не в init: значение из init приходит без анимации, и окно
+    // попало бы в снимок окна для «стекла» уже видимым
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.appeared = true;
+        }
+    }
 
-    background: Palette.canvas;
+    background: transparent;
     opacity: root.appeared ? 1 : 0;
     animate opacity { duration: Motion.enter; easing: ease-out-quad; }
+    // «матовое стекло»
+    Glass {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        tint: Palette.canvas;
+        veil: Palette.dark ? 0.62 : 0.7;
+    }
     TouchArea { }   // клики не проходят к экрану под окном
     FocusScope {
         init => { self.focus(); }
@@ -3333,6 +3610,14 @@ component WarningDialog inherits Rectangle {
         drop-shadow-color: #00000026;
         accessible-role: groupbox;
         accessible-label: root.title;
+        // «матовое стекло»
+        Glass {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: Layout.radius-l - 1px;
+        }
         col := VerticalLayout {
             padding: 24px;
             spacing: 16px;
@@ -3403,13 +3688,31 @@ component ScProfileDialog inherits Rectangle {
     // при появлении: подложка проявляется, окно выезжает снизу
     property <bool> appeared: false;
     init => {
-        root.appeared = true;
         profile-input.focus();
     }
+    // appeared — через кадр, а не в init: значение из init приходит без анимации, и окно
+    // попало бы в снимок окна для «стекла» уже видимым
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.appeared = true;
+        }
+    }
 
-    background: Palette.canvas;
+    background: transparent;
     opacity: root.appeared ? 1 : 0;
     animate opacity { duration: Motion.enter; easing: ease-out-quad; }
+    // «матовое стекло»
+    Glass {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        tint: Palette.canvas;
+        veil: Palette.dark ? 0.62 : 0.7;
+    }
     TouchArea { }   // клики не проходят к экрану под окном
     FocusScope {
         key-pressed(e) => {
@@ -3436,6 +3739,14 @@ component ScProfileDialog inherits Rectangle {
         drop-shadow-color: #00000026;
         accessible-role: groupbox;
         accessible-label: root.title;
+        // «матовое стекло»
+        Glass {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: Layout.radius-l - 1px;
+        }
         col := VerticalLayout {
             padding: 24px;
             spacing: 16px;
@@ -3539,7 +3850,7 @@ component OutputDeviceButton inherits Rectangle {
     border-radius: self.height / 2;
     border-width: 1px;
     border-color: Palette.hairline;
-    background: device-ta.has-hover ? Palette.hover : Palette.surface;
+    background: device-ta.has-hover ? Palette.hover.with-alpha(0.7) : Palette.surface.with-alpha(0.55);
     accessible-role: combobox;
     accessible-label: @tr("Устройство вывода");
     accessible-value: root.devices[root.index];
@@ -3568,6 +3879,8 @@ component OutputDeviceButton inherits Rectangle {
         }
     }
     device-menu := ChoiceMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: 0;
         y: parent.height + 4px;
         menu-width: 320px;
@@ -3601,7 +3914,7 @@ component SettingsNavItem inherits Rectangle {
     callback clicked();
     height: 36px;
     border-radius: Layout.radius-s;
-    background: root.selected ? Palette.pressed : (area.has-hover ? Palette.hover : transparent);
+    background: root.selected ? Palette.pressed.with-alpha(0.6) : (area.has-hover ? Palette.hover.with-alpha(0.6) : transparent);
     animate background { duration: Motion.hover; easing: linear; }
     accessible-role: button;
     accessible-label: root.text;
@@ -3798,9 +4111,9 @@ export component SettingsScreen inherits Rectangle {
     property <string> connect-service;
     property <string> connect-title;
 
-    background: Palette.canvas;
-    // экран лежит в карточке окна со скруглением radius-l; содержимое по радиусу не обрезается,
-    // поэтому скругляем свой фон и фон меню сами
+    // фон — «матовое стекло» карточки окна (Glass в ModalOverlay): свой фон прозрачный
+    background: transparent;
+    // экран лежит в карточке окна со скруглением radius-l; скругляем свой фон и фон меню сами
     border-radius: Layout.radius-l;
     clip: true;
 
@@ -3808,22 +4121,25 @@ export component SettingsScreen inherits Rectangle {
         // ----- меню разделов
         Rectangle {
             width: 248px;
-            background: Palette.surface;
+            // меню разделов чуть светлее стекла содержимого
+            background: Palette.surface.with-alpha(0.45);
             border-top-left-radius: Layout.radius-l;
             border-bottom-left-radius: Layout.radius-l;
             VerticalLayout {
                 padding: 16px;
                 padding-top: 20px;
                 spacing: 2px;
-                Text {
-                    text: @tr("Настройки");
-                    color: Palette.text;
-                    font-size: Type.h3;
-                    font-weight: Type.semibold;
-                    letter-spacing: Type.track-title;
-                    height: 40px;
-                    vertical-alignment: top;
-                    x: 12px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    Text {
+                        text: @tr("Настройки");
+                        color: Palette.text;
+                        font-size: Type.h3;
+                        font-weight: Type.semibold;
+                        letter-spacing: Type.track-title;
+                        height: 40px;
+                        vertical-alignment: top;
+                    }
                 }
                 for item[i] in root.nav-items : VerticalLayout {
                     if item.group != "" : VerticalLayout {
@@ -3947,7 +4263,7 @@ export component SettingsScreen inherits Rectangle {
                         for acc in root.accounts : Rectangle {
                             height: acc.error != "" ? 72px : 56px;
                             border-radius: Layout.radius-l;
-                            background: Palette.surface;
+                            background: Palette.surface.with-alpha(0.55);
                             border-width: 1px;
                             border-color: acc.state == 4 || acc.state == 5 ? Palette.accent : Palette.hairline;
                             HorizontalLayout {
@@ -4033,7 +4349,7 @@ export component SettingsScreen inherits Rectangle {
                         for folder[i] in root.roots : Rectangle {
                             height: 40px;
                             border-radius: Layout.radius-l;
-                            background: Palette.surface;
+                            background: Palette.surface.with-alpha(0.55);
                             border-width: 1px;
                             border-color: Palette.hairline;
                             HorizontalLayout {
@@ -4063,7 +4379,7 @@ export component SettingsScreen inherits Rectangle {
                                     icon-size: 16px;
                                     icon: Icons.x;
                                     label: @tr("Удалить папку");
-                                    base: Palette.surface;
+                                    base: transparent;
                                     clicked => { root.remove-folder(folder); }
                                 }
                             }
@@ -4209,6 +4525,7 @@ export component SettingsScreen inherits Rectangle {
                                 toggled(on) => { root.reduce-motion-changed(on); }
                             }
                         }
+                        BlurZonesCard { }
                     }
                     if root.section == 3 : VerticalLayout {
                         spacing: 8px;
@@ -4347,7 +4664,7 @@ export component SettingsScreen inherits Rectangle {
                             border-radius: Layout.radius-l;
                             border-width: 1px;
                             border-color: Palette.hairline;
-                            background: Palette.surface;
+                            background: Palette.surface.with-alpha(0.55);
                             HorizontalLayout {
                                 padding: 16px;
                                 spacing: 0px;
@@ -4419,7 +4736,7 @@ export component SettingsScreen inherits Rectangle {
                                     Button {
                                         text: @tr("Сбросить");
                                         kind: 2;
-                                        base: Palette.surface;
+                                        base: transparent;
                                         width: 104px;
                                         enabled: root.eq-enabled;
                                         clicked => { root.eq-reset(); }
@@ -4726,7 +5043,7 @@ export component SettingsScreen inherits Rectangle {
                         for a in root.adapters : Rectangle {
                             height: 56px;
                             border-radius: Layout.radius-l;
-                            background: Palette.surface;
+                            background: Palette.surface.with-alpha(0.55);
                             border-width: 1px;
                             border-color: Palette.hairline;
                             HorizontalLayout {
@@ -4761,7 +5078,7 @@ export component SettingsScreen inherits Rectangle {
                                     Button {
                                         text: @tr("Проверить");
                                         kind: 2;
-                                        base: Palette.surface;
+                                        base: transparent;
                                         width: 128px;
                                         clicked => { root.adapter-refresh(a.id); }
                                     }
@@ -4771,7 +5088,7 @@ export component SettingsScreen inherits Rectangle {
                                     Button {
                                         text: @tr("Удалить");
                                         kind: 2;
-                                        base: Palette.surface;
+                                        base: transparent;
                                         width: 96px;
                                         clicked => { root.adapter-remove(a.id); }
                                     }
@@ -4795,7 +5112,7 @@ export component SettingsScreen inherits Rectangle {
                         // ----- Кеш
                         Rectangle {
                             height: 36px;
-                            background: Palette.canvas;
+                            background: transparent;
                             Text {
                                 x: 0;
                                 y: 0;
@@ -5107,7 +5424,7 @@ export component SettingsScreen inherits Rectangle {
 export component EmptyLibrary inherits EmptyState {
     callback add-folder();
 
-    background: Palette.canvas;
+    background: transparent;
     icon: Icons.music;
     title: @tr("В фонотеке пока пусто");
     body: @tr("Добавьте папку с музыкой: приложение найдёт треки и альбомы и покажет их здесь. Поддерживаются MP3, FLAC, OGG и WAV.");
@@ -5377,6 +5694,8 @@ component LyricsPane inherits Rectangle {
 
     // меню «⋯» открывается над строкой под текстом
     lyrics-menu := ChoiceMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: root.width - self.width - 8px;
         y: root.height - (LyricsActions.menu-items.length * 36px + 8px) - 32px;
         menu-width: 240px;
@@ -5399,6 +5718,8 @@ component NowTrackInfo inherits VerticalLayout {
     // смена трека (ставит экран): блок мгновенно уезжает за край со стороны нового трека и возвращается
     in property <bool> swapping: false;
     property <length> swap-x: root.swapping ? Motion.track-dir * Motion.slide-offset * 2 : 0px;
+    // строка источника и формат видны (при бездействии на большом экране — скрыты)
+    in property <bool> details-shown: true;
 
     // название в обёртке: Text внутри layout не двигается по x, поэтому сдвигается его обёртка-потомок
     Rectangle {
@@ -5458,24 +5779,39 @@ component NowTrackInfo inherits VerticalLayout {
 
     Rectangle { height: 12px; }
 
-    HorizontalLayout {
+    // строка источника и формат: при бездействии уезжают вниз за край (клип); место в вёрстке сохраняется,
+    // чтобы обложка не прыгала
+    Rectangle {
         height: 22px;
-        alignment: center;
-        if root.has-track && root.source != "" : Badge {
-            text: root.source == "Локально" ? @tr("Локально") : root.source == "Офлайн" ? @tr("Офлайн") : root.source;
-            kind: (root.source == "Локально" || root.source == @tr("Локально")) ? 0 : ((root.source == "Офлайн" || root.source == @tr("Офлайн")) ? 1 : 2);
+        clip: true;
+        HorizontalLayout {
+            y: root.details-shown ? 0px : 40px;
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            animate y { duration: Motion.enter; easing: ease-out-quint; }
+            if root.has-track && root.source != "" : Badge {
+                text: root.source == "Локально" ? @tr("Локально") : root.source == "Офлайн" ? @tr("Офлайн") : root.source;
+                kind: (root.source == "Локально" || root.source == @tr("Локально")) ? 0 : ((root.source == "Офлайн" || root.source == @tr("Офлайн")) ? 1 : 2);
+            }
         }
     }
 
-    if root.has-track && root.format != "" : Rectangle { height: 4px; }
-    if root.has-track && root.format != "" : Text {
-        height: 16px;
-        text: root.format;
-        color: Palette.secondary;
-        font-size: Type.cap;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: elide;
+    if root.has-track && root.format != "" : Rectangle {
+        height: 20px;
+        clip: true;
+        Text {
+            y: root.details-shown ? 4px : 40px;
+            width: parent.width;
+            height: 16px;
+            text: root.format;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            animate y { duration: Motion.enter; easing: ease-out-quint; }
+        }
     }
 }
 
@@ -5558,6 +5894,13 @@ export component NowPlayingScreen inherits Rectangle {
     in property <bool> muted: false;
     callback set-volume(float);
     callback toggle-mute();
+    // полноэкранный режим окна (состояние ведёт окно); запрос на смену — через коллбэк
+    in property <bool> fullscreen: false;
+    callback request-fullscreen(bool);
+    // текст песни: скрыт — обложка и сведения уезжают в центр; состояние хранит окно
+    in-out property <bool> lyrics-open: true;
+    // счётчик нажатий клавиш (окно): каждое нажатие будит панель
+    in property <int> activity-tick: 0;
     callback collapse();
     callback toggle-play();
     callback next();
@@ -5581,11 +5924,13 @@ export component NowPlayingScreen inherits Rectangle {
     // узкий режим: под обложкой остаётся минимум 4 строки текста (160 px) плюс сведения, отступы и подпись
     property <length> cover-narrow: Math.max(160px, Math.min(400px, Math.min(root.mid-h - 314px - root.format-h, root.mid-w)));
     property <length> cover-px: root.wide ? root.cover-wide : root.cover-narrow;
+    // узкий режим: высота блока «обложка + сведения» (название 40, исполнитель 24, значок 22, отступы 40, формат)
+    property <length> narrow-head-h: root.cover-px + 16px + 102px + root.format-h;
     property <float> progress: root.duration-ms > 0 ? (root.position-ms / 1.0) / root.duration-ms : 0;
 
     // подсказка окну: позиция для подсветки текста (при каждом изменении; окно сверяет строку само)
     changed position-ms => { root.lyrics-position(root.position-ms); }
-    init => { root.lyrics-position(root.position-ms); }
+    init => { root.lyrics-position(root.position-ms); root.wake-up(); }
 
     // смена трека: обложка и сведения мгновенно уезжают со стороны нового трека и возвращаются (одноразовый таймер)
     property <bool> swapping: false;
@@ -5605,22 +5950,58 @@ export component NowPlayingScreen inherits Rectangle {
     background: Palette.canvas;
     clip: true;
 
+    // автоскрытие при бездействии: нижняя панель и строка источника уезжают вниз через 3 с без движения мыши
+    // и нажатий клавиш. Панель не прячется, пока курсор над нижней зоной или открыто меню «…».
+    property <bool> chrome-shown: true;
+    property <bool> menu-hold: false;
+    property <bool> pointer-low: wake.has-hover && wake.mouse-y > root.height - 130px;
+    property <bool> hold-chrome: root.pointer-low || root.menu-hold;
+    property <length> chrome-dy: root.chrome-shown ? 0px : 110px;
+    function wake-up() {
+        root.chrome-shown = true;
+        idle.running = false;
+        idle.running = true;
+    }
+    // движение мыши: меню «…» держит панель, пока курсор в его зоне (справа вверху)
+    function on-pointer() {
+        if (root.menu-hold && !(wake.mouse-x > root.width - 260px && wake.mouse-y < 400px)) {
+            root.menu-hold = false;
+        }
+        root.wake-up();
+    }
+    idle := Timer {
+        interval: 3s;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (!root.hold-chrome) {
+                root.chrome-shown = false;
+            }
+        }
+    }
+    changed activity-tick => { root.wake-up(); }
+
+    // всё содержимое — внутри этой области: она видит движение мыши даже над кнопками (клики не перехватывает)
+    wake := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        changed mouse-x => { root.on-pointer(); }
+        changed mouse-y => { root.on-pointer(); }
+
     // фон: размытая обложка + вуаль цвета темы (чтобы текст читался) + затемнение к краям
-    Image {
+    BlurBackdrop {
         x: -40px;
         y: -40px;
         width: root.width + 80px;
         height: root.height + 80px;
         source: root.backdrop;
-        image-fit: ImageFit.cover;
-        image-rendering: smooth;
-        opacity: root.has-backdrop ? 1 : 0;
-        animate opacity { duration: Motion.reduced ? 0ms : 600ms; easing: ease-out-quad; }
+        shown: root.has-backdrop;
+        fade: true;
     }
     Rectangle {
         background: Palette.canvas;
         opacity: root.has-backdrop ? (Palette.dark ? 0.55 : 0.62) : 1;
-        animate opacity { duration: Motion.reduced ? 0ms : 600ms; }
+        animate opacity { duration: Motion.backdrop; }
     }
     Rectangle {
         background: @linear-gradient(180deg, #00000000 55%, #00000055 100%);
@@ -5629,6 +6010,8 @@ export component NowPlayingScreen inherits Rectangle {
 
     // меню «…» экрана: только «Обновить обложку и текст»
     now-menu := TrackMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: root.width - 216px - 16px;
         y: Layout.topbar-h - 8px;
         queue-items: false;
@@ -5637,10 +6020,13 @@ export component NowPlayingScreen inherits Rectangle {
     }
 
     VerticalLayout {
-        // верх 64: свернуть · заголовок · очередь · меню
+        // верх 64: свернуть · заголовок · очередь · меню; при бездействии тоже скрывается
+        // (остаются только обложка, название с исполнителем и текст)
         Rectangle {
             height: Layout.topbar-h;
             background: transparent;
+            opacity: root.chrome-shown ? 1 : 0;
+            animate opacity { duration: Motion.enter; easing: ease-out-quad; }
             HorizontalLayout {
                 padding-left: 16px;
                 padding-right: 16px;
@@ -5682,11 +6068,25 @@ export component NowPlayingScreen inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     IconButton {
+                        icon: Icons.mic;
+                        active: root.lyrics-open;
+                        label: root.lyrics-open ? @tr("Скрыть текст песни") : @tr("Показать текст песни");
+                        base: transparent;
+                        clicked => { root.lyrics-open = !root.lyrics-open; }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
                         icon: Icons.more-horizontal;
                         enabled: root.has-track && root.online-metadata;
                         label: @tr("Меню");
                         base: transparent;
-                        clicked => { now-menu.show(); }
+                        clicked => {
+                            root.menu-hold = true;
+                            root.wake-up();
+                            now-menu.show();
+                        }
                     }
                 }
             }
@@ -5703,18 +6103,23 @@ export component NowPlayingScreen inherits Rectangle {
             middle := Rectangle {
                 vertical-stretch: 1;
                 min-height: 0px;
+                clip: true;
 
-                // широкий режим: две колонки
-                if root.wide : HorizontalLayout {
+                // широкий режим: обложка и сведения слева; текст справа. Текст скрыт — колонка с обложкой
+                // плавно уезжает по x в центр экрана, текст уезжает вправо за край
+                if root.wide : Rectangle {
                     x: 0;
                     y: 0;
                     width: parent.width;
                     height: parent.height;
-                    spacing: 24px;
 
                     VerticalLayout {
+                        x: root.lyrics-open ? 0px : (parent.width - root.left-w) / 2;
+                        y: 0px;
                         width: root.left-w;
+                        height: parent.height;
                         alignment: center;
+                        animate x { duration: Motion.expand; easing: ease-out-quint; }
                         HorizontalLayout {
                             alignment: center;
                             NowCover {
@@ -5730,6 +6135,7 @@ export component NowPlayingScreen inherits Rectangle {
                         Rectangle { height: 16px; }
                         NowTrackInfo {
                             wide: true;
+                            details-shown: root.chrome-shown;
                             swapping: root.swapping;
                             has-track: root.has-track;
                             title: root.title;
@@ -5741,7 +6147,12 @@ export component NowPlayingScreen inherits Rectangle {
                     }
 
                     LyricsPane {
-                        horizontal-stretch: 1;
+                        x: root.lyrics-open ? root.left-w + 24px : parent.width;
+                        y: 0px;
+                        width: parent.width - root.left-w - 24px;
+                        height: parent.height;
+                        visible: root.lyrics-open || self.x < parent.width;
+                        animate x { duration: Motion.expand; easing: ease-out-quint; }
                         lyrics-state: root.lyrics-state;
                         lyrics-lines: root.lyrics-lines;
                         lyrics-index: root.lyrics-index;
@@ -5755,11 +6166,19 @@ export component NowPlayingScreen inherits Rectangle {
                 }
 
                 // узкий режим: вертикально
-                if !root.wide : VerticalLayout {
+                if !root.wide : Rectangle {
                     x: 0;
                     y: 0;
                     width: parent.width;
                     height: parent.height;
+
+                    // обложка и сведения; текст скрыт — блок плавно по центру высоты
+                    VerticalLayout {
+                        x: 0px;
+                        y: root.lyrics-open ? 0px : (parent.height - root.narrow-head-h) / 2;
+                        width: parent.width;
+                        height: root.narrow-head-h;
+                        animate y { duration: Motion.expand; easing: ease-out-quint; }
 
                     HorizontalLayout {
                         alignment: center;
@@ -5778,6 +6197,7 @@ export component NowPlayingScreen inherits Rectangle {
 
                     NowTrackInfo {
                         wide: false;
+                        details-shown: root.chrome-shown;
                         swapping: root.swapping;
                         has-track: root.has-track;
                         title: root.title;
@@ -5787,10 +6207,15 @@ export component NowPlayingScreen inherits Rectangle {
                         open-artist(n) => { root.open-artist(n); }
                     }
 
-                    Rectangle { height: 12px; }
+                    }
 
                     LyricsPane {
-                        vertical-stretch: 1;
+                        x: 0px;
+                        y: root.lyrics-open ? root.narrow-head-h + 12px : parent.height;
+                        width: parent.width;
+                        height: parent.height - root.narrow-head-h - 12px;
+                        visible: root.lyrics-open || self.y < parent.height;
+                        animate y { duration: Motion.expand; easing: ease-out-quint; }
                         lyrics-state: root.lyrics-state;
                         lyrics-lines: root.lyrics-lines;
                         lyrics-index: root.lyrics-index;
@@ -5803,6 +6228,16 @@ export component NowPlayingScreen inherits Rectangle {
                     }
                 }
             }
+
+            // нижняя панель: перемотка и транспорт; при бездействии уезжает вниз (клип по её высоте)
+            bottom-wrap := Rectangle {
+            height: 100px;
+            clip: true;
+            VerticalLayout {
+            y: root.chrome-dy;
+            width: parent.width;
+            height: parent.height;
+            animate y { duration: Motion.enter; easing: ease-out-quint; }
 
             Rectangle { height: 12px; }
 
@@ -5909,14 +6344,33 @@ export component NowPlayingScreen inherits Rectangle {
                     }
                 }
             }
+            }
+            }
         }
     }
 
-    // громкость справа от ряда управления; полоса выезжает вверх, поверх текста песни
-    VolumePopButton {
-        x: root.width - 24px - self.width;
+    // полноэкранный режим: кнопка справа внизу; громкость сдвинута левее, чтобы кнопка поместилась
+    IconButton {
+        x: root.width - 24px - 44px;
         // центр значка — на центре ряда управления (низ 16 px + половина ряда 28 px)
-        y: root.height - 16px - 28px - self.height + self.size / 2;
+        y: root.height - 16px - 28px - 22px + root.chrome-dy;
+        animate y { duration: Motion.enter; easing: ease-out-quint; }
+        size: 44px;
+        icon-size: 24px;
+        icon: root.fullscreen ? Icons.minimize : Icons.maximize;
+        active: root.fullscreen;
+        label: root.fullscreen ? @tr("Выйти из полноэкранного режима") : @tr("Полноэкранный режим");
+        base: transparent;
+        clicked => { root.request-fullscreen(!root.fullscreen); }
+    }
+
+    // громкость левее кнопки полноэкранного режима; полоса выезжает вверх, поверх текста песни
+    VolumePopButton {
+        // правая часть (кнопка 44 px) стоит слева от полноэкранной кнопки с зазором 8 px
+        x: root.width - 24px - 44px - 8px - self.width;
+        // центр значка — на центре ряда управления (низ 16 px + половина ряда 28 px)
+        y: root.height - 16px - 28px - self.height + self.size / 2 + root.chrome-dy;
+        animate y { duration: Motion.enter; easing: ease-out-quint; }
         size: 44px;
         icon-size: 24px;
         base: transparent;
@@ -5924,6 +6378,7 @@ export component NowPlayingScreen inherits Rectangle {
         muted: root.muted;
         set-volume(v) => { root.set-volume(v); }
         toggle-mute => { root.toggle-mute(); }
+    }
     }
 }
 
@@ -6015,21 +6470,19 @@ export component NowPanel inherits Rectangle {
     clip: true;
 
     // фон-«стекло»: размытая обложка под плотной вуалью цвета темы (углы маски обложки почти не видны)
-    Image {
+    BlurBackdrop {
         x: root.backdrop-x;
         y: root.backdrop-y;
         width: root.backdrop-w;
         height: root.backdrop-h;
         source: root.backdrop;
-        image-fit: ImageFit.cover;
-        image-rendering: smooth;
-        opacity: root.has-backdrop ? 1 : 0;
-        animate opacity { duration: Motion.reduced ? 0ms : 600ms; easing: ease-out-quad; }
+        shown: root.has-backdrop;
     }
     Rectangle {
-        background: Palette.canvas;
-        opacity: root.has-backdrop ? (Palette.dark ? 0.72 : 0.78) : 1;
-        animate opacity { duration: Motion.reduced ? 0ms : 600ms; }
+        // вуаль та же, что у центра (PageBg): панели и центр одной затемнённости (настройка «Размытие»)
+        background: root.has-backdrop ? Ambient.veil-color : Palette.canvas;
+        opacity: root.has-backdrop ? Ambient.veil : 1;
+        animate opacity { duration: Motion.backdrop; }
     }
 
     // разделитель слева
@@ -6182,7 +6635,7 @@ export component NowPanel inherits Rectangle {
         Rectangle {
             height: root.artist-card-h;
             border-radius: Layout.radius-m;
-            background: artist-card-ta.has-hover ? Palette.hover : Palette.surface;
+            background: artist-card-ta.has-hover ? Palette.glass-card-hover : Palette.glass-card;
             animate background { duration: Motion.hover; }
             artist-card-ta := TouchArea {
                 enabled: root.has-track && root.artist != "";
@@ -6256,7 +6709,7 @@ export component NowPanel inherits Rectangle {
         Rectangle {
             height: root.lyrics-h;
             border-radius: Layout.radius-m;
-            background: Palette.surface;
+            background: Palette.glass-card;
             VerticalLayout {
                 padding: 14px;
                 padding-bottom: 6px;
@@ -6288,7 +6741,7 @@ export component NowPanel inherits Rectangle {
         if root.next-count > 0 : Rectangle {
             height: root.queue-card-h;
             border-radius: Layout.radius-m;
-            background: Palette.surface;
+            background: Palette.glass-card;
             VerticalLayout {
                 padding-left: 8px;
                 padding-right: 8px;
@@ -6325,7 +6778,7 @@ export component NowPanel inherits Rectangle {
                         height: self.shown ? root.queue-row-h : 0px;
                         visible: self.shown;
                         border-radius: Layout.radius-s;
-                        background: q-ta.has-hover ? Palette.hover : transparent;
+                        background: q-ta.has-hover ? Palette.glass-hover : transparent;
                         q-ta := TouchArea {
                             enabled: parent.shown;
                             mouse-cursor: pointer;
@@ -6346,8 +6799,6 @@ export component NowPanel inherits Rectangle {
                                 has-image: row.has-cover;
                                 icon-size: 16px;
                                 radius: Layout.radius-s;
-                                masked: true;
-                                mask-bg: q-ta.has-hover ? Palette.hover : Palette.surface;
                             }
                             VerticalLayout {
                                 horizontal-stretch: 1;

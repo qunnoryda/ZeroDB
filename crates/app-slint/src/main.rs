@@ -4,6 +4,7 @@
 mod artwork;
 mod backdrop;
 mod discord;
+mod frost;
 #[cfg(windows)]
 mod background;
 mod hotkeys;
@@ -247,6 +248,8 @@ fn main() -> anyhow::Result<()> {
     let mut presenter = Presenter::new(&ui, core.clone(), CoverStore::new(&covers_dir)?, artwork::Artwork::new(deliver));
     presenter.load_sidebar(dir.join("sidebar.json"));
     presenter.load_search_history(dir.join("search_history.json"));
+    // в каких частях окна размытая обложка (blur.json, только на этом устройстве)
+    presenter.load_blur_zones(dir.join("blur.json"));
     // первоначальная настройка: открывается один раз (флаг в onboarding.json)
     presenter.start_onboarding(dir.join("onboarding.json"));
     PRESENTER.with(|c| *c.borrow_mut() = Some(presenter));
@@ -376,11 +379,12 @@ fn send(cmd: UiCommand) {
     with_presenter(move |p| p.core().send(cmd));
 }
 
-/// Подключает системные медиа-элементы управления, когда у окна появится HWND
+/// Подключает системные медиа-элементы управления и значки окна из ресурсов exe, когда у окна появится HWND
 /// (сразу после `show()` нативное окно может быть ещё не создано).
 fn attach_media(ui: slint::Weak<AppWindow>, retries_left: u8) {
     let Some(window_ui) = ui.upgrade() else { return };
-    if media_controls::hwnd(window_ui.window()).is_some() {
+    if let Some(hwnd) = media_controls::hwnd(window_ui.window()) {
+        tray::set_window_icons(hwnd);
         with_presenter(move |p| p.attach_media(window_ui.window()));
     } else if retries_left > 0 {
         slint::Timer::single_shot(Duration::from_millis(20), move || attach_media(ui, retries_left - 1));
@@ -406,6 +410,14 @@ fn wire_callbacks(ui: &AppWindow) {
     });
     ui.on_toggle_favorite(|id| with_presenter(move |p| p.toggle_favorite(id as i64)));
     ui.on_toggle_favorite_current(|| with_presenter(|p| p.toggle_favorite_current()));
+    // «Сейчас играет»: полноэкранный режим окна; состояние возвращаем в Slint (кнопка и Esc)
+    let fullscreen_ui = ui.as_weak();
+    ui.on_set_fullscreen(move |on| {
+        if let Some(ui) = fullscreen_ui.upgrade() {
+            ui.window().set_fullscreen(on);
+            ui.set_window_fullscreen(on);
+        }
+    });
     ui.on_open_album(|i| with_presenter(move |p| p.open_album(i as usize)));
     ui.on_request_track_cover(|i| with_presenter(move |p| p.request_track_cover(i as usize)));
     ui.on_request_album_cover(|i| with_presenter(move |p| p.request_album_cover(i as usize)));
@@ -467,6 +479,7 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_request_online_release_cover(|k, i| with_presenter(move |p| p.request_online_release_cover(k, i as usize)));
     ui.on_open_online_release(|k, i| with_presenter(move |p| p.open_online_release(k, i as usize)));
     ui.on_open_search_album(|i| with_presenter(move |p| p.open_search_album(i as usize)));
+    ui.on_open_search_playlist(|i| with_presenter(move |p| p.open_search_playlist(i as usize)));
     ui.on_toggle_album_saved(|| with_presenter(|p| p.toggle_album_saved()));
     ui.on_open_saved_album(|i| with_presenter(move |p| p.open_saved_album(i as usize)));
     ui.on_request_saved_album_cover(|i| with_presenter(move |p| p.request_saved_album_cover(i as usize)));
@@ -626,6 +639,7 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_lyrics_position(|ms| with_presenter(move |p| p.lyrics_position(ms.max(0) as u64)));
     ui.on_theme_changed(|_| with_presenter(|p| p.theme_changed()));
     ui.on_reduce_motion_changed(|_| with_presenter(|p| p.reduce_motion_changed()));
+    ui.global::<Ambient>().on_zones_changed(|| with_presenter(|p| p.blur_zones_changed()));
     ui.on_discord_presence_changed(|on| with_presenter(move |p| p.discord_presence_changed(on)));
     ui.on_check_updates_changed(|on| with_presenter(move |p| p.check_updates_changed(on)));
     // ListenBrainz (1.5): токен уходит ядру, в интерфейсе не хранится
@@ -686,6 +700,7 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_svc_import_from_link(|l| with_presenter(move |p| p.svc_import_start(l.to_string())));
     // ---------- поиск, загрузки, ожидание
     ui.on_search_filter_changed(|f| with_presenter(move |p| p.search_filter_changed(f)));
+    frost::install(&ui);
     ui.global::<SearchHistory>().on_remove(|q| with_presenter(move |p| p.search_history_remove(&q)));
     ui.global::<SearchHistory>().on_clear(|| with_presenter(|p| p.search_history_clear()));
     ui.on_search_toggle_copies(|i| with_presenter(move |p| p.search_toggle_copies(i as usize)));

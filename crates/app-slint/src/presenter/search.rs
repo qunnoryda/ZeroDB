@@ -9,12 +9,17 @@ use core_model::i18n::{tr, trf};
 use core_model::*;
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
-use super::{Presenter, provider_label, tracks_word};
+use super::{Presenter, TILE_COVER_PX, provider_label, tracks_word};
 use crate::artwork::Target;
-use crate::{AppWindow, ArtistData};
+use crate::{AlbumData, AppWindow, ArtistData};
 
 /// Плиток исполнителей на вкладке «Всё».
 pub(super) const TILE_COUNT: usize = 6;
+/// Плиток публичных плейлистов на вкладке «Всё».
+pub(super) const PLAYLIST_TILES: usize = 6;
+/// Сервис адаптера, через который открываются плейлисты Deezer (импорт по ссылке).
+const DEEZER_ADAPTER: &str = "zerodb-ytdlp";
+const DEEZER_SERVICE: &str = "deezer";
 /// Обложки исполнителей запрашиваем в бакете 128 px (аватары 40 и 72).
 pub(super) const ARTIST_COVER_PX: u16 = 128;
 /// Строк-исполнителей на вкладке «Исполнители» (остальное — длинный хвост из одного трека).
@@ -49,6 +54,12 @@ pub(super) struct SearchUi {
     pub artists: Vec<SearchArtist>,
     /// Плитки вкладки «Всё» = `artists[..TILE_COUNT]`.
     pub tiles: Rc<VecModel<ArtistData>>,
+    /// Запрос, для которого спросили публичные плейлисты (Deezer).
+    pub playlist_query: String,
+    /// Публичные плейлисты текущей выдачи.
+    pub playlists: Vec<OnlinePlaylist>,
+    /// Плитки плейлистов вкладки «Всё» = `playlists[..PLAYLIST_TILES]`.
+    pub playlist_tiles: Rc<VecModel<AlbumData>>,
 }
 
 impl SearchUi {
@@ -59,8 +70,12 @@ impl SearchUi {
             pending: Vec::new(),
             artists: Vec::new(),
             tiles: Rc::new(VecModel::default()),
+            playlist_query: String::new(),
+            playlists: Vec::new(),
+            playlist_tiles: Rc::new(VecModel::default()),
         };
         ui.set_search_artist_tiles(ModelRc::from(state.tiles.clone()));
+        ui.set_search_playlist_tiles(ModelRc::from(state.playlist_tiles.clone()));
         state
     }
 
@@ -160,6 +175,94 @@ impl Presenter {
     pub fn search_tab_changed(&mut self, tab: i32) {
         self.search_ui.tab = tab.clamp(0, 3);
         self.rebuild_search();
+    }
+
+    /// Новый запрос поиска: спросить публичные плейлисты (только для «Все» и когда сеть разрешена).
+    pub(super) fn request_search_playlists(&mut self) {
+        let query = self.search_query.trim().to_owned();
+        if query == self.search_ui.playlist_query {
+            return;
+        }
+        self.search_ui.playlist_query = query.clone();
+        self.search_ui.playlists.clear();
+        let online = self.ui().is_some_and(|ui| ui.get_online_metadata());
+        if online && self.search_filter == 0 && !query.is_empty() {
+            self.core.send(UiCommand::Online(OnlineCommand::SearchPlaylists { query }));
+        }
+    }
+
+    /// Запрос поменялся или сменился фильтр — плейлисты надо спросить заново.
+    pub(super) fn reset_search_playlists(&mut self) {
+        self.search_ui.playlist_query.clear();
+        self.search_ui.playlists.clear();
+    }
+
+    /// Ответ сети: показываем, только если он относится к текущему запросу.
+    pub(super) fn on_search_playlists(&mut self, query: String, playlists: Vec<OnlinePlaylist>) {
+        if query != self.search_ui.playlist_query {
+            return;
+        }
+        self.search_ui.playlists = playlists;
+        self.rebuild_search();
+    }
+
+    /// Подпись плитки: «Автор · 40 треков» (без автора — только число треков).
+    pub(super) fn playlist_subtitle(p: &OnlinePlaylist) -> String {
+        match (p.owner.trim(), p.track_count) {
+            ("", None) => String::new(),
+            ("", Some(n)) => tracks_word(n as usize),
+            (owner, None) => owner.to_owned(),
+            (owner, Some(n)) => format!("{owner} · {}", tracks_word(n as usize)),
+        }
+    }
+
+    /// Плитки плейлистов из `search_ui.playlists`; обложки — из стора.
+    pub(super) fn refresh_playlist_tiles(&mut self) {
+        self.artwork.forget_targets(|t| matches!(t, Target::SearchPlaylistTile(_)));
+        let data: Vec<AlbumData> = self
+            .search_ui
+            .playlists
+            .iter()
+            .take(PLAYLIST_TILES)
+            .map(|p| AlbumData { title: p.title.clone().into(), artist: Self::playlist_subtitle(p).into(), ..Default::default() })
+            .collect();
+        let tiles = self.search_ui.playlist_tiles.clone();
+        let same = tiles.row_count() == data.len()
+            && data.iter().enumerate().all(|(i, d)| tiles.row_data(i).is_some_and(|o| o.title == d.title && o.artist == d.artist));
+        if !same {
+            tiles.set_vec(data);
+        }
+        for i in 0..self.search_ui.playlists.len().min(PLAYLIST_TILES) {
+            if let Some(key) = self.playlist_tile_key(i)
+                && let Some((img, _)) = self.request(&key, TILE_COVER_PX, Target::SearchPlaylistTile(i))
+            {
+                self.set_target_image(Target::SearchPlaylistTile(i), Some(img));
+            }
+        }
+    }
+
+    pub(super) fn playlist_tile_key(&self, i: usize) -> Option<CoverKey> {
+        self.search_ui.playlists.get(i)?.cover_key.clone()
+    }
+
+    pub(super) fn set_playlist_tile_image(&mut self, i: usize, img: Image, has: bool) {
+        let tiles = &self.search_ui.playlist_tiles;
+        if let Some(mut d) = tiles.row_data(i) {
+            d.cover = img;
+            d.has_cover = has;
+            tiles.set_row_data(i, d);
+        }
+    }
+
+    /// Клик по плитке плейлиста: импорт по ссылке через сервис `deezer` адаптера. По окончании
+    /// импорт откроет плейлист сам (см. `svc_import_state`).
+    pub fn open_search_playlist(&mut self, index: usize) {
+        let Some(p) = self.search_ui.playlists.get(index) else { return };
+        self.core.send(UiCommand::Adapters(AdapterCommand::ImportPlaylist {
+            adapter_id: DEEZER_ADAPTER.to_owned(),
+            service: DEEZER_SERVICE.to_owned(),
+            id_or_url: format!("https://www.deezer.com/playlist/{}", p.id),
+        }));
     }
 
     /// Имя исполнителя в библиотеке (с её написанием) или пустая строка, если такого нет.

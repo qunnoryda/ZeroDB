@@ -5,7 +5,7 @@
 import { TrackRowData } from "types.slint";
 import { Palette, Layout, Type, Fmt, TrackCols, Motion } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, IconButton, ChoiceMenu, TrackRow } from "components.slint";
+import { Button, IconButton, ChoiceMenu, TrackRow, PageBg } from "components.slint";
 import { TopBar, TrackTableHead } from "screens.slint";
 import { DialogFrame, TagField } from "tools.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
@@ -55,6 +55,8 @@ export global SmartActions {
     callback play-track(int);
     callback play-all(bool);
     callback toggle-favorite(int);
+    // строка видна: подгрузить её обложку (номер строки)
+    callback request-cover(int);
     callback ed-add-rule();
     callback ed-remove-rule(int);
     callback ed-set-kind(int, int);
@@ -71,7 +73,7 @@ component SmartTile inherits Rectangle {
     callback clicked();
 
     border-radius: Layout.radius-l;
-    background: ta.has-hover ? Palette.hover : Palette.surface;
+    background: ta.has-hover ? Palette.hover.with-alpha(0.7) : Palette.surface.with-alpha(0.55);
     animate background { duration: Motion.hover; easing: linear; }
     // плитки появляются лесенкой при открытии экрана: проявление и выезд снизу (содержимое — в VerticalLayout)
     opacity: Motion.entering ? 0 : 1;
@@ -117,7 +119,7 @@ component SmartTile inherits Rectangle {
 
 // Раздел «Умные плейлисты» над сеткой плейлистов: плитки и кнопка «Создать».
 export component SmartStrip inherits Rectangle {
-    background: Palette.canvas;
+    background: transparent;
     height: 152px;
 
     VerticalLayout {
@@ -171,12 +173,13 @@ export component SmartStrip inherits Rectangle {
 }
 
 // Экран умного плейлиста: треки на момент открытия, Играть / Перемешать / Изменить / Удалить.
-export component SmartScreen inherits Rectangle {
+export component SmartScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
     // подтверждение удаления: плейлист пропадает безвозвратно
     property <bool> confirm-delete: false;
     property <int> mode: TrackCols.mode-for(root.width);
 
-    background: Palette.canvas;
     clip: true;
 
     VerticalLayout {
@@ -186,9 +189,8 @@ export component SmartScreen inherits Rectangle {
         }
 
         // панель инструментов 52
-        Rectangle {
+        PageBg {
             height: Layout.toolbar-h;
-            background: Palette.canvas;
             HorizontalLayout {
                 // шеврон на линии контента (24 px): у ghost-кнопки внутренний отступ 16
                 padding-left: 8px;
@@ -201,7 +203,7 @@ export component SmartScreen inherits Rectangle {
                     text: @tr("Назад");
                     horizontal-stretch: 0;
                     kind: 2;
-                    base: Palette.canvas;
+                    base: transparent;
                     has-icon: true;
                     icon: Icons.chevron-left;
                     clicked => { SmartActions.back(); }
@@ -228,7 +230,7 @@ export component SmartScreen inherits Rectangle {
                 Button {
                     text: @tr("Изменить");
                     kind: 1;
-                    base: Palette.canvas;
+                    base: transparent;
                     width: 120px;
                     clicked => { SmartActions.edit(SmartActions.detail-uid); }
                 }
@@ -236,7 +238,7 @@ export component SmartScreen inherits Rectangle {
                 if !root.confirm-delete : Button {
                     text: @tr("Удалить");
                     kind: 2;
-                    base: Palette.canvas;
+                    base: transparent;
                     width: 104px;
                     clicked => { root.confirm-delete = true; }
                 }
@@ -258,7 +260,7 @@ export component SmartScreen inherits Rectangle {
                 if root.confirm-delete : Button {
                     text: @tr("Отмена");
                     kind: 1;
-                    base: Palette.canvas;
+                    base: transparent;
                     width: 104px;
                     clicked => { root.confirm-delete = false; }
                 }
@@ -269,7 +271,7 @@ export component SmartScreen inherits Rectangle {
 
         if SmartActions.detail-tracks.length == 0 : Rectangle {
             vertical-stretch: 1;
-            background: Palette.canvas;
+            background: transparent;
             Text {
                 text: @tr("Пока нет треков, подходящих под правила");
                 color: Palette.secondary;
@@ -291,17 +293,18 @@ export component SmartScreen inherits Rectangle {
                 album: track.album;
                 duration: track.duration;
                 cover: track.cover;
-                has-cover: false;
+                has-cover: track.has-cover;
                 favorite: track.favorite;
                 rating: track.rating;
                 playing: track.playing;
                 source: track.source;
                 offline: track.offline;
-                want-cover: false;
+                want-cover: !track.has-cover;
                 show-menu: false;
-                base: Palette.canvas;
+                base: transparent;
                 play => { SmartActions.play-track(i); }
                 favorite-clicked(id) => { SmartActions.toggle-favorite(id); }
+                cover-requested(idx) => { SmartActions.request-cover(idx); }
             }
         }
     }
@@ -317,6 +320,8 @@ export component SmartEditorDialog inherits DialogFrame {
     property <length> kind-x;
     property <length> kind-y;
     kind-menu := ChoiceMenu {
+        frost-x: self.absolute-position.x;
+        frost-y: self.absolute-position.y;
         x: root.kind-x;
         y: root.kind-y;
         menu-width: 240px;
@@ -471,6 +476,8 @@ export component SmartEditorDialog inherits DialogFrame {
         Rectangle {
             height: Layout.control-h;
             sort-menu := ChoiceMenu {
+                frost-x: self.absolute-position.x;
+                frost-y: self.absolute-position.y;
                 x: 188px;
                 y: parent.height - 4px;
                 menu-width: 240px;
