@@ -54,6 +54,12 @@ impl Presenter {
             self.update_checked(&ui, result, manual);
         }
         EqState::relabel_presets(&ui);
+        self.refresh_greeting();
+        self.relabel_mixes(&ui);
+        self.show_wave_texts(&ui);
+        self.refresh_history_view();
+        self.refresh_history_calendar();
+        self.refresh_profile();
         // Списки, в подписях которых есть формы «N треков», «N альбомов», названия пресетов и т. п.
         self.core.send(UiCommand::Library(LibraryCommand::ListArtists));
         self.core.send(UiCommand::Playlist(PlaylistCommand::List));

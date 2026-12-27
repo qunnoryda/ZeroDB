@@ -1,0 +1,490 @@
+// Текст песни: строка с караоке-заливкой (LyricLine), кнопки-«чипы» под текстом и сама область текста
+// (LyricsPane) — на экране «Сейчас играет» и в боковой панели (compact).
+
+// Текст строки. Крупный вид (большой экран) плавно меняет размер и цвет при смене текущей строки:
+// размер — пружиной Motion.pill, цвет — fade-time. В компактном виде размер не анимируется (как раньше).
+import { DirectScrollView, IconButton, LyricLayout, LyricSpan, LyricsActions } from "base.slint";
+import { Icons } from "icons.slint";
+import { ChoiceMenu } from "popups.slint";
+import { Fonts, Motion, Palette, Type } from "theme.slint";
+component LyricText inherits Text {
+    font-family: Fonts.meta;
+    overflow: elide;
+    vertical-alignment: center;
+    in property <bool> grow: false;
+    in property <duration> fade-time: 0ms;
+    animate font-size { duration: root.grow ? Motion.pill : 0ms; easing: spring(0); }
+    animate color { duration: root.fade-time; easing: ease-out-quad; }
+}
+
+// Строка синхронного текста с «мягким фокусом».
+// Крупный вид: строка — готовые картинки одного растеризатора (lyrics_blur.rs): чёткая (в размере активной
+// строки) и три уровня размытия. Уровень зависит от расстояния до текущей строки (0 — чёткая, 1, 2, 3+),
+// при смене строки соседние уровни плавно перетекают друг в друга — буквы на всех уровнях в одних местах,
+// поэтому видно только как растёт или спадает размытие. Караоке — та же чёткая картинка ярким цветом,
+// обрезанная по пройденной доле. Картинки красит colorize (цвет темы), opacity нет нигде.
+// Пока картинок нет (первые доли секунды после смены текста) и в компактном виде — обычный текст
+// (компактный: ореол из двух полупрозрачных копий со сдвигом на spread).
+component LyricLine inherits Rectangle {
+    in property <string> text;
+    // расстояние до текущей строки (0 — текущая)
+    in property <int> dist: 1;
+    in property <bool> compact: false;
+    // караоке: доля пройденной текущей строки (0…1); у остальных строк не используется
+    in property <float> progress: 0;
+    // место строки в списке (slot) и общее смещение списка (target): строка догоняет смещение со своей задержкой
+    in property <length> slot;
+    in property <length> target;
+    // строка попадает в видимое окно (±4 строки): тяжёлые слои создаются только для таких строк
+    in property <bool> in-window: true;
+    property <bool> active: root.dist == 0;
+    // щелчок перематывает песню на строку; колесо прокручивает список
+    callback chosen();
+    callback wheel(length);
+    property <bool> hovered: touch.has-hover && !root.active;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.chosen(); }
+    // текущая строка и её соседи (ореолы и караоке)
+    property <bool> near: root.dist <= 1;
+    // картинки строки (пустые — ещё не готовы): чёткая и три уровня размытия; плотности — пикселей на
+    // логический px при базовом размере 34 px; поле вокруг текста — pic-margin (как MARGIN в lyrics_blur.rs)
+    in property <image> pic-sharp;
+    in property <image> pic-b1;
+    in property <image> pic-b2;
+    in property <image> pic-b3;
+    in property <[float]> pic-density: [1, 1, 1, 1];
+    // ряды перенесённой строки: караоке заливает их по очереди
+    in property <[LyricSpan]> rows;
+    property <float> rows-total: root.rows.length > 0 ? root.rows[root.rows.length - 1].before + root.rows[root.rows.length - 1].width : 0;
+    property <length> pic-margin: 14px;
+    property <bool> pictured: !root.compact && root.pic-sharp.width > 0 && root.pic-density.length == 4;
+    // яркость строки по расстоянию: соседние ярче, дальние гаснут (размытие и так «съедает» контраст)
+    property <float> bright: root.hovered ? 1 : root.dist == 1 ? 0.75 : (root.dist == 2 ? 0.6 : (root.dist <= 4 ? 0.48 : 0.36));
+    // уровень размытия и доли видимости уровней; меняются плавно — это и есть «перетекание» размытия
+    property <int> level: root.active ? 0 : Math.min(root.dist, 3);
+    // быстрая строка (короче 1,2 с): переход короче, чтобы список не отставал от песни
+    in property <bool> quick: false;
+    property <duration> move: Motion.reduced ? 0ms : (root.quick ? 160ms : 240ms);
+    property <duration> blend: Motion.reduced ? 0ms : (root.quick ? 180ms : 260ms);
+    property <float> a0: root.pictured && root.level == 0 ? 1 : 0;
+    property <float> a1: root.pictured && root.level == 1 ? root.bright : 0;
+    property <float> a2: root.pictured && root.level == 2 ? root.bright : 0;
+    property <float> a3: root.pictured && root.level == 3 ? root.bright : 0;
+    animate a0, a1, a2, a3 { duration: root.blend; easing: ease-in-out-sine; }
+    // текстовый запасной вид: яркость и «ореол»
+    property <float> alpha: root.active || root.hovered ? 1 : (root.dist == 1 ? 0.6 : (root.dist == 2 ? 0.42 : 0.28));
+    property <length> spread: root.active || Motion.reduced ? 0px : (root.dist == 1 ? 1px : (root.dist == 2 ? 1.5px : 2px));
+    // крупный вид: текущая 44 px, остальные 34 px (полужирные); компактный — как было
+    property <length> size: root.compact ? (root.active ? 17px : Type.body) : (root.active ? 44px : 34px);
+    // размер картинок: отдельное анимируемое свойство (картинки масштабируются вместе со строкой)
+    property <float> scale: root.active ? 44 / 34 : 1;
+    animate scale { duration: root.compact ? 0ms : root.move; easing: spring(0); }
+    property <int> weight: root.compact ? (root.active ? Type.semibold : 400) : Type.semibold;
+    property <color> ink: root.active ? Palette.text : Palette.secondary.with-alpha(root.alpha);
+    property <color> halo: root.active ? Palette.secondary.with-alpha(0) : Palette.secondary.with-alpha(root.alpha * 0.45);
+    property <duration> fade: root.compact ? (root.dist > 2 ? 0ms : Motion.enter) : root.blend;
+
+    // волна: строка догоняет смещение списка; задержка растёт с расстоянием до текущей строки
+    // (до 60 мс, у быстрых строк — до 30 мс)
+    property <length> pos: root.target;
+    animate pos {
+        duration: root.move;
+        easing: spring(0);
+        delay: root.compact || Motion.reduced ? 0ms : Math.min(root.dist, 6) * (root.quick ? 5ms : 10ms);
+    }
+    y: root.slot + root.pos;
+
+    property <length> sharp-w: root.in-window && root.pictured ? root.pic-sharp.width * 1px / root.pic-density[0] * root.scale : 0px;
+    property <length> sharp-h: root.in-window && root.pictured ? root.pic-sharp.height * 1px / root.pic-density[0] * root.scale : 0px;
+    property <length> sharp-x: -root.pic-margin * root.scale;
+    property <length> sharp-y: (root.height - root.sharp-h) / 2;
+
+    touch := TouchArea {
+        enabled: root.in-window;
+        mouse-cursor: pointer;
+        clicked => { root.chosen(); }
+        scroll-event(event) => {
+            root.wheel(event.delta-y);
+            return accept;
+        }
+    }
+
+    if root.in-window : Rectangle {
+        width: root.width;
+        height: root.height;
+
+        // ---- крупный вид: картинки
+        if root.pictured : Rectangle {
+            width: root.width;
+            height: root.height;
+            // уровни размытия (b1…b3); x — минус поле, чтобы буквы картинок встали на место букв
+            for pic[k] in [root.pic-b1, root.pic-b2, root.pic-b3] : Image {
+                property <float> a: k == 0 ? root.a1 : (k == 1 ? root.a2 : root.a3);
+                x: root.sharp-x;
+                width: self.source.width * 1px / root.pic-density[k + 1] * root.scale;
+                height: self.source.height * 1px / root.pic-density[k + 1] * root.scale;
+                y: (root.height - self.height) / 2;
+                source: pic;
+                colorize: Palette.secondary.with-alpha(self.a);
+                visible: self.a > 0.01;
+            }
+            // чёткая картинка: у текущей строки — непройденная часть (приглушённо), у уходящей — гаснет целиком
+            Image {
+                x: root.sharp-x;
+                width: root.sharp-w;
+                height: root.sharp-h;
+                y: root.sharp-y;
+                source: root.pic-sharp;
+                colorize: Palette.text.with-alpha(root.active ? 0.5 * root.a0 : 0.85 * root.a0);
+                visible: root.a0 > 0.01;
+            }
+            // караоке: та же чёткая картинка ярко, обрезанная по пройденной доле (поле слева — не в счёт).
+            // Ряды перенесённой строки идут друг за другом, каждый — своей обрезкой.
+            if root.near : Rectangle {
+                width: root.width;
+                height: root.height;
+                visible: root.active;
+                property <length> row-h: root.rows.length > 0
+                    ? (root.sharp-h - 2 * root.pic-margin * root.scale) / root.rows.length : root.height;
+                for r[n] in root.rows : Rectangle {
+                    x: 0;
+                    y: root.sharp-y + root.pic-margin * root.scale + n * parent.row-h;
+                    width: Math.clamp(root.progress * root.rows-total - r.before, 0, r.width) * 1px * root.scale;
+                    height: parent.row-h;
+                    clip: true;
+                    Image {
+                        x: root.sharp-x;
+                        y: root.sharp-y - parent.y;
+                        width: root.sharp-w;
+                        height: root.sharp-h;
+                        source: root.pic-sharp;
+                        colorize: Palette.text.with-alpha(root.a0);
+                    }
+                }
+            }
+        }
+
+        // ---- запасной вид (картинок ещё нет) и компактный вид: текст
+        if !root.pictured : Rectangle {
+            width: root.width;
+            height: root.height;
+            // ореол: только в компактном виде и только у текущей строки и её соседей
+            if root.compact && root.near : Rectangle {
+                width: root.width;
+                height: root.height;
+                for o in [{dx: -1, dy: -1}, {dx: 1, dy: 1}] : LyricText {
+                    x: o.dx * root.spread;
+                    y: o.dy * root.spread;
+                    width: root.width;
+                    height: root.height;
+                    text: root.text;
+                    color: root.halo;
+                    font-size: root.size;
+                    font-weight: root.weight;
+                    horizontal-alignment: left;
+                    fade-time: root.fade;
+                }
+            }
+            LyricText {
+                width: root.width;
+                height: root.height;
+                text: root.text;
+                // текущая строка: непройденная часть приглушена, пройденная закрашивается сверху
+                color: root.active ? Palette.text.with-alpha(0.5) : root.ink;
+                font-size: root.size;
+                font-weight: root.weight;
+                horizontal-alignment: left;
+                grow: !root.compact;
+                fade-time: root.fade;
+            }
+            // караоке (компактный вид): без анимации ширины — значение ставится сразу
+            if root.compact && root.active : Rectangle {
+                property <length> text-w: Math.min(k-compact.preferred-width, root.width);
+                x: 0;
+                width: self.text-w * root.progress;
+                height: root.height;
+                clip: true;
+                k-compact := LyricText {
+                    x: 0;
+                    width: root.width;
+                    height: root.height;
+                    text: root.text;
+                    color: Palette.text;
+                    font-size: root.size;
+                    font-weight: root.weight;
+                    horizontal-alignment: left;
+                    grow: false;
+                }
+            }
+            // караоке (крупный вид, пока картинок нет): только у текущей строки и соседей
+            if !root.compact && root.near : Rectangle {
+                property <length> text-w: Math.min(k-full.preferred-width, root.width);
+                x: 0;
+                width: self.text-w * root.progress;
+                height: root.height;
+                clip: true;
+                visible: root.active;
+                k-full := LyricText {
+                    x: 0;
+                    width: root.width;
+                    height: root.height;
+                    text: root.text;
+                    color: Palette.text;
+                    font-size: root.size;
+                    font-weight: root.weight;
+                    horizontal-alignment: left;
+                    grow: true;
+                }
+            }
+        }
+    }
+}
+
+// Маленькая кнопка под текстом: «−0,5 с», «+0,5 с», сброс смещения.
+component LyricsChip inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 24px;
+    // ширина — по тексту (раньше кнопки растягивались на всю строку)
+    min-width: label.preferred-width + 16px;
+    max-width: label.preferred-width + 16px;
+    horizontal-stretch: 0;
+    border-radius: self.height / 2;
+    border-width: 1px;
+    border-color: area.has-hover ? Palette.outline : Palette.hairline;
+    background: area.pressed ? Palette.glass-pressed : (area.has-hover ? Palette.glass-hover : transparent);
+    animate background, border-color { duration: Motion.hover; }
+    accessible-role: button;
+    accessible-label: root.text;
+    label := Text {
+        x: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: Palette.secondary;
+        font-size: Type.cap;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component LyricsPane inherits Rectangle {
+    // широкий экран «Сейчас играет»: группа под текстом ровно по центру (в узкой панели — нет места)
+    in property <bool> wide-bar: false;
+    in property <int> lyrics-state: 0;
+    in property <[string]> lyrics-lines;
+    in property <int> lyrics-index: -1;
+    // Пока текст виден и музыка играет, строку и заливку пересчитывает Rust по настоящей позиции: раз в
+    // 40 мс (80 мс на software и с «Уменьшить движение»). Непрерывная анимация держала бы перерисовку всего
+    // окна с частотой монитора всю песню.
+    in property <bool> shown: true;
+    in property <bool> playing: false;
+    Timer {
+        interval: Motion.gpu && !Motion.reduced ? 40ms : 80ms;
+        running: root.shown && root.playing && root.lyrics-state == 1;
+        triggered => { LyricsActions.tick(); }
+    }
+    in property <string> lyrics-plain;
+    in property <string> lyrics-caption;
+    // меню «⋯» и строка под текстом: у текста, который звучит или не найден (не при загрузке и пустом экране)
+    property <bool> show-menu: root.lyrics-state == 1 || root.lyrics-state == 2 || root.lyrics-state == 3 || root.lyrics-state == 4;
+    property <bool> show-bar: root.show-menu || root.lyrics-caption != "";
+    // компактный вид (боковая панель): строки ниже, шрифт мельче, выравнивание влево
+    // картинки строк (lyrics_blur.rs) — только у крупного вида; пусто — строки рисуются текстом
+    in property <[image]> pic-sharp;
+    in property <[image]> pic-b1;
+    in property <[image]> pic-b2;
+    in property <[image]> pic-b3;
+    in property <[float]> pic-density;
+    // запас слева под ореол размытия (поле картинки и чуть сверху)
+    property <length> blur-pad: root.compact ? 0px : 14px * 44 / 34 + 8px;
+    in property <bool> compact: false;
+
+    // строки текста песни: высота line-h (без переноса); текущая строка — её верхний край (центр — +line-h/2)
+    property <length> line-h: root.compact ? 30px : 72px;
+    // длинные строки перенесены в несколько рядов и выше остальных: места строк считает Rust (LyricsActions.layout)
+    property <[LyricLayout]> layout: LyricsActions.layout;
+    property <bool> laid: !root.compact && root.lyrics-lines.length > 0 && root.layout.length == root.lyrics-lines.length;
+    pure function top-of(i: int) -> length { return root.laid ? root.layout[i].top * 1px : i * root.line-h; }
+    pure function height-of(i: int) -> length { return root.laid ? root.layout[i].height * 1px : root.line-h; }
+    property <length> lines-h: root.laid
+        ? root.top-of(root.lyrics-lines.length - 1) + root.height-of(root.lyrics-lines.length - 1)
+        : root.lyrics-lines.length * root.line-h;
+    changed width => { LyricsActions.width-changed(root.width); }
+    init => { LyricsActions.width-changed(root.width); }
+    property <length> lyric-top: root.lyrics-index < 0 ? 0px : root.top-of(root.lyrics-index) + root.height-of(root.lyrics-index) / 2;
+    // смещение списка: текущая строка держится около 1/3 высоты, но не дальше краёв текста
+    property <length> lyrics-min: Math.min(0px, lyrics-box.height - root.lines-h);
+    // (высокая перенесённая строка в низкой области — верхом к краю: начало строки видно всегда)
+    property <length> lyrics-follow: Math.max(Math.min(0px, Math.max(lyrics-box.height / 3 - root.lyric-top,
+        root.lyrics-index < 0 ? 0px : -root.top-of(root.lyrics-index))), root.lyrics-min);
+    // ручная прокрутка колесом поверх «следования»; сбрасывается при смене текущей строки
+    property <length> lyrics-manual: 0px;
+    property <length> lyrics-view: Math.max(root.lyrics-min, Math.min(0px, root.lyrics-follow + root.lyrics-manual));
+    // окно рендера: видимые строки ±4 строки запаса (в координатах slot, с учётом ручной прокрутки)
+    property <length> view-top: -root.lyrics-view - 4 * root.line-h;
+    property <length> view-bottom: -root.lyrics-view + lyrics-box.height + 4 * root.line-h;
+    // колесо мыши двигает список вручную; границы — как у «следования» (края текста)
+    function scroll-by(delta: length) {
+        root.lyrics-manual = Math.max(root.lyrics-min - root.lyrics-follow, Math.min(-root.lyrics-follow, root.lyrics-manual + delta));
+    }
+    changed lyrics-index => { root.lyrics-manual = 0px; }
+    changed lyrics-state => { root.lyrics-manual = 0px; }
+
+    VerticalLayout {
+        lyrics-box := Rectangle {
+            vertical-stretch: 1;
+            min-height: 48px;
+            // синхронный текст обрезает своя рамка (шире слева — под размытие); остальное — эта
+            clip: root.lyrics-state != 1;
+
+            // синхронизированный текст: строки догоняют смещение списка волной (см. LyricLine).
+            // Рамка шире области на blur-pad слева: размытые картинки строк выходят за букву на поле
+            // размытия, и обрезка ровно по краю давала резкий срез ореола.
+            if root.lyrics-state == 1 : Rectangle {
+                x: -root.blur-pad;
+                y: 0;
+                width: parent.width + root.blur-pad;
+                height: parent.height;
+                clip: true;
+
+                // колесо мимо строк (на самих строках его ловит LyricLine)
+                TouchArea {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    scroll-event(event) => {
+                        root.scroll-by(event.delta-y);
+                        return accept;
+                    }
+                }
+
+                for line[i] in root.lyrics-lines : LyricLine {
+                    wheel(delta) => { root.scroll-by(delta); }
+                    chosen => {
+                        root.lyrics-manual = 0px;
+                        LyricsActions.seek-line(i);
+                    }
+                    x: root.blur-pad;
+                    width: root.width;
+                    height: root.height-of(i);
+                    text: line;
+                    compact: root.compact;
+                    pic-sharp: root.pic-sharp[i];
+                    pic-b1: root.pic-b1[i];
+                    pic-b2: root.pic-b2[i];
+                    pic-b3: root.pic-b3[i];
+                    pic-density: root.pic-density;
+                    rows: root.laid ? root.layout[i].rows : [];
+                    slot: root.top-of(i);
+                    target: root.lyrics-view;
+                    in-window: self.slot + self.height >= root.view-top && self.slot <= root.view-bottom;
+                    progress: i == root.lyrics-index ? LyricsActions.progress : 0;
+                    quick: LyricsActions.quick;
+                    // до первой строки (index −1) весь текст «в тумане», как будущие строки
+                    dist: root.lyrics-index < 0 ? 2 : Math.abs(i - root.lyrics-index);
+                }
+            }
+
+            // обычный текст: прокрутка
+            if root.lyrics-state == 2 : DirectScrollView {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                horizontal-scrollbar-policy: always-off;
+                content-width: root.width;
+                content-height: plain-text.preferred-height + 8px;
+
+                plain-text := Text {
+                    x: 0;
+                    y: 0;
+                    width: root.width;
+                    text: root.lyrics-plain;
+                    font-family: Fonts.meta;
+                    color: Palette.text;
+                    font-size: Type.body;
+                    wrap: word-wrap;
+                    horizontal-alignment: left;
+                }
+            }
+
+            if root.lyrics-state == 3 || root.lyrics-state == 4 || root.lyrics-state == 5 : Text {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                text: root.lyrics-state == 3 ? @tr("Инструментальная композиция") : root.lyrics-state == 5 ? @tr("Загрузка текста…") : @tr("Текст не найден");
+                font-family: Fonts.meta;
+                color: Palette.secondary;
+                font-size: Type.body;
+                horizontal-alignment: root.compact ? center : left;
+                vertical-alignment: center;
+            }
+        }
+
+        // строка под текстом: смещение синхронизации (только для синхронного текста), подпись и меню «⋯»
+        // большой экран — всё от левого края (чипы, подпись), «⋯» справа; компактный — группа по центру
+        if root.show-bar : HorizontalLayout {
+            height: 28px;
+            spacing: 6px;
+            Rectangle { horizontal-stretch: root.compact ? 1 : 0; }
+            if root.lyrics-state == 1 : LyricsChip {
+                text: @tr("−0,5 с");
+                clicked => { LyricsActions.offset-step(-500); }
+            }
+            if root.lyrics-state == 1 : LyricsChip {
+                text: @tr("+0,5 с");
+                clicked => { LyricsActions.offset-step(500); }
+            }
+            if root.lyrics-state == 1 && LyricsActions.offset-text != "" : LyricsChip {
+                text: LyricsActions.offset-text;
+                clicked => { LyricsActions.offset-reset(); }
+            }
+            Text {
+                horizontal-stretch: root.compact ? 0 : 1;
+                text: root.lyrics-caption;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                horizontal-alignment: root.compact ? center : left;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle { horizontal-stretch: root.compact ? 1 : 0; }
+            if root.show-menu : IconButton {
+                size: 28px;
+                icon-size: 16px;
+                icon: Icons.more-horizontal;
+                label: @tr("Ещё: текст песни");
+                clicked => {
+                    LyricsActions.menu-open();
+                    root.lyr-x = self.absolute-position.x;
+                    root.lyr-y = self.absolute-position.y;
+                    lyrics-menu.show();
+                }
+            }
+        }
+    }
+
+    // меню «⋯» открывается над строкой под текстом и вырастает из кнопки «⋯» (её место — в координатах окна)
+    property <length> lyr-x: 0px;
+    property <length> lyr-y: 0px;
+    lyrics-menu := ChoiceMenu {
+        // окно меню — во всё окно; меню вырастает из кнопки «⋯» (координаты окна)
+        host-x: root.absolute-position.x;
+        host-y: root.absolute-position.y;
+        anchor-x: root.lyr-x;
+        anchor-y: root.lyr-y;
+        anchor-w: 28px;
+        anchor-h: 28px;
+        menu-width: 240px;
+        items: LyricsActions.menu-items;
+        picked(i) => { LyricsActions.menu-picked(i); }
+    }
+}

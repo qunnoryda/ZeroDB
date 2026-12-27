@@ -164,19 +164,25 @@ fn lyrics_blocks(html: &str) -> Vec<&str> {
     let mut pos = 0;
     while let Some(rel) = html[pos..].find(LYRICS_ATTR) {
         let attr_at = pos + rel;
-        let Some(open_at) = html[..attr_at].rfind("<div") else {
-            break;
+        // Следующий поиск всегда начинается правее найденного атрибута: иначе цикл зависнет.
+        let after_attr = attr_at + LYRICS_ATTR.len();
+        // Блок берём только если атрибут стоит внутри открывающего тега `<div …>`
+        // (а не, например, в скрипте после уже закрытого `<div>…</div>`).
+        let open_tag_end = html[..attr_at]
+            .rfind("<div")
+            .and_then(|open_at| html[open_at..].find('>').map(|gt| open_at + gt))
+            .filter(|&gt| gt > attr_at);
+        let Some(gt) = open_tag_end else {
+            pos = after_attr;
+            continue;
         };
-        let Some(gt) = html[open_at..].find('>') else {
-            break;
-        };
-        let body_start = open_at + gt + 1;
+        let body_start = gt + 1;
         let (body_end, next) = match matching_close(&html[body_start..]) {
             Some(rel_close) => (body_start + rel_close, body_start + rel_close + "</div>".len()),
             None => (html.len(), html.len()),
         };
         blocks.push(&html[body_start..body_end]);
-        pos = next;
+        pos = next.max(after_attr);
     }
     blocks
 }
@@ -400,6 +406,16 @@ mod tests {
     fn tag_named_divider_does_not_close_block() {
         let html = r#"<div data-lyrics-container="true"><divider>x</divider>Line</div>after"#;
         assert_eq!(parse_lyrics_html(html).unwrap(), "xLine");
+    }
+
+    #[test]
+    fn attribute_outside_open_tag_does_not_hang_or_yield_blocks() {
+        // Атрибут в скрипте после закрытого `<div>`: раньше `pos` откатывался назад и цикл не кончался.
+        let html = r#"<div>a</div><script>var s = 'data-lyrics-container="true"';</script>"#;
+        assert_eq!(parse_lyrics_html(html), None);
+        // Настоящий контейнер после такого мусора по-прежнему читается.
+        let html = r#"<div>a</div><script>'data-lyrics-container="true"'</script><div data-lyrics-container="true">Hi</div>"#;
+        assert_eq!(parse_lyrics_html(html).unwrap(), "Hi");
     }
 
     #[test]

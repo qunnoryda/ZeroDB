@@ -5,15 +5,11 @@
 //! Storage `avatars` по пути `<user_id>/avatar-<время>.png`; читается и пишется с токеном пользователя.
 //! Миграция — `server/supabase/migrations/0003_profiles_avatars.sql`.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 
 use crate::auth::{AuthError, parse_error};
-use crate::{Config, now_secs};
+use crate::{Config, now_secs, shared_agent};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-const TOTAL_TIMEOUT: Duration = Duration::from_secs(25);
 /// Больше этого размера аватарку не принимаем (в бакете лимит тот же).
 const AVATAR_LIMIT: u64 = 2 * 1024 * 1024;
 const BUCKET: &str = "avatars";
@@ -36,14 +32,7 @@ pub struct ProfileClient {
 
 impl ProfileClient {
     pub fn new(config: Config) -> Self {
-        let agent_config = ureq::Agent::config_builder()
-            .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_global(Some(TOTAL_TIMEOUT))
-            .user_agent(concat!("ZeroDB/", env!("CARGO_PKG_VERSION")))
-            // Коды ответа разбирает `check`, а не библиотека.
-            .http_status_as_error(false)
-            .build();
-        Self { config, agent: ureq::Agent::new_with_config(agent_config) }
+        Self { config, agent: shared_agent() }
     }
 
     fn rest_url(&self, path: &str) -> String {
@@ -67,7 +56,7 @@ impl ProfileClient {
             .call()
             .map_err(network)?;
         let status = resp.status().as_u16();
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        let body = resp.body_mut().read_to_string().map_err(network)?;
         check(status, &body)?;
         parse_profile(&body)
     }
@@ -98,7 +87,7 @@ impl ProfileClient {
             .send(Value::Object(fields).to_string())
             .map_err(network)?;
         let status = resp.status().as_u16();
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        let body = resp.body_mut().read_to_string().map_err(network)?;
         check(status, &body)
     }
 
@@ -116,7 +105,7 @@ impl ProfileClient {
             .send(png)
             .map_err(network)?;
         let status = resp.status().as_u16();
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        let body = resp.body_mut().read_to_string().map_err(network)?;
         check(status, &body)?;
         Ok(path)
     }
@@ -133,14 +122,15 @@ impl ProfileClient {
             .map_err(network)?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
-            let body = resp.body_mut().read_to_string().unwrap_or_default();
+            let body = resp.body_mut().read_to_string().map_err(network)?;
             return Err(check(status, &body).unwrap_err());
         }
         resp.body_mut()
             .with_config()
             .limit(AVATAR_LIMIT)
             .read_to_vec()
-            .map_err(|e| AuthError::Other(status, format!("аватарка не прочитана: {e}")))
+            // обрыв при чтении — сетевая ошибка (повторяема), а не «ответ сервера»
+            .map_err(|e| AuthError::Network(format!("аватарка не прочитана: {e}")))
     }
 
     /// Удаляет объект аватарки.
@@ -154,7 +144,7 @@ impl ProfileClient {
             .call()
             .map_err(network)?;
         let status = resp.status().as_u16();
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        let body = resp.body_mut().read_to_string().map_err(network)?;
         check(status, &body)
     }
 }
@@ -273,5 +263,13 @@ mod tests {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let client = ProfileClient::new(Config::new(&format!("http://127.0.0.1:{port}"), "k"));
         assert!(matches!(client.get("t"), Err(AuthError::Network(_))));
+    }
+
+    #[test]
+    fn truncated_body_is_network_error() {
+        let client = ProfileClient::new(Config::new(&crate::testutil::serve_truncated(200), "k"));
+        assert!(matches!(client.upsert("t", Some("Анна"), None), Err(AuthError::Network(_))));
+        let client = ProfileClient::new(Config::new(&crate::testutil::serve_truncated(200), "k"));
+        assert!(matches!(client.download_avatar("t", "u/a.png"), Err(AuthError::Network(_))));
     }
 }

@@ -6,7 +6,7 @@
 
 mod job;
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +24,8 @@ pub const PROTOCOL: u32 = 1;
 
 /// Таймаут обычных методов.
 pub const TIMEOUT_DEFAULT: Duration = Duration::from_secs(30);
+/// Таймаут `adapter.search`: ядро ждёт ответ не дольше 20 с, дальше процесс работал бы впустую.
+pub const TIMEOUT_SEARCH: Duration = Duration::from_secs(20);
 /// Таймаут `adapter.resolve` (адаптер может сам скачивать файл, см. `Resolved::file`).
 pub const TIMEOUT_RESOLVE: Duration = Duration::from_secs(180);
 /// Таймаут `adapter.account.connect` (пользователь входит в браузере).
@@ -33,8 +35,14 @@ pub const TIMEOUT_PLAYLIST: Duration = Duration::from_secs(600);
 
 /// Код JSON-RPC ошибки «нужен вход в аккаунт».
 const CODE_NEEDS_LOGIN: i64 = -32001;
+/// Код JSON-RPC ошибки «не найдено» (трек удалён, закрыт или неверный id).
+const CODE_NOT_FOUND: i64 = -32002;
 /// Код JSON-RPC ошибки «метод не поддерживается» (адаптер старой версии).
 const CODE_NO_METHOD: i64 = -32601;
+/// Код JSON-RPC ошибки «неверные параметры» (ссылка не на плейлист, непонятный профиль).
+const CODE_INVALID_PARAMS: i64 = -32602;
+/// Код JSON-RPC ошибки «сервис отказал в этой записи» (403, нет формата, закрыто в стране).
+const CODE_REFUSED: i64 = -32003;
 /// Сколько ошибок подряд открывают предохранитель.
 const BREAKER_FAILURES: u32 = 3;
 /// На сколько открыт предохранитель.
@@ -43,6 +51,8 @@ const BREAKER_COOLDOWN: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(50);
 /// Сколько ждать завершения процесса после ответа.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
+/// Сколько ждать завершения процесса после принудительной остановки.
+const KILL_GRACE: Duration = Duration::from_secs(5);
 /// Максимальный объём сохраняемого stderr.
 const STDERR_LIMIT: usize = 4 * 1024;
 /// Флаг Windows: не показывать окно консоли.
@@ -97,6 +107,28 @@ impl AdapterError {
         )
     }
 
+    /// Трек или плейлист не найден (`-32002`): адаптер исправен, дело в самой записи.
+    pub fn is_not_found(&self) -> bool {
+        matches!(
+            self,
+            Self::Rpc {
+                code: CODE_NOT_FOUND,
+                ..
+            }
+        )
+    }
+
+    /// Отказ по содержанию запроса, а не сбой адаптера: предохранитель такие ответы не считает.
+    fn is_request_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::Rpc {
+                code: CODE_NEEDS_LOGIN | CODE_NOT_FOUND | CODE_REFUSED | CODE_NO_METHOD | CODE_INVALID_PARAMS,
+                ..
+            }
+        )
+    }
+
     /// Адаптер не поддерживает метод (`-32601`): функция просто недоступна, это не сбой.
     pub fn is_unsupported(&self) -> bool {
         matches!(
@@ -111,10 +143,14 @@ impl AdapterError {
 
 /// Команда запуска файла адаптера по расширению (без учёта регистра).
 ///
-/// `.exe` — напрямую; `.py` — `python <файл>`; `.cmd`/`.bat` — `cmd /C <файл>`;
-/// `.ps1` — `powershell -NoProfile -ExecutionPolicy Bypass -File <файл>`; иначе — напрямую.
-/// Рабочая папка — папка файла. На Windows окно консоли не показывается.
+/// `.exe` — напрямую; `.py` — `python <файл>`; `.cmd`/`.bat` — напрямую (стандартная библиотека
+/// сама вызывает `cmd.exe` с правильным экранированием); `.ps1` —
+/// `powershell -NoProfile -ExecutionPolicy Bypass -File <файл>`; иначе — напрямую.
+/// Относительный путь приводится к абсолютному. Рабочая папка — папка файла.
+/// На Windows окно консоли не показывается.
 pub fn command_for(path: &Path) -> Command {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = abs.as_path();
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -124,11 +160,6 @@ pub fn command_for(path: &Path) -> Command {
         "py" => {
             let mut c = Command::new("python");
             c.arg(path);
-            c
-        }
-        "cmd" | "bat" => {
-            let mut c = Command::new("cmd");
-            c.arg("/C").arg(path);
             c
         }
         "ps1" => {
@@ -179,6 +210,23 @@ pub fn call_with_env(
     cancel: Option<&AtomicBool>,
     envs: &[(&str, &str)],
 ) -> Result<Value, AdapterError> {
+    let stop = || cancel.is_some_and(|c| c.load(Ordering::SeqCst));
+    call_until(path, method, params, timeout, &stop, envs)
+}
+
+/// Вызов до ответа, таймаута или пока `stop` не вернёт `true` (тогда процесс завершается).
+fn call_until(
+    path: &Path,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+    stop: &dyn Fn() -> bool,
+    envs: &[(&str, &str)],
+) -> Result<Value, AdapterError> {
+    // Отменён ещё до запуска (ждал очереди): процесс не нужен.
+    if stop() {
+        return Err(AdapterError::Cancelled);
+    }
     let mut line =
         json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
     line.push('\n');
@@ -192,18 +240,29 @@ pub fn call_with_env(
         .spawn()
         .map_err(|e| AdapterError::Spawn(e.to_string()))?;
     // Задание живёт до конца вызова; процесс уже завершён к моменту его закрытия.
-    let _job = job::attach(&child);
+    let mut job = job::attach(&child);
 
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(e) = stdin.write_all(line.as_bytes())
-    {
-        log::debug!("адаптер не принял запрос: {e}");
+    if let Some(mut stdin) = child.stdin.take() {
+        // Запись в отдельном потоке: адаптер, который не читает stdin, не должен задержать вызов
+        // мимо таймаута. Закрытие stdin (конец потока) сообщает адаптеру конец запроса.
+        thread::spawn(move || {
+            if let Err(e) = stdin.write_all(line.as_bytes()) {
+                log::debug!("адаптер не принял запрос: {e}");
+            }
+        });
     }
 
     let stderr_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    // сигнал «stderr дочитан» — перед снимком журнала ошибки (см. `stderr_after_exit`)
+    let (stderr_done_tx, stderr_done_rx) = mpsc::channel::<()>();
     if let Some(stderr) = child.stderr.take() {
         let buf = Arc::clone(&stderr_buf);
-        thread::spawn(move || pump_stderr(stderr, &buf));
+        thread::spawn(move || {
+            pump_stderr(stderr, &buf);
+            let _ = stderr_done_tx.send(());
+        });
+    } else {
+        drop(stderr_done_tx);
     }
 
     let (tx, rx) = mpsc::channel::<Option<String>>();
@@ -213,13 +272,13 @@ pub fn call_with_env(
 
     let deadline = Instant::now() + timeout;
     let response = loop {
-        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-            kill_and_reap(&mut child);
+        if stop() {
+            kill_and_reap(&mut child, job.take());
             return Err(AdapterError::Cancelled);
         }
         let now = Instant::now();
         if now >= deadline {
-            kill_and_reap(&mut child);
+            kill_and_reap(&mut child, job.take());
             return Err(AdapterError::Timeout);
         }
         match rx.recv_timeout(POLL.min(deadline - now)) {
@@ -232,21 +291,56 @@ pub fn call_with_env(
     match response {
         Some(text) => {
             if wait_exit(&mut child, EXIT_GRACE).is_none() {
-                kill_and_reap(&mut child);
+                kill_and_reap(&mut child, job.take());
             }
             parse_response(&text)
         }
         None => match wait_exit(&mut child, EXIT_GRACE) {
             Some(status) => Err(AdapterError::Exited {
                 code: status.code(),
-                stderr: snapshot(&stderr_buf),
+                stderr: stderr_after_exit(&stderr_done_rx, &stderr_buf),
             }),
             None => {
-                kill_and_reap(&mut child);
+                kill_and_reap(&mut child, job.take());
                 Err(AdapterError::Timeout)
             }
         },
     }
+}
+
+/// Лимит одной строки stdout: ответ с большим плейлистом длинный, но не бесконечный.
+const MAX_STDOUT_LINE: usize = 16 * 1024 * 1024;
+/// Лимит одной строки stderr: журнал адаптера обрезается, а не копится в памяти.
+const MAX_STDERR_LINE: usize = 64 * 1024;
+/// Сколько ждать дочитывания stderr после выхода адаптера (если внук держит трубу открытой — не дольше).
+const STDERR_GRACE: Duration = Duration::from_millis(500);
+
+/// Читает одну строку (до `\n`) не длиннее `max` байт. Хвост слишком длинной строки отбрасывается,
+/// не удерживаясь в памяти. Возвращает число прочитанных байт и флаг «строка обрезана».
+fn read_line_capped<R: BufRead>(reader: &mut R, out: &mut Vec<u8>, max: usize) -> io::Result<(usize, bool)> {
+    out.clear();
+    let n = (&mut *reader).take(max as u64).read_until(b'\n', out)?;
+    if n < max || out.last() == Some(&b'\n') {
+        return Ok((n, false));
+    }
+    // Строка длиннее лимита: пропускаем остаток до перевода строки.
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            break;
+        }
+        match avail.iter().position(|&b| b == b'\n') {
+            Some(pos) => {
+                reader.consume(pos + 1);
+                break;
+            }
+            None => {
+                let len = avail.len();
+                reader.consume(len);
+            }
+        }
+    }
+    Ok((n, true))
 }
 
 /// Читает stderr адаптера построчно: пишет в лог и сохраняет до [`STDERR_LIMIT`] байт.
@@ -254,9 +348,8 @@ fn pump_stderr(stderr: impl Read, buf: &Mutex<Vec<u8>>) {
     let mut reader = BufReader::new(stderr);
     let mut raw = Vec::new();
     loop {
-        raw.clear();
-        match reader.read_until(b'\n', &mut raw) {
-            Ok(0) | Err(_) => break,
+        match read_line_capped(&mut reader, &mut raw, MAX_STDERR_LINE) {
+            Ok((0, _)) | Err(_) => break,
             Ok(_) => {}
         }
         let text = String::from_utf8_lossy(&raw);
@@ -266,7 +359,14 @@ fn pump_stderr(stderr: impl Read, buf: &Mutex<Vec<u8>>) {
         let mut data = text.as_bytes().to_vec();
         data.push(b'\n');
         let room = STDERR_LIMIT.saturating_sub(saved.len());
-        saved.extend_from_slice(&data[..room.min(data.len())]);
+        let mut end = room.min(data.len());
+        // Не разрезаем многобайтовый символ UTF-8 при обрезке строки.
+        if end < data.len() {
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+        }
+        saved.extend_from_slice(&data[..end]);
     }
 }
 
@@ -275,9 +375,10 @@ fn pump_stdout(stdout: impl Read, tx: &mpsc::Sender<Option<String>>) {
     let mut reader = BufReader::new(stdout);
     let mut raw = Vec::new();
     let found = loop {
-        raw.clear();
-        match reader.read_until(b'\n', &mut raw) {
-            Ok(0) | Err(_) => break None,
+        match read_line_capped(&mut reader, &mut raw, MAX_STDOUT_LINE) {
+            Ok((0, _)) | Err(_) => break None,
+            // Слишком длинная строка не может быть ответом: пропускаем её.
+            Ok((_, true)) => continue,
             Ok(_) => {}
         }
         let text = String::from_utf8_lossy(&raw);
@@ -305,9 +406,18 @@ fn wait_exit(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
     }
 }
 
-fn kill_and_reap(child: &mut Child) {
+fn kill_and_reap<T>(child: &mut Child, job: Option<T>) {
+    // Сначала закрываем задание, чтобы сработал KILL_ON_JOB_CLOSE.
+    drop(job);
     let _ = child.kill();
-    let _ = child.wait();
+    let _ = wait_exit(child, KILL_GRACE);
+}
+
+/// Ждёт дочитывания stderr (не дольше [`STDERR_GRACE`]) и возвращает журнал. Без ожидания поток чтения
+/// мог ещё не записать последние строки адаптера, который только что завершился с ошибкой.
+fn stderr_after_exit(done: &mpsc::Receiver<()>, buf: &Mutex<Vec<u8>>) -> String {
+    let _ = done.recv_timeout(STDERR_GRACE);
+    snapshot(buf)
 }
 
 fn snapshot(buf: &Mutex<Vec<u8>>) -> String {
@@ -375,6 +485,9 @@ pub struct ServiceInfo {
     /// Протокол 1.2: есть ли открытие плейлиста по id или ссылке (`adapter.playlist`).
     #[serde(default)]
     pub playlists: bool,
+    /// Протокол 1.3: есть ли поиск публичных плейлистов (`adapter.search_playlists`).
+    #[serde(default)]
+    pub playlist_search: bool,
 }
 
 fn default_true() -> bool {
@@ -421,6 +534,15 @@ pub struct Resolved {
     pub ext: String,
     /// Размер в байтах, если известен.
     pub size: Option<u64>,
+    /// Протокол 1.4: скачивать `url` запросами Range по столько байт (длинный ответ сервер придерживает).
+    #[serde(default)]
+    pub range_bytes: Option<u64>,
+    /// Протокол 1.4: куски HLS подряд (заголовок и фрагменты) вместо одного файла; `url` — первый из них.
+    #[serde(default)]
+    pub parts: Vec<String>,
+    /// Протокол 1.4: полная длительность для `parts`.
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
 }
 
 /// Состояние входа в аккаунт сервиса.
@@ -466,9 +588,32 @@ pub struct PlaylistDump {
     pub tracks: Vec<AdapterTrack>,
 }
 
+/// Плейлист из поиска плейлистов (`adapter.search_playlists`, протокол 1.3).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct AdapterPlaylist {
+    /// Ссылка на плейлист (нормализована адаптером).
+    pub url: String,
+    /// Название плейлиста.
+    pub title: String,
+    /// Владелец: канал или загрузчик.
+    #[serde(default)]
+    pub owner: String,
+    /// Число треков, если известно.
+    #[serde(default)]
+    pub track_count: Option<u32>,
+    /// Ссылка на обложку.
+    #[serde(default)]
+    pub cover: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct TracksEnvelope {
     tracks: Vec<AdapterTrack>,
+}
+
+#[derive(Deserialize)]
+struct PlaylistsEnvelope {
+    playlists: Vec<AdapterPlaylist>,
 }
 
 #[derive(Deserialize)]
@@ -514,6 +659,8 @@ pub struct Adapter {
     max_failures: u32,
     cooldown: Duration,
     envs: Vec<(String, String)>,
+    /// Адаптер удалён: идущие вызовы прерываются, новые не запускаются.
+    closed: AtomicBool,
 }
 
 impl Adapter {
@@ -545,7 +692,13 @@ impl Adapter {
             max_failures,
             cooldown,
             envs,
+            closed: AtomicBool::new(false),
         }
+    }
+
+    /// Прерывает все идущие вызовы (процессы завершаются) и не даёт запускать новые.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
     }
 
     /// Путь к файлу адаптера.
@@ -575,17 +728,47 @@ impl Adapter {
         service: &str,
         query: &str,
         limit: usize,
+        cancel: Option<&AtomicBool>,
     ) -> Result<Vec<AdapterTrack>, AdapterError> {
         let params = json!({"service": service, "query": query, "limit": limit});
-        let v = self.invoke("adapter.search", params, TIMEOUT_DEFAULT, None)?;
+        let v = self.invoke("adapter.search", params, TIMEOUT_SEARCH, cancel)?;
         let envelope: TracksEnvelope = parse_result(v)?;
         Ok(envelope.tracks)
     }
 
+    /// Поиск публичных плейлистов по запросу (`result.playlists`, протокол 1.3).
+    /// Старый адаптер без метода (`-32601`) — пустой список, это не ошибка.
+    pub fn search_playlists(
+        &self,
+        service: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<AdapterPlaylist>, AdapterError> {
+        let params = json!({"service": service, "query": query, "limit": limit});
+        match self.invoke("adapter.search_playlists", params, TIMEOUT_DEFAULT, None) {
+            Ok(v) => {
+                let envelope: PlaylistsEnvelope = parse_result(v)?;
+                Ok(envelope.playlists)
+            }
+            Err(e) if e.is_unsupported() => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Прямая ссылка на звук или файл для трека. Проверяет `url`/`file` и `ext`.
-    pub fn resolve(&self, service: &str, id: &str) -> Result<Resolved, AdapterError> {
-        let params = json!({"service": service, "id": id});
-        let v = self.invoke("adapter.resolve", params, TIMEOUT_RESOLVE, None)?;
+    /// `direct` (протокол 1.4) — просьба отдать ссылку, а не скачивать файл: музыка начнётся раньше.
+    pub fn resolve(
+        &self,
+        service: &str,
+        id: &str,
+        direct: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Resolved, AdapterError> {
+        let mut params = json!({"service": service, "id": id});
+        if direct {
+            params["direct"] = json!(true);
+        }
+        let v = self.invoke("adapter.resolve", params, TIMEOUT_RESOLVE, cancel)?;
         let resolved: Resolved = parse_result(v)?;
         match &resolved.file {
             Some(f) if !std::path::Path::new(f).is_absolute() => {
@@ -596,6 +779,9 @@ impl Adapter {
                 return Err(AdapterError::BadResponse("ссылка на звук не http(s)".to_owned()));
             }
             None => {}
+        }
+        if resolved.parts.iter().any(|u| !(u.starts_with("http://") || u.starts_with("https://"))) {
+            return Err(AdapterError::BadResponse("кусок звука не http(s)".to_owned()));
         }
         if !valid_ext(&resolved.ext) {
             return Err(AdapterError::BadResponse(format!(
@@ -657,9 +843,14 @@ impl Adapter {
     }
 
     /// Плейлист по id коллекции или по ссылке пользователя (протокол 1.2).
-    pub fn playlist(&self, service: &str, id_or_url: &str) -> Result<PlaylistDump, AdapterError> {
+    pub fn playlist(
+        &self,
+        service: &str,
+        id_or_url: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<PlaylistDump, AdapterError> {
         let params = json!({"service": service, "id_or_url": id_or_url});
-        let v = self.invoke("adapter.playlist", params, TIMEOUT_PLAYLIST, None)?;
+        let v = self.invoke("adapter.playlist", params, TIMEOUT_PLAYLIST, cancel)?;
         parse_result(v)
     }
 
@@ -683,7 +874,8 @@ impl Adapter {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        let result = call_with_env(&self.path, method, params, timeout, cancel, &envs);
+        let stop = || self.closed.load(Ordering::SeqCst) || cancel.is_some_and(|c| c.load(Ordering::SeqCst));
+        let result = call_until(&self.path, method, params, timeout, &stop, &envs);
         self.record(&result);
         result
     }
@@ -706,8 +898,9 @@ impl Adapter {
         let mut b = lock(&self.breaker);
         match result {
             Ok(_) => b.failures = 0,
-            // «Нужен вход», «не поддерживается» и отмена — не сбои адаптера.
-            Err(e) if e.needs_login() || e.is_unsupported() || matches!(e, AdapterError::Cancelled) => {}
+            // Отказ по самому запросу (нужен вход, не найдено, 403, неверная ссылка) и отмена — не сбои
+            // адаптера: несколько закрытых треков подряд не должны отключать все его сервисы.
+            Err(e) if e.is_request_refusal() || matches!(e, AdapterError::Cancelled) => {}
             Err(_) => {
                 b.failures += 1;
                 if b.failures >= self.max_failures {
@@ -716,5 +909,74 @@ impl Adapter {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capped_line_drops_overlong_tail_and_keeps_next_line() {
+        // Маленький буфер проверяет цикл пропуска хвоста через fill_buf.
+        let mut data = vec![b'x'; 1000];
+        data.extend_from_slice(b"\n{\"ok\":1}\n");
+        let mut reader = BufReader::with_capacity(8, &data[..]);
+        let mut raw = Vec::new();
+        assert_eq!(read_line_capped(&mut reader, &mut raw, 10).unwrap(), (10, true));
+        assert_eq!(read_line_capped(&mut reader, &mut raw, 10).unwrap(), (9, false));
+        assert_eq!(raw, b"{\"ok\":1}\n");
+        assert_eq!(read_line_capped(&mut reader, &mut raw, 10).unwrap(), (0, false));
+    }
+
+    #[test]
+    fn capped_line_without_newline_reads_at_most_limit() {
+        // Поток без перевода строки не должен удерживаться в памяти целиком.
+        let data = vec![b'y'; 5000];
+        let mut reader = BufReader::with_capacity(16, &data[..]);
+        let mut raw = Vec::new();
+        assert_eq!(read_line_capped(&mut reader, &mut raw, 100).unwrap(), (100, true));
+        assert!(raw.len() <= 100);
+    }
+
+    #[test]
+    fn stderr_is_read_before_exit_snapshot() {
+        // Адаптер пишет в stderr с задержкой и сразу выходит: журнал ошибки должен дождаться этих строк.
+        struct Slow(Option<&'static [u8]>);
+        impl Read for Slow {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                thread::sleep(Duration::from_millis(50));
+                match self.0.take() {
+                    Some(data) => {
+                        buf[..data.len()].copy_from_slice(data);
+                        Ok(data.len())
+                    }
+                    None => Ok(0),
+                }
+            }
+        }
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let writer = Arc::clone(&buf);
+        thread::spawn(move || {
+            pump_stderr(Slow(Some(b"boom\n")), &writer);
+            let _ = done_tx.send(());
+        });
+        assert!(stderr_after_exit(&done_rx, &buf).contains("boom"));
+    }
+
+    #[test]
+    fn pump_stderr_truncates_on_char_boundary() {
+        // Нечётная длина строки из двухбайтовой кириллицы: на границе STDERR_LIMIT байт
+        // следующая буква не должна быть разрезана пополам.
+        let mut input = vec![b'a'];
+        input.extend_from_slice("я".repeat(STDERR_LIMIT).as_bytes());
+        input.push(b'\n');
+        let buf = Mutex::new(Vec::<u8>::new());
+        pump_stderr(&input[..], &buf);
+        let saved = lock(&buf);
+        assert!(saved.len() <= STDERR_LIMIT);
+        let text = std::str::from_utf8(&saved).expect("stderr должен оставаться валидным UTF-8");
+        assert_eq!(text.len(), STDERR_LIMIT - 1);
     }
 }

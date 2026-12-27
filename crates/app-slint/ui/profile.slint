@@ -1,0 +1,761 @@
+// Страница «Профиль» (page 18): кто слушает и что. Состав, порядок и подсчёт — как в приложении для Android.
+// Данные считает ядро, подписи и модели — presenter/profile.rs (глобал ProfileInfo). Без входа — форма входа.
+
+import { AccountAvatar, AccountPanel } from "account.slint";
+import { Button, Cover, CoverAsk, DirectScrollView, FormField, Icon, IconButton, PageBg } from "base.slint";
+import { Icons } from "icons.slint";
+import { Dock, Fonts, Layout, Motion, Palette, Type } from "theme.slint";
+import { ProfileArtistData, ProfileDayData, ProfileTrackData } from "types.slint";
+
+export global ProfileInfo {
+    // расчёт пришёл; до первого ответа и после выхода — false
+    in property <bool> ready: false;
+    // ни одного прослушивания: только цифры
+    in property <bool> empty: true;
+    // часы или, пока меньше часа, минуты
+    in property <bool> in-hours: true;
+    in property <string> listened;
+    in property <string> plays;
+    in property <string> likes;
+    in property <string> since;
+    in property <string> week;
+    // топы за 30 дней, иначе за всё время
+    in property <bool> recent: true;
+    in property <[ProfileDayData]> days;
+    in property <[ProfileArtistData]> artists;
+    in property <[ProfileTrackData]> tracks;
+    callback opened();
+    callback play(int);
+    callback request-cover(int, int);   // 0 — исполнитель, 1 — песня; номер
+}
+
+// Блок страницы: проявляется и поднимается на место, следующий — чуть позже.
+component Block inherits Rectangle {
+    in property <int> order: 0;
+    out property <bool> shown: false;
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.shown = true;
+        }
+    }
+    Rectangle {
+        x: 0;
+        y: root.shown ? 0px : Motion.rise-offset;
+        width: parent.width;
+        height: parent.height;
+        opacity: root.shown ? 1 : 0;
+        animate y { delay: Motion.section(root.order); duration: Motion.slide; easing: spring(0); }
+        animate opacity { delay: Motion.section(root.order); duration: Motion.enter; easing: ease-out-quad; }
+        @children
+    }
+}
+
+component Figure inherits VerticalLayout {
+    in property <string> value;
+    in property <string> label;
+    horizontal-stretch: 1;
+    // одинаковая ширина колонок при разных подписях
+    preferred-width: 0px;
+    spacing: 2px;
+    Text {
+        text: root.value;
+        color: Palette.text;
+        font-size: Type.h2;
+        font-weight: Type.semibold;
+        letter-spacing: Type.track-title;
+        horizontal-alignment: center;
+        overflow: elide;
+        accessible-label: root.label + ": " + root.value;
+    }
+    Text {
+        text: root.label;
+        color: Palette.secondary;
+        font-size: Type.cap;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Заголовок блока; справа — за какой период.
+component BlockHead inherits HorizontalLayout {
+    in property <string> title;
+    height: 32px;
+    Text {
+        horizontal-stretch: 1;
+        text: root.title;
+        color: Palette.text;
+        font-size: Type.tagline;
+        font-weight: Type.semibold;
+        letter-spacing: Type.track-title;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        text: ProfileInfo.recent ? @tr("За 30 дней") : @tr("Всё время");
+        color: Palette.secondary;
+        font-size: Type.cap;
+        vertical-alignment: center;
+    }
+}
+
+component ArtistTile inherits Rectangle {
+    in property <int> index;
+    in property <ProfileArtistData> data;
+    callback clicked();
+    width: 112px;
+    height: 164px;
+    accessible-role: button;
+    accessible-label: root.data.name + ", " + root.data.plays;
+    accessible-action-default => { root.clicked(); }
+    CoverAsk {
+        index: root.index;
+        ask(i) => { ProfileInfo.request-cover(0, i); }
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        x: 0;
+        y: area.has-hover ? 4px - Motion.lift : 4px;
+        animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+        width: 112px;
+        height: 112px;
+        Cover {
+            width: parent.width;
+            height: parent.height;
+            radius: 56px;
+            icon-size: 32px;
+            source: root.data.cover;
+            has-image: root.data.has-cover;
+        }
+        Rectangle {
+            border-radius: 56px;
+            border-width: 2px;
+            border-color: area.has-hover ? Palette.accent : Palette.accent.transparentize(1);
+            animate border-color { duration: Motion.hover; easing: ease-out-quad; }
+        }
+    }
+    Text {
+        y: 124px;
+        width: parent.width;
+        height: 20px;
+        text: root.data.name;
+        font-family: Fonts.meta;
+        color: Palette.text;
+        font-size: Type.body;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        y: 144px;
+        width: parent.width;
+        height: 18px;
+        text: root.data.plays;
+        color: Palette.secondary;
+        font-size: Type.cap;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component SongRow inherits Rectangle {
+    in property <int> index;
+    in property <ProfileTrackData> data;
+    callback clicked();
+    height: 56px;
+    border-radius: Layout.radius-m;
+    background: area.has-hover ? Palette.glass-hover : transparent;
+    animate background { duration: Motion.hover; easing: ease-out-quad; }
+    accessible-role: button;
+    accessible-label: root.data.title + " — " + root.data.artist;
+    accessible-action-default => { root.clicked(); }
+    CoverAsk {
+        index: root.index;
+        ask(i) => { ProfileInfo.request-cover(1, i); }
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: Layout.space-sm;
+        padding-right: Layout.space-sm;
+        spacing: Layout.space-sm;
+        VerticalLayout {
+            alignment: center;
+            Cover {
+                width: 40px;
+                height: 40px;
+                radius: 6px;
+                icon-size: 16px;
+                source: root.data.cover;
+                has-image: root.data.has-cover;
+                play-over: area.has-hover;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.data.title;
+                font-family: Fonts.meta;
+                color: Palette.text;
+                font-size: Type.body;
+                overflow: elide;
+            }
+            Text {
+                text: root.data.artist;
+                font-family: Fonts.meta;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: root.data.plays;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component ProfileScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
+    in property <string> acc-email;
+    // чем вошли: 0 — Google, 1 — GitHub, 2 — почта и пароль, −1 — неизвестно
+    in property <int> acc-provider: -1;
+    in property <string> acc-display-name;
+    in property <string> acc-initial;
+    in property <image> acc-avatar;
+    in property <bool> acc-has-avatar: false;
+    in property <bool> acc-busy: false;
+    in property <bool> acc-waiting-browser: false;
+    in property <string> acc-status-text;
+    in property <bool> acc-error: false;
+    in property <string> acc-sync-text;
+    in property <bool> acc-sync-busy: false;
+    in property <bool> acc-sync-error: false;
+    callback sign-in-with(int);
+    callback cancel-sign-in();
+    callback sign-in(string, string);
+    callback sign-up(string, string);
+    callback reset(string);
+    callback sign-out();
+    callback sync-now();
+    callback pick-avatar();
+    callback set-name(string);
+    // полная статистика за неделю
+    callback open-week();
+    callback open-artist(string);
+    // вернуть клавиши программе после окна выхода и правки имени
+    callback refocus();
+
+    clip: true;
+    init => { ProfileInfo.opened(); }
+
+    property <bool> signed-in: root.acc-email != "";
+    property <bool> renaming: false;
+    property <bool> confirm-open: false;
+    changed signed-in => {
+        root.renaming = false;
+        root.confirm-open = false;
+        ProfileInfo.opened();
+    }
+
+    property <length> pad: Math.max(Layout.page-pad, (root.width - 1232px) / 2);
+    property <length> inner-w: root.width - 2 * root.pad;
+    // цифры и неделя рядом
+    property <bool> wide: root.inner-w >= 840px;
+    property <length> head-h: 64px;
+    property <length> hero-top: 24px;
+    // аватарка 112, зазор 4, кольцо 2
+    property <length> ring: 124px;
+    property <length> card-h: 200px;
+    property <length> totals-h: ProfileInfo.since == "" ? 88px : 124px;
+
+    function rename-done(name: string) {
+        root.renaming = false;
+        if (name != root.acc-display-name) {
+            root.set-name(name);
+        }
+        root.refocus();
+    }
+
+    DirectScrollView {
+        width: root.width;
+        height: root.height;
+        changed content-y => { Motion.scroll-tick += 1; }
+        horizontal-scrollbar-policy: always-off;
+        content-width: root.width;
+        content-height: Math.max(root.height, column.preferred-height);
+
+        // Свечение за аватаркой — отдельно от проявляющегося блока: слой с opacity обрезал бы его по своему краю.
+        // Радиус градиента circle — до угла квадрата, поэтому край круга приходится на 1/√2.
+        if root.signed-in : glow := Rectangle {
+            property <bool> lit: false;
+            property <float> power: self.lit ? 0.26 : 0;
+            animate power { duration: Motion.slide; easing: ease-out-quad; }
+            Timer {
+                interval: 16ms;
+                running: true;
+                triggered => {
+                    self.running = false;
+                    glow.lit = true;
+                }
+            }
+            width: root.ring * 2.3;
+            height: self.width;
+            x: (root.width - self.width) / 2;
+            y: root.head-h + root.hero-top + root.ring / 2 - self.height / 2;
+            background: @radial-gradient(circle, Palette.accent.with-alpha(self.power) 0%, Palette.accent.with-alpha(0) 70.7%);
+        }
+
+        column := VerticalLayout {
+            x: 0;
+            y: 0;
+            width: root.width;
+            alignment: start;
+            padding-left: root.pad;
+            padding-right: root.pad;
+            padding-bottom: Dock.inset + Layout.space-lg;
+            spacing: Layout.space-lg;
+
+            VerticalLayout {
+                Rectangle {
+                    height: root.head-h;
+                    Text {
+                        text: @tr("Профиль");
+                        color: Palette.text;
+                        font-size: Type.h2;
+                        font-weight: Type.semibold;
+                        letter-spacing: Type.track-title;
+                    }
+                    if root.signed-in : IconButton {
+                        x: parent.width - self.width;
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.log-out;
+                        label: @tr("Выйти на этом устройстве");
+                        enabled: !root.acc-busy;
+                        clicked => { root.confirm-open = true; }
+                    }
+                }
+
+                // ----- кто это
+                if root.signed-in : Block {
+                    height: hero.preferred-height;
+                    hero := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        padding-top: root.hero-top;
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: root.ring;
+                                height: root.ring;
+                                border-radius: root.ring / 2;
+                                border-width: 2px;
+                                border-color: Palette.accent;
+                                accessible-role: button;
+                                accessible-label: @tr("Сменить аватарку");
+                                accessible-action-default => {
+                                    if (!root.acc-busy) {
+                                        root.pick-avatar();
+                                    }
+                                }
+                                AccountAvatar {
+                                    x: 6px;
+                                    y: 6px;
+                                    size: 112px;
+                                    width: 112px;
+                                    height: 112px;
+                                    initial: root.acc-initial;
+                                    avatar: root.acc-avatar;
+                                    has-avatar: root.acc-has-avatar;
+                                }
+                                // при наведении аватарка темнеет и показывает карандаш
+                                Rectangle {
+                                    width: 112px;
+                                    height: 112px;
+                                    border-radius: 56px;
+                                    background: #00000080;
+                                    opacity: avatar-area.has-hover && !root.acc-busy ? 1 : 0;
+                                    animate opacity { duration: Motion.hover; easing: ease-out-quad; }
+                                    Icon {
+                                        width: 24px;
+                                        height: 24px;
+                                        size: 24px;
+                                        source: Icons.pencil;
+                                        colorize: #FFFFFF;
+                                    }
+                                }
+                                avatar-area := TouchArea {
+                                    enabled: !root.acc-busy;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.pick-avatar(); }
+                                }
+                            }
+                        }
+                        Rectangle { height: Layout.space-md; }
+                        if !root.renaming : HorizontalLayout {
+                            height: 44px;
+                            alignment: center;
+                            spacing: Layout.space-xs;
+                            // пара к карандашу: имя стоит ровно по центру
+                            Rectangle { width: Layout.control-h; }
+                            Text {
+                                max-width: root.inner-w - 2 * (Layout.control-h + Layout.space-xs);
+                                text: root.acc-display-name != "" ? root.acc-display-name : root.acc-email;
+                                font-family: Fonts.meta;
+                                color: Palette.text;
+                                font-size: Type.h1;
+                                font-weight: Type.semibold;
+                                letter-spacing: Type.track-display;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: Icons.pencil;
+                                    icon-size: 16px;
+                                    label: @tr("Изменить имя");
+                                    enabled: !root.acc-busy;
+                                    clicked => { root.renaming = true; }
+                                }
+                            }
+                        }
+                        if root.renaming : HorizontalLayout {
+                            height: 44px;
+                            alignment: center;
+                            spacing: Layout.space-xs;
+                            name-field := FormField {
+                                width: 240px;
+                                placeholder: @tr("Имя");
+                                init => { self.text = root.acc-display-name; }
+                                accepted => { root.rename-done(self.text); }
+                            }
+                            Button {
+                                text: @tr("Сохранить");
+                                kind: 0;
+                                enabled: !root.acc-busy;
+                                clicked => { root.rename-done(name-field.text); }
+                            }
+                            Button {
+                                text: @tr("Отмена");
+                                kind: 1;
+                                clicked => { root.rename-done(root.acc-display-name); }
+                            }
+                        }
+                        if root.acc-provider >= 0 : HorizontalLayout {
+                            height: 24px;
+                            alignment: center;
+                            spacing: Layout.space-xs;
+                            Icon {
+                                size: 18px;
+                                source: root.acc-provider == 0 ? Icons.brand-google : root.acc-provider == 1 ? Icons.brand-github : Icons.mail;
+                            }
+                            Text {
+                                text: root.acc-provider == 0 ? @tr("Вход через Google") : root.acc-provider == 1 ? @tr("Вход через GitHub") : @tr("Вход по почте");
+                                color: Palette.secondary;
+                                font-size: Type.body;
+                                vertical-alignment: center;
+                            }
+                        }
+                        // итог действия с аккаунтом и ошибка обмена — только когда есть что сказать
+                        if root.acc-status-text != "" : Text {
+                            text: root.acc-status-text;
+                            color: root.acc-error ? Palette.error : Palette.secondary;
+                            font-size: Type.cap;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        if root.acc-sync-error : HorizontalLayout {
+                            padding-top: Layout.space-xs;
+                            alignment: center;
+                            spacing: Layout.space-xs;
+                            Text {
+                                max-width: root.inner-w - 160px;
+                                text: root.acc-sync-text;
+                                color: Palette.error;
+                                font-size: Type.cap;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Button {
+                                text: @tr("Повторить");
+                                kind: 1;
+                                enabled: !root.acc-sync-busy;
+                                clicked => { root.sync-now(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ----- вход
+            if !root.signed-in : HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Math.min(480px, root.inner-w);
+                    height: login.preferred-height;
+                    border-radius: Layout.radius-l;
+                    background: Palette.glass-card;
+                    login := VerticalLayout {
+                        width: parent.width;
+                        AccountPanel {
+                            height: self.preferred-height;
+                            acc-busy: root.acc-busy;
+                            acc-waiting-browser: root.acc-waiting-browser;
+                            acc-status-text: root.acc-status-text;
+                            acc-error: root.acc-error;
+                            sign-in-with(p) => { root.sign-in-with(p); }
+                            cancel-sign-in => { root.cancel-sign-in(); }
+                            sign-in(e, p) => { root.sign-in(e, p); }
+                            sign-up(e, p) => { root.sign-up(e, p); }
+                            reset(e) => { root.reset(e); }
+                        }
+                    }
+                }
+            }
+
+            // ----- цифры и последние 7 дней
+            if root.signed-in && ProfileInfo.ready : Rectangle {
+                property <bool> pair: root.wide && !ProfileInfo.empty;
+                property <length> col-w: self.pair ? (self.width - Layout.space-md) / 2 : self.width;
+                height: self.pair ? root.card-h : ProfileInfo.empty ? root.totals-h : root.totals-h + Layout.space-md + root.card-h;
+                Block {
+                    x: 0;
+                    y: 0;
+                    width: parent.col-w;
+                    height: parent.pair ? root.card-h : root.totals-h;
+                    order: 1;
+                    Rectangle {
+                        background: Palette.glass-card;
+                        border-radius: Layout.radius-l;
+                        VerticalLayout {
+                            alignment: center;
+                            padding-left: Layout.space-xs;
+                            padding-right: Layout.space-xs;
+                            spacing: Layout.space-md;
+                            HorizontalLayout {
+                                Figure {
+                                    value: ProfileInfo.listened;
+                                    label: ProfileInfo.in-hours ? @tr("Часы музыки") : @tr("Минуты музыки");
+                                }
+                                Figure {
+                                    value: ProfileInfo.plays;
+                                    label: @tr("Прослушивания");
+                                }
+                                Figure {
+                                    value: ProfileInfo.likes;
+                                    label: @tr("Лайки");
+                                }
+                            }
+                            if ProfileInfo.since != "" : Text {
+                                text: ProfileInfo.since;
+                                color: Palette.secondary;
+                                font-size: Type.cap;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+                if !ProfileInfo.empty : Block {
+                    x: parent.pair ? parent.col-w + Layout.space-md : 0px;
+                    y: parent.pair ? 0px : root.totals-h + Layout.space-md;
+                    width: parent.col-w;
+                    height: root.card-h;
+                    order: 2;
+                    Rectangle {
+                        background: week-area.has-hover ? Palette.glass-card-hover : Palette.glass-card;
+                        animate background { duration: Motion.hover; easing: ease-out-quad; }
+                        border-radius: Layout.radius-l;
+                        accessible-role: button;
+                        accessible-label: @tr("Последние 7 дней") + ", " + ProfileInfo.week;
+                        accessible-action-default => { root.open-week(); }
+                        week-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-week(); }
+                        }
+                        VerticalLayout {
+                            padding: Layout.space-md;
+                            alignment: space-between;
+                            HorizontalLayout {
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Text {
+                                        text: @tr("Последние 7 дней");
+                                        color: Palette.secondary;
+                                        font-size: Type.cap;
+                                    }
+                                    Text {
+                                        text: ProfileInfo.week;
+                                        color: Palette.text;
+                                        font-size: Type.h3;
+                                        font-weight: Type.semibold;
+                                        letter-spacing: Type.track-title;
+                                    }
+                                }
+                                Icon { source: Icons.chevron-right; }
+                            }
+                            HorizontalLayout {
+                                spacing: Layout.space-xs;
+                                for d[i] in ProfileInfo.days : VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    spacing: Layout.space-xs;
+                                    Rectangle {
+                                        height: 72px;
+                                        Rectangle {
+                                            y: parent.height - self.height;
+                                            height: d.ratio == 0 ? 4px : Math.max(8px, 72px * d.ratio);
+                                            border-radius: Math.min(Layout.radius-s, self.height / 2);
+                                            background: d.ratio == 0 ? Palette.rule : i == 6 ? Palette.accent : Palette.accent.with-alpha(0.45);
+                                        }
+                                    }
+                                    Text {
+                                        text: d.label;
+                                        color: i == 6 ? Palette.accent : Palette.secondary;
+                                        font-size: Type.cap;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.signed-in && ProfileInfo.ready && ProfileInfo.artists.length > 0 : Block {
+                height: 32px + Layout.space-xs + 164px;
+                order: 3;
+                BlockHead {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    title: @tr("Любимые исполнители");
+                }
+                Flickable {
+                    x: 0;
+                    y: 32px + Layout.space-xs;
+                    width: parent.width;
+                    height: 164px;
+                    content-width: Math.max(self.width, ProfileInfo.artists.length * 124px - 12px);
+                    interactive: self.content-width > self.width;
+                    for a[i] in ProfileInfo.artists : ArtistTile {
+                        x: i * 124px;
+                        y: 0;
+                        index: i;
+                        data: a;
+                        clicked => { root.open-artist(a.name); }
+                    }
+                }
+            }
+
+            if root.signed-in && ProfileInfo.ready && ProfileInfo.tracks.length > 0 : Block {
+                height: 32px + Layout.space-xs + ProfileInfo.tracks.length * 56px;
+                order: 4;
+                BlockHead {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    title: @tr("Любимые песни");
+                }
+                // подсветка строк выступает на 12 px: обложки стоят на поле страницы
+                for t[i] in ProfileInfo.tracks : SongRow {
+                    x: -Layout.space-sm;
+                    y: 32px + Layout.space-xs + i * 56px;
+                    width: parent.width + 2 * Layout.space-sm;
+                    index: i;
+                    data: t;
+                    clicked => { ProfileInfo.play(i); }
+                }
+            }
+        }
+    }
+
+    // ----- «Выйти из аккаунта на этом устройстве?»
+    if root.confirm-open : confirm := FocusScope {
+        property <bool> shown: false;
+        width: root.width;
+        height: root.height;
+        init => { self.focus(); }
+        Timer {
+            interval: 16ms;
+            running: true;
+            triggered => {
+                self.running = false;
+                confirm.shown = true;
+            }
+        }
+        function close() {
+            root.confirm-open = false;
+            root.refocus();
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                self.close();
+            }
+            // остальные клавиши под окном не работают
+            return accept;
+        }
+        TouchArea { clicked => { confirm.close(); } }
+        Rectangle {
+            width: Math.min(440px, root.width - 32px);
+            height: 152px;
+            y: (parent.height - self.height) / 2 + (confirm.shown ? 0px : 2 * Motion.pop-offset);
+            animate y { duration: Motion.pop-open; easing: spring(0); }
+            opacity: confirm.shown ? 1 : 0;
+            animate opacity { duration: Motion.pop-fade; easing: ease-out-quad; }
+            background: Palette.surface;
+            border-width: 1px;
+            border-color: Palette.hairline;
+            border-radius: Layout.radius-l;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: #00000026;
+            TouchArea { }
+            VerticalLayout {
+                padding: Layout.space-lg;
+                spacing: Layout.space-md;
+                Text {
+                    vertical-stretch: 1;
+                    text: @tr("Выйти из аккаунта на этом устройстве?");
+                    color: Palette.text;
+                    font-size: Type.h3;
+                    font-weight: Type.semibold;
+                    letter-spacing: Type.track-title;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Layout.space-xs;
+                    Button {
+                        text: @tr("Отмена");
+                        kind: 1;
+                        clicked => { confirm.close(); }
+                    }
+                    Button {
+                        text: @tr("Аккаунт" => "Выйти");
+                        kind: 0;
+                        danger: true;
+                        clicked => {
+                            confirm.close();
+                            root.sign-out();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

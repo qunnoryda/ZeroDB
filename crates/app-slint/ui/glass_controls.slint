@@ -1,0 +1,112 @@
+// Стеклянные элементы управления для стиля «Liquid Glass». Образец — Segmented Control из Liquid Glass UI
+// (Tabs): капсула-дорожка, по ней едет пилюля выбранного сегмента. В покое пилюля плотная (белая в светлой теме,
+// #404040 в тёмной); в пути становится прозрачной линзой и едет пружиной, на месте садится и снова плотнеет.
+
+
+// Сегментированный контрол: items — подписи, selected — номер выбранного (0…n−1), picked(i) — щелчок по сегменту.
+// Выбор меняет вызывающий код в picked (как у Chip), поэтому selected остаётся привязанным к его состоянию.
+// Ширина сегментов равная: ширина контрола делится на число пунктов (задаёт вызывающий код).
+import { KeyFocus } from "base.slint";
+import { Glassy, Motion, Palette, Type } from "theme.slint";
+export component GlassSegmented inherits Rectangle {
+    in property <[string]> items;
+    in-out property <int> selected: 0;
+    callback picked(int);
+
+    property <length> pad: 3px;
+    property <int> count: root.items.length;
+    property <length> seg-w: (root.width - 2 * root.pad) / Math.max(1, root.count);
+
+    height: 36px;
+    border-radius: 18px;
+    background: Glassy.track;
+    border-width: 1px;
+    border-color: Glassy.track-rim;
+
+    // первая раскладка — без пружины
+    property <bool> ready: false;
+    Timer {
+        interval: 60ms;
+        running: !root.ready;
+        triggered => { root.ready = true; }
+    }
+
+    property <length> goal-x: root.pad + root.seg-w * root.selected;
+    property <length> pill-x: root.goal-x;
+    property <length> pill-w: root.seg-w;
+    animate pill-x, pill-w {
+        duration: !root.ready ? 0ms : Motion.glass-slide;
+        easing: spring(0.25);
+    }
+    // пилюля в пути — линза; Math.abs по расстоянию до цели, как у GlassTabs
+    property <bool> traveling: Math.abs(root.pill-x - root.goal-x) > root.seg-w * 0.06;
+
+    // клавиатура: стрелки влево/вправо переключают сегмент (FocusScope объявлен до TouchArea, как в остальных кнопках)
+    keys := KeyFocus {
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow && root.selected > 0) {
+                root.picked(root.selected - 1);
+                return accept;
+            }
+            if (event.text == Key.RightArrow && root.selected < root.count - 1) {
+                root.picked(root.selected + 1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Rectangle {
+        x: root.pill-x;
+        y: root.pad;
+        width: root.pill-w;
+        height: root.height - 2 * root.pad;
+        border-radius: self.height / 2;
+        background: root.traveling ? Glassy.lens.with-alpha(Glassy.lens-alpha) : (Palette.dark ? #404040 : #FFFFFF);
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
+        border-width: 1px;
+        border-color: root.traveling ? Glassy.lens-rim.with-alpha(Glassy.lens-rim-alpha) : transparent;
+        animate border-color { duration: Motion.hover; easing: ease-out-quad; }
+    }
+
+    for label[i] in root.items : seg := Rectangle {
+        property <bool> chosen: root.selected == i;
+        property <bool> lit: ta.has-hover || (self.chosen && !root.traveling);
+        x: root.pad + root.seg-w * i;
+        y: root.pad;
+        width: root.seg-w;
+        height: root.height - 2 * root.pad;
+        accessible-role: tab;
+        accessible-label: label;
+        accessible-item-selected: self.chosen;
+        accessible-action-default => { root.picked(i); }
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: label;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-size: Type.cap;
+            font-weight: seg.chosen ? Type.semibold : Type.regular;
+            letter-spacing: Type.track-body;
+            color: seg.lit ? Palette.text : Palette.secondary;
+            animate color { duration: Motion.hover; }
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.picked(i); }
+        }
+    }
+
+    // кольцо фокуса, как у стеклянных кнопок: 2 px accent с зазором; только при фокусе с клавиатуры
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: self.height / 2;
+        border-width: 2px;
+        border-color: Palette.accent;
+        visible: keys.ring;
+    }
+}

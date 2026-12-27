@@ -13,6 +13,8 @@ pub const USER_AGENT: &str = concat!(
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(15);
+/// Недокументированный сервис ждём недолго: музыка не должна из-за него стоять.
+const POST_TIMEOUT: Duration = Duration::from_secs(7);
 /// Retries after the first attempt on 429/503 (so at most 3 requests total).
 const MAX_RETRIES: u32 = 2;
 /// Upper bound for a server-provided Retry-After, so one reply cannot stall us for hours.
@@ -32,6 +34,8 @@ pub enum Service {
     NetEase,
     /// lyrics.ovh: текст по исполнителю и названию.
     LyricsOvh,
+    /// YouTube Music: поиск песни, радио песни и обложки с серверов Google.
+    YtMusic,
     /// Cover images from URLs returned by Deezer and iTunes (CDN hosts).
     Image,
 }
@@ -46,6 +50,7 @@ struct Inner {
     genius: RateLimiter,
     netease: RateLimiter,
     lyrics_ovh: RateLimiter,
+    ytmusic: RateLimiter,
     image: RateLimiter,
 }
 
@@ -71,12 +76,14 @@ impl Http {
                 agent: ureq::Agent::new_with_config(config),
                 musicbrainz: RateLimiter::new(1, Duration::from_secs(1)),
                 cover_art: RateLimiter::new(2, Duration::from_secs(1)),
-                deezer: RateLimiter::new(50, Duration::from_secs(5)),
+                // Предел Deezer — 50 за 5 с, сверх него приходит ошибка с кодом 200. Запас — на запросы адаптера.
+                deezer: RateLimiter::new(40, Duration::from_secs(5)),
                 itunes: RateLimiter::new(20, Duration::from_secs(60)),
                 lrclib: RateLimiter::new(2, Duration::from_secs(1)),
                 genius: RateLimiter::new(1, Duration::from_secs(1)),
                 netease: RateLimiter::new(2, Duration::from_secs(1)),
                 lyrics_ovh: RateLimiter::new(2, Duration::from_secs(1)),
+                ytmusic: RateLimiter::new(10, Duration::from_secs(1)),
                 image: RateLimiter::new(4, Duration::from_secs(1)),
             }),
         }
@@ -92,6 +99,7 @@ impl Http {
             Service::Genius => &self.inner.genius,
             Service::NetEase => &self.inner.netease,
             Service::LyricsOvh => &self.inner.lyrics_ovh,
+            Service::YtMusic => &self.inner.ytmusic,
             Service::Image => &self.inner.image,
         }
     }
@@ -142,6 +150,25 @@ impl Http {
                 }
                 s => return Err(MetaError::Status(s)),
             }
+        }
+    }
+
+    /// POST с телом JSON от имени страницы `origin`; ответ — текст. Повторов нет: зовущий обходится без ответа.
+    pub(crate) fn post_json(&self, svc: Service, url: &str, origin: &str, body: &str) -> Result<String> {
+        self.limiter(svc).acquire();
+        let mut resp = self
+            .inner
+            .agent
+            .post(url)
+            .header("Content-Type", "application/json")
+            .header("Origin", origin)
+            .config()
+            .timeout_global(Some(POST_TIMEOUT))
+            .build()
+            .send(body)?;
+        match resp.status().as_u16() {
+            200..=299 => Ok(String::from_utf8_lossy(&resp.body_mut().read_to_vec()?).into_owned()),
+            s => Err(MetaError::Status(s)),
         }
     }
 

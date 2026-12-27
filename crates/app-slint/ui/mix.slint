@@ -1,0 +1,501 @@
+// Миксы: карточка на «Главной» и страница микса (17). Состояние и обработчики — в Rust (presenter/mixes.rs);
+// глобальный объект, как SmartActions.
+//
+// Знак микса — четыре столбика, как у индикатора уровня: каждый столбик — окно в обложку. У плейлистов — мозаика,
+// у альбомов — квадрат, поэтому микс узнаётся сразу. При наведении столбики меняют высоту и открывают другую часть картинки.
+
+import { Button, CoverAsk, IconButton, KeyFocus, PageBg, Scroll } from "base.slint";
+import { Icons } from "icons.slint";
+import { TrackMenu, TrackTableHead } from "menus.slint";
+import { Snackbar } from "pl_common.slint";
+import { TrackRow } from "rows.slint";
+import { Dock, Fonts, Layout, Motion, Palette, TrackCols, Type } from "theme.slint";
+import { TrackRowData } from "types.slint";
+import { ListView } from "std-widgets.slint";
+
+// Столбик: какая картинка в нём видна. Одна обложка может занимать несколько соседних столбиков:
+// part — номер столбика внутри обложки, parts — на сколько столбиков она растянута (0 — обложек нет вовсе).
+export struct MixSliceData {
+    cover: image,
+    has-cover: bool,
+    part: int,
+    parts: int,
+    level: float,        // высота 0…1 в покое
+    level-hot: float,    // под курсором
+}
+
+export struct MixCardData {
+    id: string,
+    title: string,
+    subtitle: string,
+    slices: [MixSliceData],
+}
+
+export global MixActions {
+    // «Миксы для вас» на «Главной»
+    in-out property <[MixCardData]> rows;
+    // открытый микс (страница 17); state: 0 — ждём треки, 1 — готово, 2 — ядро не ответило
+    in-out property <int> state: 0;
+    in-out property <string> title;
+    in-out property <string> basis;
+    in-out property <string> meta;
+    in-out property <[MixSliceData]> slices;
+    in-out property <[TrackRowData]> tracks;
+    // «Сохранить как плейлист»: 0 — можно, 1 — сохраняется, 2 — сохранён
+    in-out property <int> save-state: 0;
+
+    callback open(string);
+    callback play(string);
+    callback request-card-covers(int);
+    callback request-page-covers();
+    callback request-track-cover(int);
+    callback play-track(int);
+    callback play-all(bool);
+    callback save();
+}
+
+export component MixArt inherits Rectangle {
+    in property <[MixSliceData]> slices;
+    in property <length> gap: 6px;
+    in property <bool> hot: false;
+    out property <length> bar-w: (root.width - 3 * root.gap) / 4;
+
+    for s[i] in root.slices : bar := Rectangle {
+        property <length> r: Math.min(root.bar-w / 2, Layout.radius-l);
+        x: i * (root.bar-w + root.gap);
+        // растёт только высота, y считается от неё: столбик стоит на нижнем крае
+        y: root.height - self.height;
+        width: root.bar-w;
+        height: root.height * (root.hot && !Motion.reduced ? s.level-hot : s.level);
+        animate height { duration: Motion.bars; easing: spring(0); }
+        border-radius: self.r;
+        // обрезка картинки берёт угловые радиусы (см. Cover)
+        border-top-left-radius: self.r;
+        border-top-right-radius: self.r;
+        border-bottom-left-radius: self.r;
+        border-bottom-right-radius: self.r;
+        clip: true;
+        // без обложек столбики — в цвете акцента, пока картинка грузится — тихая заглушка
+        background: s.has-cover ? transparent : s.parts == 0 ? Palette.accent.with-alpha(0.25 + 0.5 * s.level) : Palette.glass-pressed;
+
+        // картинка неподвижна относительно всего знака, двигается только окно
+        if s.has-cover : Image {
+            x: -s.part * (root.bar-w + root.gap);
+            y: bar.height - root.height;
+            width: s.parts * root.bar-w + (s.parts - 1) * root.gap;
+            height: root.height;
+            source: s.cover;
+            image-fit: cover;
+        }
+    }
+}
+
+// Карточка микса 204 px: столбики, название, исполнители. Кнопка «Играть» появляется внизу последнего столбика.
+export component MixCard inherits Rectangle {
+    in property <int> index;
+    in property <int> section: 0;
+    in property <MixCardData> data;
+    in property <bool> want-cover: true;
+    callback clicked();
+    callback play();
+    callback focused();     // дошли клавишей Tab
+
+    property <bool> hot: area.has-hover || play-area.has-hover || keys.ring;
+
+    height: 204px;
+    border-radius: Layout.radius-l;
+    background: root.hot ? Palette.glass-card-hover : Palette.glass-card;
+    animate background { duration: Motion.hover; easing: ease-out-quad; }
+    border-width: keys.ring ? 2px : 0px;
+    border-color: Palette.accent;
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+    accessible-role: button;
+    accessible-label: root.data.title + (root.data.subtitle != "" ? " — " + root.data.subtitle : "");
+    accessible-action-default => { root.clicked(); }
+
+    if root.want-cover : CoverAsk {
+        index: root.index;
+        ask(i) => { MixActions.request-card-covers(i); }
+    }
+
+    keys := KeyFocus {
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    property <bool> ring: keys.ring;
+    changed ring => {
+        if (root.ring) {
+            root.focused();
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    // нажатие: содержимое проседает на 1 px, отпускание — пружинка
+    body := Rectangle {
+        width: root.width;
+        height: root.height;
+        y: (area.pressed && !Motion.reduced) ? 1px : 0px;
+        animate y { duration: area.pressed ? Motion.press : Motion.spring; easing: area.pressed ? ease-out-quad : spring(0.18); }
+
+        art := MixArt {
+            x: Layout.space-md;
+            y: Layout.space-md;
+            width: parent.width - 2 * Layout.space-md;
+            height: 120px;
+            slices: root.data.slices;
+            hot: root.hot;
+        }
+        Text {
+            x: Layout.space-md;
+            y: 146px;
+            width: parent.width - 2 * Layout.space-md;
+            height: 22px;
+            text: root.data.title;
+            font-family: Fonts.meta;
+            color: Palette.text;
+            font-size: Type.body;
+            font-weight: Type.semibold;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            x: Layout.space-md;
+            y: 168px;
+            width: parent.width - 2 * Layout.space-md;
+            height: 18px;
+            text: root.data.subtitle;
+            font-family: Fonts.meta;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // отдельным слоем поверх карточки: щелчок играет микс, а не открывает его
+    play-btn := Rectangle {
+        // по центру последнего столбика, у его нижнего края
+        x: art.x + art.width - (art.bar-w + self.width) / 2;
+        y: art.y + art.height - self.height - 4px + (root.hot || Motion.reduced ? 0px : 6px);
+        width: 36px;
+        height: 36px;
+        border-radius: 18px;
+        background: play-area.has-hover ? Palette.accent-hover : Palette.accent;
+        opacity: root.hot ? 1 : 0;
+        animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+        animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+        accessible-role: button;
+        accessible-label: @tr("Играть");
+        accessible-action-default => { root.play(); }
+        Image {
+            source: Icons.play;
+            colorize: Palette.on-accent;
+            width: 16px;
+            height: 16px;
+        }
+        play-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.play(); }
+        }
+    }
+}
+
+// Блок шапки: выезжает снизу и проявляется ступенью `step` (обёртка держит высоту в раскладке).
+component HeadLine inherits Rectangle {
+    in property <int> step;
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        y: Motion.entering ? Motion.enter-offset : 0px;
+        opacity: Motion.entering ? 0 : 1;
+        animate y { delay: Motion.entering ? 0ms : Motion.stagger(root.step); duration: Motion.entering ? 0ms : Motion.enter; easing: spring(0); }
+        animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.step); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+        @children
+    }
+}
+
+// ---------- 17: Микс
+export component MixScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
+    // сообщение в снекбаре («Сохранено в плейлисты…»); "" — нет
+    in property <string> notice-text;
+    in property <bool> online-metadata: false;
+    callback back();
+    callback toggle-favorite(int);
+    callback play-next-track(int);
+    callback enqueue-track(int);
+    callback refresh-metadata(int);
+    callback playlist-picker-requested(int, length, length);
+
+    clip: true;
+    accessible-role: groupbox;
+    accessible-label: MixActions.title;
+
+    property <int> mode: TrackCols.mode-for(root.width);
+    property <bool> ready: MixActions.state == 1 && MixActions.tracks.length > 0;
+    // тесное окно: знак меньше, совсем узкое — без знака; кнопки без подписей, если не помещаются
+    property <bool> small: root.width < 640px || root.height < 520px;
+    property <bool> art-shown: root.width >= 420px;
+    property <length> art-h: root.small ? 120px : 184px;
+    property <length> art-w: root.small ? 124px : 216px;
+    property <length> text-x: Layout.page-pad + (root.art-shown ? root.art-w + Layout.space-lg : 0px);
+    property <length> text-w: root.width - root.text-x - Layout.page-pad;
+
+    property <int> menu-id: -1;
+    property <length> menu-x;
+    property <length> menu-y;
+    function open-menu(id: int, x: length, y: length) {
+        root.menu-id = id;
+        root.menu-x = Math.max(8px, Math.min(x - root.absolute-position.x - 264px + 28px, root.width - 264px - 8px));
+        root.menu-y = y - root.absolute-position.y;
+        ctx-menu.show();
+    }
+
+    ctx-menu := TrackMenu {
+        x: root.menu-x;
+        y: root.menu-y;
+        track-id: root.menu-id;
+        play-next => { root.play-next-track(root.menu-id); }
+        enqueue => { root.enqueue-track(root.menu-id); }
+        playlist-item: true;
+        playlist-requested => {
+            root.playlist-picker-requested(root.menu-id, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+        }
+        online-metadata: root.online-metadata;
+        refresh-metadata => { root.refresh-metadata(root.menu-id); }
+    }
+
+    // обложки знака: при открытии страницы и после возврата окна
+    CoverAsk {
+        index: 0;
+        ask(i) => { MixActions.request-page-covers(); }
+    }
+
+    VerticalLayout {
+        // назад 52
+        PageBg {
+            height: Layout.toolbar-h;
+            HorizontalLayout {
+                // шеврон на линии контента (32 px): у ghost-кнопки внутренний отступ 16
+                padding-left: Layout.page-pad - 16px;
+                padding-top: (Layout.toolbar-h - Layout.control-h) / 2;
+                padding-bottom: (Layout.toolbar-h - Layout.control-h) / 2;
+                alignment: stretch;
+                Button {
+                    text: @tr("Главная");
+                    horizontal-stretch: 0;
+                    kind: 2;
+                    base: transparent;
+                    has-icon: true;
+                    icon: Icons.chevron-left;
+                    clicked => { root.back(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+
+        Rectangle {
+            height: root.art-h + (root.small ? 32px : 48px);
+
+            if root.art-shown : MixArt {
+                x: Layout.page-pad + (Motion.entering ? -Motion.slide-offset : 0px);
+                y: root.small ? 16px : 24px;
+                width: root.art-w;
+                height: root.art-h;
+                gap: root.small ? 6px : 8px;
+                slices: MixActions.slices;
+                hot: art-area.has-hover;
+                opacity: Motion.entering ? 0 : 1;
+                animate x { duration: Motion.entering ? 0ms : Motion.enter; easing: spring(0); }
+                animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                art-area := TouchArea { }
+            }
+
+            VerticalLayout {
+                x: root.text-x;
+                y: root.small ? 16px : 24px;
+                width: root.text-w;
+                height: root.art-h;
+                alignment: end;
+                spacing: root.small ? 2px : 6px;
+
+                if !root.small : HeadLine {
+                    height: 16px;
+                    step: 1;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: @tr("МИКС");
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                        font-weight: Type.semibold;
+                        vertical-alignment: center;
+                    }
+                }
+                HeadLine {
+                    height: root.small ? 30px : 42px;
+                    step: 2;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: MixActions.title;
+                        font-family: Fonts.meta;
+                        color: Palette.text;
+                        font-size: root.small ? Type.h2 : Type.h1;
+                        font-weight: Type.semibold;
+                        letter-spacing: Type.track-display;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                HeadLine {
+                    height: 20px;
+                    step: 3;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: MixActions.basis;
+                        font-family: Fonts.meta;
+                        color: Palette.text;
+                        font-size: Type.body;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                HeadLine {
+                    height: 18px;
+                    step: 3;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: MixActions.meta;
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                Rectangle { height: root.small ? 2px : 4px; }
+                HeadLine {
+                    height: Layout.control-h;
+                    step: 4;
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        spacing: Layout.space-xs;
+                        alignment: start;
+                        Button {
+                            text: @tr("Играть");
+                            kind: 0;
+                            has-icon: true;
+                            icon: Icons.play;
+                            width: 120px;
+                            enabled: root.ready;
+                            clicked => { MixActions.play-all(false); }
+                        }
+                        if root.text-w >= 348px : Button {
+                            text: @tr("Перемешать");
+                            kind: 1;
+                            has-icon: true;
+                            icon: Icons.shuffle;
+                            width: 172px;
+                            enabled: root.ready;
+                            clicked => { MixActions.play-all(true); }
+                        }
+                        if root.text-w < 348px : IconButton {
+                            size: 36px;
+                            icon: Icons.shuffle;
+                            label: @tr("Перемешать");
+                            base: Palette.glass-card;
+                            enabled: root.ready;
+                            clicked => { MixActions.play-all(true); }
+                        }
+                        if root.text-w >= 560px : Button {
+                            text: MixActions.save-state == 2 ? @tr("Сохранён в плейлисты") : @tr("Сохранить как плейлист");
+                            kind: 1;
+                            has-icon: true;
+                            icon: Icons.list-plus;
+                            width: 248px;
+                            enabled: root.ready && MixActions.save-state == 0;
+                            clicked => { MixActions.save(); }
+                        }
+                        if root.text-w < 560px : IconButton {
+                            size: 36px;
+                            icon: Icons.list-plus;
+                            label: MixActions.save-state == 2 ? @tr("Сохранён в плейлисты") : @tr("Сохранить как плейлист");
+                            base: Palette.glass-card;
+                            enabled: root.ready && MixActions.save-state == 0;
+                            clicked => { MixActions.save(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        TrackTableHead { mode: root.mode; }
+
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+
+            if !root.ready : Text {
+                x: Layout.page-pad;
+                width: parent.width - 2 * Layout.page-pad;
+                height: Math.max(0px, parent.height - Dock.inset);
+                text: MixActions.state == 0 ? @tr("Собираю микс…")
+                    : MixActions.state == 2 ? @tr("Микс не открылся. Вернитесь на «Главную» и попробуйте ещё раз.")
+                    : @tr("В этом миксе пока нет треков");
+                color: Palette.secondary;
+                font-size: Type.body;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            if root.ready : list := ListView {
+                width: parent.width;
+                height: parent.height;
+                changed content-y => { Motion.scroll-tick += 1; }
+                for track[i] in MixActions.tracks : TrackRow {
+                    width: list.width;
+                    mode: root.mode;
+                    index: i;
+                    tail: i == MixActions.tracks.length - 1 ? Dock.inset : 0px;
+                    wheel-direct: !Motion.smooth-scroll;
+                    wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy * 1px, list.visible-height, list.content-height); }
+                    recording-id: track.recording-id;
+                    title: track.title;
+                    artist: track.artist;
+                    album: track.album;
+                    duration: track.duration;
+                    cover: track.cover;
+                    has-cover: track.has-cover;
+                    favorite: track.favorite;
+                    rating: track.rating;
+                    playing: track.playing;
+                    source: track.source;
+                    offline: track.offline;
+                    want-cover: !track.has-cover;
+                    base: transparent;
+                    play => { MixActions.play-track(i); }
+                    favorite-clicked(id) => { root.toggle-favorite(id); }
+                    menu-requested(id, x, y) => { root.open-menu(id, x, y); }
+                    cover-requested(idx) => { MixActions.request-track-cover(idx); }
+                }
+            }
+
+            if root.notice-text != "" : Snackbar { message: root.notice-text; }
+        }
+    }
+}

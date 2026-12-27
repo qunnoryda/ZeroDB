@@ -191,7 +191,8 @@ impl Queue {
         }
     }
 
-    fn play_order(&self) -> Vec<QueueEntryId> {
+    /// Вхождения в порядке воспроизведения (с учётом перемешивания).
+    pub fn play_order(&self) -> Vec<QueueEntryId> {
         match &self.shuffle_order {
             Some(order) => order.clone(),
             None => self.entries.iter().map(|e| e.entry_id).collect(),

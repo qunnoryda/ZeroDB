@@ -44,15 +44,20 @@ export global Palette {
 
 // Подложка альбома и обложки-заглушки считаются в Rust; здесь только общие константы.
 export global Layout {
-    out property <length> sidebar-w: 208px;
-    out property <length> rail-w: 64px;
+    // Плеер — плавающая стеклянная капсула (Dock): высота полной и компактной раскладки, отступ от краёв окна,
+    // наибольшая ширина.
+    out property <length> dock-h: 84px;
+    out property <length> dock-h-compact: 68px;
+    out property <length> dock-gap: 12px;
+    out property <length> dock-max: 1360px;
+    // Поля страниц (слева и справа) — одни на все экраны.
+    out property <length> page-pad: 32px;
     out property <length> topbar-h: 64px;
+    // шапка страницы (TopBar): заголовок и подпись, сразу под верхней панелью
+    out property <length> page-head-h: 84px;
     out property <length> toolbar-h: 52px;
     out property <length> table-head-h: 32px;
-    out property <length> transport-h: 76px;
-    // очередь той же ширины, что панель «Сейчас играет»: открываются на одном месте
-    out property <length> queue-w: 320px;
-    out property <length> now-panel-w: 320px;
+    out property <length> queue-w: 344px;
     out property <length> row-h: 48px;
     out property <length> row-h-compact: 40px;
     out property <length> control-h: 36px;
@@ -63,13 +68,12 @@ export global Layout {
     out property <length> radius-s: 8px;
     out property <length> radius-m: 11px;
     out property <length> radius-l: 18px;
-    // Отступы (база 8): xs 8, sm 12, md 16, lg 24, xl 32, xxl 48.
+    // Отступы (база 8): xs 8, sm 12, md 16, lg 24, xl 32.
     out property <length> space-xs: 8px;
     out property <length> space-sm: 12px;
     out property <length> space-md: 16px;
     out property <length> space-lg: 24px;
     out property <length> space-xl: 32px;
-    out property <length> space-xxl: 48px;
 }
 
 // Колонки таблицы треков: ОДИН источник для заголовка (TracksScreen / SearchScreen) и строк (TrackRow).
@@ -84,6 +88,8 @@ export global TrackCols {
     out property <length> artist: 200px;
     out property <length> album: 200px;
     out property <length> source: 84px;
+    // «Когда» в истории: место альбома и источника вместе
+    out property <length> when: album + gap + source;
     out property <length> action: 28px;
     out property <length> duration: 48px;
     out property <length> wide-from: 1000px;
@@ -106,12 +112,11 @@ export global TrackCols {
 // остаётся на Inter (default-font-family окна). Японские кана и корейский хангыль YaHei не содержит —
 // для них остаётся системная подстановка.
 export global Fonts {
-    out property <string> ui: "Inter";
     out property <string> meta: "Microsoft YaHei";
 }
 
 // Типографика по схеме Apple: заголовки 600 с плотным трекингом (letter-spacing < 0), тело 400.
-// Веса 500 нет: лестница 300 / 400 / 600 / 700. Размеры тела — плотнее сайта (это настольный плеер).
+// Веса 500 нет: лестница 400 / 600 / 700. Размеры тела — плотнее сайта (это настольный плеер).
 export global Type {
     out property <length> display: 40px;
     out property <length> h1: 34px;
@@ -120,8 +125,6 @@ export global Type {
     out property <length> h3: 18px;
     out property <length> body: 15px;
     out property <length> cap: 13px;
-    out property <length> fine: 12px;
-    out property <int> light: 300;
     out property <int> regular: 400;
     out property <int> semibold: 600;
     out property <int> bold: 700;
@@ -134,13 +137,26 @@ export global Type {
 // Длительности движения. reduced = «Уменьшить движение» (AppWindow.reduce-motion).
 export global Motion {
     in property <bool> reduced: false;
+    // скорость анимации меню: Quick — то же движение, открытие в 3,4 раза быстрее, закрытие в 2,08 (Liquid Glass UI, QUICK)
+    in property <bool> quick: false;
+    // Окно рисует видеокарта (FemtoVG). На software-рендерере (по умолчанию) прозрачность крупных
+    // поддеревьев и кроссфейд полноэкранных картинок стоят дорого: такие эффекты включать только при gpu.
+    in property <bool> gpu: false;
+    // Колесо прокручивает плавно (своя анимация Flickable). Выключено — списки двигаются сразу: на процессоре
+    // каждый кадр дорогой, а при «Уменьшить движение» плавность не нужна. Поведение одно на весь экран:
+    // кто перехватывает колесо над списком, обязан смотреть сюда.
+    out property <bool> smooth-scroll: root.gpu && !root.reduced;
+    // «Живое стекло» работает (live_glass.rs, только видеокарта): картинка-метка для прохода посреди кадра.
+    in property <bool> live-glass: false;
+    pure callback live-glass-marker(length) -> image;
+    out property <float> morph-in-pace: quick ? 3.4 : 1;
+    out property <float> morph-out-pace: quick ? 2.08 : 1;
     // Прокрутка списка идёт: списки увеличивают scroll-tick, AppWindow ставит scrolling и сбрасывает его через 150 мс.
     // Пока список движется, hover без анимации: иначе каждая строка под курсором запускает
     // анимацию, и кадры рисуются без ограничения частоты (замер: ~300 кадров/с, ~1 ядро).
     in-out property <bool> scrolling: false;
     in-out property <int> scroll-tick: 0;
     out property <duration> hover: (reduced || scrolling) ? 0ms : 100ms;
-    out property <duration> queue-open: reduced ? 0ms : 140ms;
     out property <length> queue-offset: 8px;
 
     // Анимации появления и переходов. Software-рендерер не умеет scale/rotate — только
@@ -149,16 +165,20 @@ export global Motion {
     out property <duration> enter: reduced ? 0ms : 320ms;
     // Быстрое появление мелочей (значки, подсказки, меню).
     out property <duration> pop: reduced ? 0ms : 180ms;
+    // Пульс значка при включении (сердечко, повтор): короткое увеличение, затем возврат.
+    out property <duration> pop-up: reduced ? 0ms : 90ms;
+    // Возврат после нажатия и пульса: пресет Apple «Snappy» — response 0,3, damping 0,82 → spring(0.18).
+    out property <duration> spring: reduced ? 0ms : 300ms;
     // Раскрытие/сворачивание панелей и разделов (ширина, высота).
     out property <duration> expand: reduced ? 0ms : 240ms;
-    // Отклик на нажатие (сдвиг на 1px, цвет).
-    out property <duration> press: reduced ? 0ms : 80ms;
+    // Отклик на нажатие (сдвиг на 1px, цвет): мгновенно, в тот же кадр (Apple: задержка в 100 мс уже рушит
+    // ощущение прямого контакта). Плавность — на отпускании (Motion.spring).
+    out property <duration> press: 0ms;
     // Подъём карточки при наведении (сдвиг содержимого на lift вверх).
     out property <duration> lift-time: (reduced || scrolling) ? 0ms : 160ms;
     out property <length> lift: reduced ? 0px : 3px;
-    // Утолщение дорожки слайдера при наведении (4 → 6 px). Это состояние, не движение,
-    // поэтому не зависит от «Уменьшить движение»; плавность даёт Motion.hover.
-    out property <length> hover-grow: 2px;
+    // Столбики-обложки микса (MixArt) меняют высоту при наведении: геометрия без перелёта, spring(0).
+    out property <duration> bars: (reduced || scrolling) ? 0ms : 380ms;
     out property <length> enter-offset: reduced ? 0px : 16px;
     out property <length> slide-offset: reduced ? 0px : 28px;
     // Выезд крупных блоков (разделы, панели, карточки): дольше и дальше, чем enter.
@@ -167,7 +187,67 @@ export global Motion {
     out property <length> rise-offset: reduced ? 0px : 24px;
     // Всплывающие меню и поповеры: короткий выезд на pop-offset сверху/снизу и проявление.
     out property <length> pop-offset: reduced ? 0px : 6px;
-    // Окно «Настройки»: выезд снизу с перелётом (кривая cubic-bezier(0.34, 1.56, 0.64, 1)) и уход вниз при закрытии.
+    // Меню и поповеры «вырастают» из кнопки (принцип Apple: элемент появляется из того, что его открыло).
+    // Два слоя: пустая подложка (рамка + Glass, без раскладки внутри) растёт от края у кнопки, содержимое
+    // постоянного размера сдвигается и проявляется за pop-fade.
+    // Не анимировать width/height у контейнера с раскладкой или текстом: раскладка пересчитывается каждый кадр.
+    out property <duration> pop-open: reduced ? 0ms : 220ms;
+    out property <duration> pop-fade: reduced ? 0ms : 150ms;
+    out property <length> pop-shift: reduced ? 0px : 6px;
+    // Уход панелей и окон: без пружины, ~30 % быстрее входа, ease-in-quad; содержимое гаснет первым (exit-fade).
+    // (PopupWindow Slint закрывает сразу — для меню ухода нет.)
+    out property <duration> exit: reduced ? 0ms : 140ms;
+    out property <duration> exit-fade: reduced ? 0ms : 80ms;
+    // Полёт обложки между нижней панелью и экраном «Сейчас играет»: как запуск приложения в iOS — response 0,42,
+    // damping 0,9 → spring(0.1), туда и обратно одна пружина (обратно короче).
+    out property <duration> fly: reduced ? 0ms : 420ms;
+    // панели экрана «Сейчас играет» проявляются в полёте: начало и длительность (кончают до посадки)
+    out property <duration> fly-in-delay: reduced ? 0ms : 60ms;
+    out property <duration> fly-in: reduced ? 0ms : 320ms;
+    out property <duration> fly-back: reduced ? 0ms : 340ms;
+    // Детали в духе Apple (вторая волна). Пружина — только для геометрии, opacity — ease-out-quad.
+    // Выделение «пилюлей», которая переезжает к выбранному пункту (сайдбар, вкладки, сегменты): spring(0).
+    out property <duration> pill: reduced ? 0ms : 300ms;
+    // «Ударение» значка при включении (сердечко, галочка, повтор): значок проседает и выпрыгивает чуть
+    // больше своего размера, spring(0.5); при выключении — без перелёта.
+    out property <duration> thump: reduced ? 0ms : 360ms;
+    // Смена значка (плей ↔ пауза, громкость): старый гаснет и уменьшается, новый растёт из 60 % — morph.
+    out property <duration> morph: reduced ? 0ms : 180ms;
+    // Обложка на паузе чуть уменьшается (как в Apple Music), при игре возвращается: spring(0.2).
+    out property <duration> breathe: reduced ? 0ms : 480ms;
+    out property <float> pause-scale: reduced ? 1 : 0.86;
+    // Меню из кнопки (ChoiceMenu) — движение Dropdown Menu из Liquid Glass UI, его же числа: duration = 2π/ω,
+    // bounce = 1 − ζ. Кнопку бросает вниз (swing), через delay из неё выходит меню: длинная сторона — lead (ω 30),
+    // короткая — cross (ω 16, spring(0.42)), углы и проявление пунктов — calm (ω 12). Меню выносит на lift выше
+    // места, с drop-delay оно садится (drop, ω 9). Обратно всё одной пружиной без перелёта (back, ω 14): пункты
+    // гаснут за list-out, стекло растворяется уже на кнопке (out-delay, out-fade), окно закрывается через done.
+    out property <duration> morph-swing: reduced ? 0ms : 635ms / morph-in-pace;
+    out property <duration> morph-delay: reduced ? 0ms : 100ms / morph-in-pace;
+    out property <duration> morph-in-fade: reduced ? 0ms : 50ms / morph-in-pace;
+    out property <duration> morph-lead: reduced ? 0ms : 209ms / morph-in-pace;
+    out property <duration> morph-cross: reduced ? 0ms : 393ms / morph-in-pace;
+    out property <duration> morph-calm: reduced ? 0ms : 524ms / morph-in-pace;
+    out property <length> morph-lift: reduced ? 0px : 60px;
+    out property <duration> morph-drop-delay: reduced ? 0ms : 200ms / morph-in-pace;
+    out property <duration> morph-drop: reduced ? 0ms : 698ms / morph-in-pace;
+    out property <duration> morph-back: reduced ? 0ms : 449ms / morph-out-pace;
+    out property <duration> morph-list-out: reduced ? 0ms : 120ms / morph-out-pace;
+    out property <duration> morph-out-delay: reduced ? 0ms : 240ms / morph-out-pace;
+    out property <duration> morph-out-fade: reduced ? 0ms : 160ms / morph-out-pace;
+    out property <duration> morph-done: reduced ? 16ms : 420ms / morph-out-pace;
+    // Поле поиска вырастает в список (SearchField; Search из Liquid Glass UI), всегда в режиме Quick (SEARCH_QUICK):
+    // открытие ω 23,35, закрытие ω 29, без перелёта.
+    out property <duration> search-open: reduced ? 0ms : 269ms;
+    out property <duration> search-close: reduced ? 0ms : 217ms;
+    // бегунок ползунка Liquid Glass раздувается в линзу при нажатии (Slider: PRESS ω 16, ζ 0,6)
+    out property <duration> glass-thumb: reduced ? 0ms : 393ms;
+    // Стиль «Liquid Glass» (glass.slint), числа Tabs и Button Group: линза едет (ω 14, spring(0.25)), тянется за
+    // мышью (ω 40), раздувается под нажатием и в пути (ω 16, spring(0.4)); тело группы раскрывается за 320 мс.
+    out property <duration> glass-slide: reduced ? 0ms : 449ms;
+    out property <duration> glass-drag: reduced ? 0ms : 157ms;
+    out property <duration> glass-press: reduced ? 0ms : 393ms;
+    out property <duration> glass-reveal: reduced ? 0ms : 320ms;
+    // Окно «Настройки»: выезд снизу пружиной spring(0.1) и уход вниз при закрытии (ease-in-quad, без пружины).
     out property <duration> sheet: reduced ? 0ms : 420ms;
     out property <duration> sheet-close: reduced ? 0ms : 300ms;
     // Затемнение под окном «Настройки»: короткое — пока оно меняется, перерисовывается всё окно.
@@ -197,28 +277,50 @@ export global Motion {
     }
 }
 
-// «Матовое стекло» под меню и окнами. Software-рендерер не размывает то, что под элементом, поэтому
-// при открытии всплывающего элемента Rust снимает кадр окна (Window::take_snapshot), размывает его
-// (backdrop.rs) и кладёт сюда; компонент Glass показывает нужный кусок под полупрозрачной вуалью.
-// Кадр снимается один раз на открытие: дальше это обычная картинка, кадры анимации ничего не стоят.
-// Размытая обложка играющего трека за панелями окна и какие зоны её показывают (настройка
-// «Размытие» в «Оформлении», файл blur.json в папке данных). cover — уже размытая картинка
-// (backdrop.rs), растянутая на всё окно: каждая зона показывает свой кусок, и они стыкуются.
-// Правый верхний угол окна: там кнопка «Показать панель „Сейчас играет“», пока панель скрыта.
-// Шапки экранов (TopBar) отодвигают свои кнопки справа, чтобы не наезжать на неё.
-export global Chrome {
-    in property <bool> corner-button: false;
+// Плавающий плеер внизу окна: списки проходят под ним, поэтому каждая прокрутка оставляет в конце
+// свободное место `inset` (последняя строка поднимается над капсулой). Ставит AppWindow.
+export global Dock {
+    in-out property <length> inset: 112px;
 }
 
+// Стиль «Liquid Glass» (glass.slint): стекло верхней панели и размеры кнопок окна. Дорожка и линза — как Tabs
+// (чёрный 5 % / белый 8 %; линза белая / neutral-700), линза в тёмной теме — белый с альфой, чтобы пропускать обложку.
+export global Glassy {
+    // стекло размывает то, что под ним, в каждом кадре (видеокарта); false — отрисовка процессором, стекло без размытия
+    out property <bool> live: Motion.live-glass;
+    // плотность вуали: под живым стеклом подробности уже размыты; без размытия вуаль почти глухая, чтобы текст читался
+    out property <float> veil: self.live ? 0.5 : 0.94;
+    // то же для стекла цвета страницы (Glass.page): под ним едут яркие обложки, поэтому плотнее
+    out property <float> page-veil: self.live ? 0.8 : 0.94;
+    // край стекла: свет сверху, тише к низу
+    out property <brush> rim: Palette.dark ? @linear-gradient(180deg, #FFFFFF47, #FFFFFF14) : @linear-gradient(180deg, #FFFFFFB3, #00000014);
+    // окно без рамки Windows, и справа вверху стоят свои кнопки (в полноэкранном режиме их нет); ставит AppWindow
+    in-out property <bool> window-buttons: false;
+    // поиск стоит в верхней панели: на «Главной», «Треках» и экране поиска своего поля нет (ставит AppWindow;
+    // в узком окне поле в панель не помещается и остаётся на экранах)
+    in-out property <bool> bar-search: false;
+    out property <length> bar-h: 52px;
+    out property <length> window-button-w: 42px;
+    out property <length> window-buttons-w: 3 * 42px;
+    out property <color> track: Palette.dark ? #FFFFFF14 : #0000000D;
+    out property <color> track-lit: Palette.dark ? #FFFFFF1F : #00000014;
+    out property <color> track-rim: Palette.dark ? #FFFFFF14 : #0000000A;
+    out property <color> lens: #FFFFFF;
+    out property <float> lens-alpha: Palette.dark ? 0.17 : 1;
+    out property <color> lens-rim: Palette.dark ? #FFFFFF : #000000;
+    out property <float> lens-rim-alpha: Palette.dark ? 0.16 : 0.07;
+}
+
+// Размытая обложка играющего трека за страницей (настройка «Размытие» в «Оформлении»,
+// файл blur.json в папке данных). cover — уже размытая картинка
+// (backdrop.rs), растянутая на всё окно: каждая зона показывает свой кусок, и они стыкуются.
 export global Ambient {
     in property <image> cover;
     in property <bool> has-cover: false;
     in property <length> win-w: 0px;
     in property <length> win-h: 0px;
-    in-out property <bool> left: true;
+    // настройка «Обложка на фоне»
     in-out property <bool> center: true;
-    in-out property <bool> right: true;
-    in-out property <bool> bottom: true;
     // ползунки настройки «Размытие»: clarity — прозрачность вуали (0 плотнее … 1 прозрачнее, 0,5 по умолчанию),
     // tone — её тон (0 темнее … 1 светлее, 0,5 — цвет темы)
     in-out property <float> clarity: 0.5;
@@ -235,19 +337,9 @@ export global Ambient {
     callback zones-changed();
 }
 
-export global Frost {
-    // последний размытый кадр окна и размер окна в логических px, к которому он растягивается
-    in property <image> snap;
-    in property <length> win-w: 0px;
-    in property <length> win-h: 0px;
-    // номер снимка: растёт с каждым новым кадром (Glass по нему забирает свой)
-    in property <int> serial: 0;
-    // просьба снять кадр (Glass при появлении); Rust снимает его на следующем шаге цикла событий
-    callback capture();
-}
 
 // Смена значения = «запросить обложки видимых строк заново» (после восстановления окна):
-// строки с обложкой следят за свойством и перезапрашивают обложку (см. cover-timer в components.slint).
+// строки с обложкой следят за свойством и перезапрашивают обложку (см. cover-timer в rows.slint).
 export global CoverSync {
     in-out property <int> epoch: 0;
 }
@@ -260,19 +352,6 @@ export global Fmt {
         let seconds = total - minutes * 60;
         let pad = seconds < 10 ? "0" : "";
         return "\{minutes}:\{pad}\{seconds}";
-    }
-
-    // Русская форма слова по числу: 1 трек, 2 трека, 5 треков
-    pure public function plural(n: int, one: string, few: string, many: string) -> string {
-        let m10 = Math.mod(n, 10);
-        let m100 = Math.mod(n, 100);
-        if (m10 == 1 && m100 != 11) {
-            return one;
-        }
-        if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) {
-            return few;
-        }
-        return many;
     }
 
     // «3 трека», «1 альбом» (число и слово)
@@ -298,4 +377,32 @@ export global Fmt {
         let rest-text = rest < 10 ? "00\{rest}" : (rest < 100 ? "0\{rest}" : "\{rest}");
         return "\{thousands} \{rest-text}";
     }
+}
+
+// Где сейчас маленькая обложка нижней панели (координаты окна): из неё вылетает и в неё возвращается
+// большая обложка экрана «Сейчас играет». Ставит сама обложка (shell.slint, TransportBar).
+export global NowFlight {
+    in-out property <length> mini-x: 0px;
+    in-out property <length> mini-y: 0px;
+    in-out property <length> mini-size: 48px;
+}
+
+// Меню «⋯» в Liquid Glass (PopMenuBox): тело вырастает из кнопки — пилюля у угла с кнопкой, ведущий край и ширина
+// на своих пружинах с небольшим перелётом, скругление переходит от пилюли к карточке, содержимое «приближается» следом.
+// Числа MENU из Liquid Glass UI (engine.ts, https://liquidglass.onemorethink.dev/docs/menu): reach 0,43 с,
+// reachAcross 0,54 с, round 0,5 с; Quick — QUICK.menu (open 0,4 вместо 0,94: всё в 0,43 раза короче).
+// Настройка «Скорость анимации меню «⋯»» (ui.quick_dots); только в стиле Liquid Glass.
+export global DotsMotion {
+    in property <bool> quick: false;
+    out property <float> k: quick ? 0.43 : 1;
+    out property <duration> reach: Motion.reduced ? 0ms : 430ms * k;
+    out property <duration> across: Motion.reduced ? 0ms : 540ms * k;
+    out property <duration> round: Motion.reduced ? 0ms : 500ms * k;
+    out property <duration> fade: Motion.reduced ? 0ms : 120ms * k;
+    out property <duration> content: Motion.reduced ? 0ms : 420ms * k;
+    out property <duration> content-delay: Motion.reduced ? 0ms : 90ms * k;
+    // сворачивание обратно в кнопку (PopMenuBox.fold)
+    out property <duration> fold: Motion.reduced ? 0ms : 300ms * k;
+    // начальная пилюля — размер кнопки «⋯»
+    out property <length> pill: 36px;
 }

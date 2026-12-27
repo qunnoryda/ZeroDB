@@ -42,7 +42,7 @@ impl Core {
     pub(super) fn sync_tick(&mut self) {
         let token = self.account.access_token().map(str::to_owned);
         let user = self.account.user_id().map(str::to_owned);
-        if self.sync.tick(&self.db, token.as_deref(), user.as_deref()) {
+        if self.sync.tick(&self.db, token.as_deref(), user.as_deref(), self.devices.is_live()) {
             self.emit_account_state();
         }
     }
@@ -50,18 +50,24 @@ impl Core {
     /// Ответ рабочего потока синхронизации.
     pub(super) fn finish_sync(&mut self, msg: SyncMsg) {
         let after = self.sync.on_msg(&mut self.db, msg);
+        if after.pushed {
+            self.devices.announce_change();
+        }
         if after.refresh_token {
             self.account.force_refresh();
         }
         if after.settings_changed {
             self.reload_synced_settings();
         }
+        self.shared_changed(&after);
         if !after.saved.is_empty() {
             self.apply_synced_releases(after.saved);
         }
         if after.changed {
             // Пришло с других устройств: плейлисты, избранное, история.
             self.lists_dirty = true;
+            // Среди пришедшего могут быть записи без копии: искать сразу, а не через паузу простоя.
+            self.copy_search.next_at = None;
             self.flush_library_lists(true);
             match self.playlists.open {
                 Some(id) => self.playlist_changed(id),
@@ -105,8 +111,13 @@ impl Core {
         self.ui_prefs = UiPrefs {
             theme: setting(&self.db, "ui.theme").and_then(|v| ThemeMode::from_setting(&v)).unwrap_or(self.ui_prefs.theme),
             reduce_motion: flag(&self.db, "ui.reduce_motion", self.ui_prefs.reduce_motion),
+            quick_menus: flag(&self.db, "ui.quick_menus", self.ui_prefs.quick_menus),
+            quick_select: flag(&self.db, "ui.quick_select", self.ui_prefs.quick_select),
+            quick_sheet: flag(&self.db, "ui.quick_sheet", self.ui_prefs.quick_sheet),
+            quick_dots: flag(&self.db, "ui.quick_dots", self.ui_prefs.quick_dots),
             discord_presence: flag(&self.db, "ui.discord", self.ui_prefs.discord_presence),
             check_updates: flag(&self.db, "ui.check_updates", self.ui_prefs.check_updates),
+            playlist_add_top: flag(&self.db, "ui.playlist_add_top", self.ui_prefs.playlist_add_top),
         };
         // Эквалайзер, тема, кроссфейд, ReplayGain, тексты песен — в интерфейс одним снимком.
         self.send_full_snapshot();
@@ -164,6 +175,13 @@ impl Core {
         match self.remote.attach_remote(&mut self.db, msg.recording, sub.track, sub.provider_id, sub.provider_name) {
             Ok(candidate) => {
                 log::info!("поиск копии: {:?} — копия {candidate:?} из {provider}", msg.recording);
+                // Тот же трек уже сохранён под другой записью: копия осталась у неё, строки переводим туда.
+                if let Ok(Some(owner)) = self.db.recording_for_candidate(candidate)
+                    && owner != msg.recording
+                    && let Err(e) = self.db.relink_playlist_items(msg.recording, owner, candidate)
+                {
+                    log::warn!("поиск копии: строки плейлистов не переведены: {e}");
+                }
                 self.lists_dirty = true;
                 self.flush_library_lists(true);
                 if let Some(id) = self.playlists.open {

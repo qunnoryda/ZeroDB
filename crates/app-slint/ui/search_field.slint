@@ -1,0 +1,502 @@
+// Поле поиска с историей.
+
+import { Glass, IconButton } from "base.slint";
+import { Icons } from "icons.slint";
+import { Ambient, Glassy, Layout, Motion, Palette, Type } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+// История поиска (хранится только локально, см. presenter/search_history.rs): запросы, новые сверху.
+// Список заполняет Rust; remove и clear — действия из окошка у поля (SearchField).
+export global SearchHistory {
+    in property <[string]> items;
+    callback remove(string);
+    callback clear();
+}
+
+// Связь поля поиска в верхней панели («Liquid Glass») с экраном поиска: поле стоит вне экрана, поэтому клавиши и
+// просьба «поставь курсор в поле» передаются счётчиками.
+export global SearchNav {
+    in-out property <int> focus-tick: 0;
+    // клавиша для выдачи: 1 — вниз, 2 — вверх, 3 — следующая вкладка, 4 — предыдущая, 5 — Enter
+    in-out property <int> key: 0;
+    in-out property <int> key-tick: 0;
+    public function send(k: int) {
+        self.key = k;
+        self.key-tick += 1;
+    }
+}
+
+// подсказка «Ctrl K» в пустом поле поиска
+export component SearchHint inherits Rectangle {
+    width: 50px;
+    height: 20px;
+    border-radius: 10px;
+    background: Palette.glass-pressed;
+    Text {
+        text: "Ctrl K";
+        color: Palette.secondary;
+        font-size: Type.cap;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Поле поиска 36 px — капсула (схема Apple). Подсказка «Ctrl K» справа при пустом вводе, «×» при вводе.
+// show-history: при фокусе на пустом поле открывается окошко «История поиска» (отдельное PopupWindow,
+// поверх соседних элементов и не обрезается родителями).
+export component SearchField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: @tr("Поиск");
+    in property <bool> autofocus: false;
+    in property <bool> show-history: false;
+    // подсказка «Ctrl K» в пустом поле (в верхней панели Liquid Glass её нет: поле по размеру подписи)
+    in property <bool> show-hint: true;
+    callback edited(string);
+    callback accepted();
+
+    // поставить курсор в поле, набранное — выделить
+    public function grab() {
+        root.history-muted = false;
+        input.focus();
+        input.select-all();
+        root.sync-history();
+    }
+
+    // после выбора пункта окошко не открываем, пока пользователь снова не тронет поле
+    property <bool> history-muted: false;
+    // цель: окошко открыто (или открывается); при false — раскрытая часть уезжает вверх в поле
+    property <bool> history-open: false;
+    // окно PopupWindow реально показано (между открытием и концом анимации закрытия)
+    property <bool> history-visible: false;
+    // высота окошка: отступы 8 сверху и 6 снизу, заголовок 28, строка «Очистить» 36, строки по 36 (не больше восьми видимых)
+    property <length> history-h: 8px + 28px + 36px + 6px + Math.min(SearchHistory.items.length, 8) * 36px;
+    // Раскрытая высота. Движение — Search из Liquid Glass UI (https://github.com/bilalgursen/liquid-glass, MIT;
+    // SEARCH в glass-search.tsx): поле само вырастает вниз в список одним телом, тяжёлой пружиной; строки стоят
+    // на месте, их открывает и закрывает нижний край, сами они не проявляются.
+    property <length> history-shown: root.history-open ? root.history-h : 0px;
+    animate history-shown {
+        // уже раскрыто и стоит: убрали строку — новая высота сразу
+        duration: !root.history-open ? Motion.search-close : (root.history-settled ? 0ms : Motion.search-open);
+        easing: spring(0);
+    }
+    property <bool> history-settled: false;
+    changed history-open => { root.history-settled = false; }
+    // Этот обработчик нужен и самой анимации: пока за свойством никто не следит, Slint его не считает, и первый
+    // расчёт — уже в открывшемся окошке — сразу дал бы полную высоту.
+    changed history-shown => {
+        if (root.history-open && root.history-shown >= root.history-h - 0.1px) {
+            root.history-settled = true;
+        }
+    }
+    // окошко истории ещё растёт или закрывается: на это время размытая тень выключена
+    property <bool> history-settling: !root.history-open || root.history-shown < root.history-h - 0.1px;
+    // рамка поля (и такая же рамка окошка): 1 px, при фокусе — 2 px акцентом
+    // Liquid Glass: рамка тонкая, при фокусе чуть ярче (линза), без акцентной заливки
+    property <length> field-bw: 1px;
+    property <color> edge-color: (input.has-focus ? Glassy.lens-rim.with-alpha(Glassy.lens-rim-alpha * 2) : Glassy.track-rim);
+
+    function open-history() {
+        history-hide.running = false;
+        if (!root.history-visible) {
+            root.history-visible = true;
+            history.show();
+            // show() забирает фокус у поля (Slint отдаёт его окну popup) — возвращаем, иначе ввод
+            // и Esc не доходят до поля, а потеря фокуса через 250 мс закрывает окошко
+            input.focus();
+            // раскрытие — со следующего кадра: первый показ popup (особенно первый после запуска)
+            // рисуется не сразу, и анимация, начатая вместе с show(), заканчивалась до первого кадра
+            history-open-delay.running = true;
+        } else {
+            root.history-open = true;
+        }
+    }
+
+    history-open-delay := Timer {
+        interval: 30ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.history-visible) {
+                root.history-open = true;
+            }
+        }
+    }
+
+    function close-history() {
+        if (root.history-visible) {
+            history-open-delay.running = false;
+            root.history-open = false;
+            // окно закрываем только после анимации (таймер ставит running = true, см. dev-notes)
+            history-hide.running = true;
+        }
+    }
+
+    function sync-history() {
+        if (root.show-history && !root.history-muted && root.text == "" && input.has-focus && SearchHistory.items.length > 0) {
+            root.open-history();
+        } else {
+            root.close-history();
+        }
+    }
+
+    // конец анимации закрытия: окно закрываем, если за это время не открыли снова
+    history-hide := Timer {
+        interval: Motion.search-close * 1.3 + 20ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (!root.history-open) {
+                root.history-visible = false;
+                history.close();
+            }
+        }
+    }
+
+    // клик по пункту: поле могло потерять фокус на нажатии, поэтому закрытие с задержкой 250 мс
+    history-close := Timer {
+        interval: 250ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.sync-history();
+        }
+    }
+
+    // выбрали пункт: текст становится запросом, как при вводе в это поле
+    function pick(q: string) {
+        root.history-muted = true;
+        root.sync-history();
+        root.text = q;
+        root.edited(q);
+    }
+
+    changed text => {
+        root.sync-history();
+    }
+
+    height: Layout.control-h;
+    border-radius: root.height / 2;
+    // полупрозрачное в своём тоне (как поля ввода); раскрытое поле целиком рисует окошко истории
+    // Liquid Glass: стеклянный трек (пилюля высотой 36 уже скруглена height / 2)
+    background: Glassy.track;
+    border-width: root.field-bw;
+    border-color: root.edge-color;
+    animate border-color { duration: Motion.hover; }
+
+    init => {
+        if (root.autofocus) {
+            input.focus();
+            // курсор — в конец (ввод мог начаться на другом экране, например на «Главной»)
+            input.select-all();
+            input.clear-selection();
+        }
+    }
+
+    Image {
+        source: Icons.search;
+        colorize: input.has-focus ? Palette.accent : Palette.secondary;
+        width: 16px;
+        height: 16px;
+        x: 14px;
+        y: (root.height - self.height) / 2;
+        animate colorize { duration: Motion.hover; }
+    }
+
+    input := TextInput {
+        x: 36px;
+        y: 0;
+        width: root.width - 36px - 40px;
+        height: root.height;
+        font-size: Type.body;
+        color: Palette.text;
+        vertical-alignment: center;
+        text <=> root.text;
+        accessible-role: text-input;
+        accessible-label: root.placeholder;
+        edited => {
+            root.history-muted = false;
+            root.edited(input.text);
+        }
+        accepted => {
+            root.accepted();
+        }
+        // Esc закрывает окошко истории (без повторного открытия, пока не тронут поле или фокус)
+        key-pressed(event) => {
+            if (event.text == Key.Escape && root.history-open) {
+                root.history-muted = true;
+                root.close-history();
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            // history-muted здесь не снимаем: фокус возвращается в поле и сам (после закрытия
+            // окошка), а снова открывают историю клик по полю или ввод
+            if (input.has-focus) {
+                history-close.running = false;
+                root.sync-history();
+            } else {
+                history-close.running = true;
+            }
+        }
+    }
+
+    Text {
+        x: 36px;
+        width: root.width - 36px - (root.show-hint ? 40px : 12px);
+        height: root.height;
+        text: root.placeholder;
+        color: input.has-focus ? Palette.disabled-fg : Palette.secondary;
+        font-size: Type.body;
+        vertical-alignment: center;
+        visible: root.text == "";
+        animate color { duration: Motion.hover; }
+    }
+
+    if root.show-hint && root.text == "" : SearchHint {
+        x: root.width - 64px;
+        y: (root.height - 20px) / 2;
+    }
+
+    if root.text != "" : IconButton {
+        x: root.width - 32px;
+        y: (root.height - 28px) / 2;
+        size: 28px;
+        icon-size: 16px;
+        icon: Icons.x;
+        label: @tr("Очистить поиск");
+        base: transparent;
+        clicked => {
+            root.text = "";
+            root.edited("");
+            input.focus();
+        }
+    }
+
+    // пустое поле: клик открывает историю, даже если её закрыли Esc или кликом мимо
+    // (поверх TextInput только при пустом тексте — выделять мышью там нечего)
+    if root.show-history && root.text == "" && !root.history-visible : TouchArea {
+        x: input.x;
+        width: input.width;
+        height: root.height;
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            root.history-muted = false;
+            input.focus();
+            root.sync-history();
+        }
+    }
+
+    // окошко «История поиска». PopupWindow в Slint модальный: клики мимо него никуда не доходят,
+    // поэтому окно растянуто на всё окно приложения (Slint обрезает popup по окну), а клик мимо
+    // окошка ловит scrim и закрывает его с анимацией
+    history := PopupWindow {
+        close-policy: no-auto-close;
+        x: -root.absolute-position.x;
+        y: -root.absolute-position.y;
+        width: Ambient.win-w;
+        height: Ambient.win-h;
+
+        scrim := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            clicked => {
+                // клик по самому полю ничего не закрывает (фокус и так в поле)
+                if (self.mouse-x >= root.absolute-position.x && self.mouse-x <= root.absolute-position.x + root.width
+                        && self.mouse-y >= root.absolute-position.y && self.mouse-y <= root.absolute-position.y + root.height) {
+                    input.focus();
+                    return;
+                }
+                root.history-muted = true;
+                root.close-history();
+                input.clear-focus();
+            }
+        }
+
+        // Поле вместе со списком — одно тело поверх самого поля: те же верх, ширина и скругление, растёт только
+        // низ. Поэтому значок, подсказка и курсор поля повторены здесь.
+        body := Rectangle {
+            visible: root.history-shown > 0.5px;
+            x: root.absolute-position.x;
+            y: root.absolute-position.y;
+            width: root.width;
+            height: root.height + root.history-shown;
+            property <length> rad: root.height / 2;
+            border-radius: self.rad;
+            background: transparent;
+            border-width: root.field-bw;
+            border-color: root.edge-color;
+            // мягкая тень (функция: отделяет список от содержимого); на время роста и закрытия выключена
+            drop-shadow-blur: root.history-settling ? 0px : 24px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: #000000.with-alpha(0.15 * Math.min(1, root.history-shown / 48px));
+            // «матовое стекло» внутри рамки. Всплывающее окно начинается в углу окна приложения: origin = 0.
+            Glass {
+                x: root.field-bw;
+                y: root.field-bw;
+                width: parent.width - 2 * root.field-bw;
+                height: parent.height - 2 * root.field-bw;
+                border-radius: body.rad - root.field-bw;
+            }
+            Image {
+                source: Icons.search;
+                colorize: input.has-focus ? Palette.accent : Palette.secondary;
+                width: 16px;
+                height: 16px;
+                x: 14px;
+                y: (root.height - self.height) / 2;
+            }
+            // текст бывает только при закрытии: ввод начался, окошко уезжает
+            typed := Text {
+                x: 36px;
+                y: 0px;
+                height: root.height;
+                text: root.text;
+                color: Palette.text;
+                font-size: Type.body;
+                vertical-alignment: center;
+            }
+            if root.text == "" : Text {
+                x: 36px;
+                y: 0px;
+                width: root.width - 36px - (root.show-hint ? 40px : 12px);
+                height: root.height;
+                text: root.placeholder;
+                color: input.has-focus ? Palette.disabled-fg : Palette.secondary;
+                font-size: Type.body;
+                vertical-alignment: center;
+                overflow: clip;
+            }
+            if root.show-hint && root.text == "" : SearchHint {
+                x: root.width - 64px;
+                y: (root.height - 20px) / 2;
+            }
+            // курсор ввода: настоящий закрыт этим телом
+            caret := Rectangle {
+                property <bool> lit: true;
+                // у пустого текста preferred-width — ширина пробела, и палочка заезжала на подсказку
+                x: 36px + (root.text == "" ? 0px : typed.preferred-width);
+                y: (root.height - self.height) / 2;
+                width: 1px;
+                height: 18px;
+                background: Palette.text;
+                visible: self.lit && input.has-focus;
+                Timer {
+                    interval: 500ms;
+                    running: root.history-open && input.has-focus && !Motion.reduced;
+                    triggered => { caret.lit = !caret.lit; }
+                }
+            }
+            // содержимое стоит на месте, его обрезает нижний край
+            Rectangle {
+                x: 0px;
+                y: root.height;
+                width: root.width;
+                height: Math.max(0px, root.history-shown - root.field-bw);
+                clip: true;
+                // тонкая линия-разделитель между полем и списком, с отступами по бокам
+                Rectangle {
+                    x: 12px;
+                    y: 0px;
+                    width: parent.width - 24px;
+                    height: 1px;
+                    background: Palette.rule;
+                }
+                Text {
+                x: 12px;
+                y: 8px;
+                width: parent.width - 24px;
+                height: 28px;
+                text: @tr("История поиска");
+                color: Palette.text;
+                font-size: Type.body;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+            // строки отступают от рамок на 6 px: подсветка наведения не наезжает на рамку окошка
+            ScrollView {
+                x: 6px;
+                y: 36px;
+                width: parent.width - 12px;
+                height: Math.min(SearchHistory.items.length, 8) * 36px;
+                VerticalLayout {
+                    for item in SearchHistory.items : Rectangle {
+                        height: 36px;
+                        border-radius: Layout.radius-s;
+                        background: row-ta.has-hover ? Palette.glass-hover : transparent;
+                animate background { duration: Motion.hover; easing: ease-out-quad; }
+                        accessible-role: button;
+                        accessible-label: item;
+                        Image {
+                            source: Icons.clock;
+                            colorize: Palette.secondary;
+                            width: 16px;
+                            height: 16px;
+                            x: 6px;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Text {
+                            x: 34px;
+                            width: parent.width - 34px - 40px;
+                            height: parent.height;
+                            text: item;
+                            color: Palette.text;
+                            font-size: Type.body;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        // сначала фон строки (клик = поиск), потом «×» поверх него
+                        row-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.pick(item);
+                            }
+                        }
+                        IconButton {
+                            x: parent.width - 32px;
+                            y: (parent.height - 28px) / 2;
+                            size: 28px;
+                            icon-size: 16px;
+                            icon: Icons.x;
+                            base: transparent;
+                            label: @tr("Удалить из истории");
+                            clicked => {
+                                SearchHistory.remove(item);
+                                root.sync-history();
+                                input.focus();
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                x: 6px;
+                y: 36px + Math.min(SearchHistory.items.length, 8) * 36px;
+                width: parent.width - 12px;
+                height: 36px;
+                border-radius: Layout.radius-s;
+                background: clear-ta.has-hover ? Palette.glass-hover : transparent;
+                animate background { duration: Motion.hover; easing: ease-out-quad; }
+                accessible-role: button;
+                accessible-label: @tr("Очистить историю");
+                Text {
+                    x: 6px;
+                    width: parent.width - 12px;
+                    height: parent.height;
+                    text: @tr("Очистить историю");
+                    color: Palette.accent;
+                    font-size: Type.body;
+                    vertical-alignment: center;
+                }
+                clear-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        SearchHistory.clear();
+                        root.sync-history();
+                    }
+                }
+            }
+            }
+        }
+    }
+}

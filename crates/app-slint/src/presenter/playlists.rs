@@ -1,6 +1,6 @@
 //! Плейлисты, импорт и отчёт сопоставления. Контракт — блок «Плейлисты и импорт» в `ui/app.slint`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -12,7 +12,7 @@ use slint::{ComponentHandle, Image, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use super::{Presenter, ROW_COVER_PX, SearchMeta, TILE_COVER_PX, format_duration, tracks_word};
 use crate::artwork::Target;
-use crate::{AppWindow, MatchOptionData, MatchRowData, PlaylistTileData, PlaylistTrackData};
+use crate::{AppWindow, CoverSync, MatchOptionData, MatchRowData, PlaylistTileData, PlaylistTrackData};
 
 /// Название для «Создать» без имени и для «Добавить в плейлист» → «новый».
 const DEFAULT_NAME: &str = "Новый плейлист";
@@ -33,11 +33,15 @@ pub(super) struct PlaylistState {
     tiles: Rc<VecModel<PlaylistTileData>>,
     /// Плейлисты, открытые в этом сеансе (последний — первым); для «Недавних» на «Главной».
     opened_order: Vec<PlaylistId>,
+    /// Порядок, в котором список прислало ядро (недавно изменённые — первыми): `rows` стоят с закреплёнными впереди.
+    recency: Vec<PlaylistId>,
     /// Открытый плейлист (экран «Плейлист»).
     opened: Option<PlaylistId>,
     detail: Option<PlaylistRow>,
     items: Vec<PlaylistTrackRow>,
     tracks: Rc<VecModel<PlaylistTrackData>>,
+    /// Прошлая запись с флагом `playing` в `tracks` (для точечного обновления).
+    playing_rec: Option<i64>,
     /// Ключи слотов мозаики и сами слоты (`playlist-covers`).
     cover_keys: Vec<CoverKey>,
     covers: Rc<VecModel<Image>>,
@@ -73,6 +77,8 @@ pub(super) struct PlaylistState {
     downloading: Option<(PlaylistId, u32, u32)>,
     /// Плейлист лайков, для которого открыто «Добавить в Избранное?».
     fav_offer: Option<PlaylistId>,
+    /// Открытый просмотр (по ссылке или из файла, ещё не в фонотеке): уйдём с экрана — удалится.
+    pub(super) preview: Option<PlaylistId>,
 }
 
 impl PlaylistState {
@@ -81,10 +87,12 @@ impl PlaylistState {
             rows: Vec::new(),
             tiles: Rc::new(VecModel::default()),
             opened_order: Vec::new(),
+            recency: Vec::new(),
             opened: None,
             detail: None,
             items: Vec::new(),
             tracks: Rc::new(VecModel::default()),
+            playing_rec: None,
             cover_keys: Vec::new(),
             covers: Rc::new(VecModel::default()),
             create_navigate: false,
@@ -105,6 +113,7 @@ impl PlaylistState {
             refreshing: None,
             downloading: None,
             fav_offer: None,
+            preview: None,
         };
         ui.set_playlists(ModelRc::from(state.tiles.clone()));
         ui.set_playlist_tracks(ModelRc::from(state.tracks.clone()));
@@ -138,7 +147,11 @@ impl Presenter {
 
     pub(super) fn apply_playlist(&mut self, ui: &AppWindow, event: PlaylistEvent) {
         match event {
-            PlaylistEvent::List { rows } => self.set_playlist_rows(rows),
+            PlaylistEvent::List { rows } => {
+                let names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
+                self.set_playlist_rows(rows);
+                self.mix_saved_check(ui, &names);
+            }
             PlaylistEvent::Created { playlist_id } => {
                 // Импорт тоже шлёт `Created`: открываем только плейлист, созданный кнопкой «Создать».
                 if std::mem::take(&mut self.playlists.create_navigate) {
@@ -146,6 +159,7 @@ impl Presenter {
                     ui.set_page(11);
                 }
             }
+            PlaylistEvent::PreviewOpened { playlist_id } => self.preview_opened(ui, playlist_id),
             PlaylistEvent::Detail { playlist, items } => {
                 if self.playlists.opened == Some(playlist.id) {
                     self.set_playlist_detail(ui, playlist, items);
@@ -178,16 +192,22 @@ impl Presenter {
                 // файл лайков (Exportify «Liked Songs» и т. п.): предложить «Избранное»
                 let found = report.found + report.doubtful;
                 let likes = looks_like_likes(&report.playlist_name) || looks_like_likes(&self.playlists.import_path);
-                self.show_report(ui, report, None);
+                let total = report.total;
+                self.preview_loaded(ui, id, None);
+                if self.playlists.opened == Some(id) {
+                    self.show_playlist_notice(ui, trf("Найдено {} из {}", &[&found.to_string(), &total.to_string()]));
+                }
                 if likes && found > 0 {
                     self.offer_favorites(ui, id, found);
                 }
-                self.select_playlist(ui, id);
-                ui.set_page(12);
             }
             PlaylistEvent::ImportFailed { message, .. } => {
                 self.playlists.import_job = None;
                 ui.set_import_step(0);
+                if let Some(id) = self.playlists.preview.filter(|_| ui.get_playlist_loading()) {
+                    let error = (message != IMPORT_CANCELLED).then(|| trf("Не получилось: {}", &[&message]));
+                    self.preview_loaded(ui, id, error);
+                }
                 if message == IMPORT_CANCELLED {
                     ui.set_import_open(false);
                 } else {
@@ -275,15 +295,27 @@ impl Presenter {
 
     /// Смена текущего трека: флаг «играет» в строках открытого плейлиста.
     pub(super) fn refresh_playlist_playing(&mut self) {
-        let active = self.active_recording.map(|r| r.0 as i32);
-        let model = self.playlists.tracks.clone();
-        for i in 0..model.row_count() {
-            if let Some(mut d) = model.row_data(i) {
-                let playing = Some(d.recording_id) == active;
-                if d.playing != playing {
-                    d.playing = playing;
-                    model.set_row_data(i, d);
-                }
+        let prev = self.playlists.playing_rec;
+        let curr = self.active_recording.map(|r| r.0);
+        if prev == curr {
+            return;
+        }
+        self.playlists.playing_rec = curr;
+        let model = &self.playlists.tracks;
+        for (i, item) in self.playlists.items.iter().enumerate() {
+            let id = item.recording_id.0;
+            let playing = if Some(id) == curr {
+                true
+            } else if Some(id) == prev {
+                false
+            } else {
+                continue;
+            };
+            if let Some(mut d) = model.row_data(i)
+                && d.playing != playing
+            {
+                d.playing = playing;
+                model.set_row_data(i, d);
             }
         }
     }
@@ -314,12 +346,23 @@ impl Presenter {
     // ================================================================= списки
 
     fn set_playlist_rows(&mut self, rows: Vec<PlaylistRow>) {
+        self.playlists.recency = rows.iter().map(|r| r.id).collect();
+        self.pins_sync(&rows);
+        self.playlists.rows = rows;
+        self.arrange_playlists();
+        self.refresh_recent();
+    }
+
+    /// Порядок плиток: сначала закреплённые (последний закреплённый — первым), дальше — как прислало ядро.
+    pub(super) fn arrange_playlists(&mut self) {
         self.artwork.forget_targets(|t| matches!(t, Target::PlaylistTile(_)));
-        let data: Vec<PlaylistTileData> = rows.iter().map(playlist_tile).collect();
+        let mut rows = std::mem::take(&mut self.playlists.rows);
+        let recency = &self.playlists.recency;
+        rows.sort_by_key(|r| (self.pins.position(r.id.0), recency.iter().position(|id| *id == r.id)));
+        let data: Vec<PlaylistTileData> =
+            rows.iter().map(|r| PlaylistTileData { pinned: self.pins.is_pinned(r.id.0), ..playlist_tile(r) }).collect();
         self.playlists.tiles.set_vec(data);
         self.playlists.rows = rows;
-        self.refresh_recent();
-        self.sidebar_sync_playlists();
     }
 
     /// «Недавние» на «Главной»: открытые в этом сеансе, затем недавно изменённые (порядок `List`).
@@ -327,7 +370,7 @@ impl Presenter {
         let rows = &self.playlists.rows;
         self.playlists.opened_order.retain(|id| rows.iter().any(|r| r.id == *id));
         let mut ids: Vec<PlaylistId> = Vec::new();
-        for id in self.playlists.opened_order.iter().copied().chain(rows.iter().map(|r| r.id)) {
+        for id in self.playlists.opened_order.iter().chain(&self.playlists.recency).copied() {
             if ids.len() == HOME_RECENT_SLOTS {
                 break;
             }
@@ -344,6 +387,11 @@ impl Presenter {
     }
 
     pub fn request_playlist_cover(&mut self, index: i32) {
+        let Some(ui) = self.ui() else { return };
+        if ui.get_page() != 10 {
+            self.hidden_cover_asks = true;
+            return;
+        }
         let Ok(index) = usize::try_from(index) else { return };
         if self.playlists.tiles.row_data(index).is_some_and(|d| d.has_cover) {
             return;
@@ -406,6 +454,9 @@ impl Presenter {
 
     /// Открыть плейлист: сбрасывает прежнее содержимое, если открывается другой, и запрашивает `Detail`.
     fn select_playlist(&mut self, ui: &AppWindow, id: PlaylistId) {
+        if self.playlists.preview.is_some_and(|p| p != id) {
+            self.discard_preview(ui);
+        }
         if self.playlists.opened != Some(id) {
             self.clear_playlist_detail(ui);
         }
@@ -424,15 +475,19 @@ impl Presenter {
         ui.set_playlist_downloading(downloading);
         ui.set_playlist_download_done(done as i32);
         ui.set_playlist_download_total(total as i32);
-        self.playlists.opened_order.retain(|x| *x != id);
-        self.playlists.opened_order.insert(0, id);
-        self.refresh_recent();
-        self.sidebar_touch_playlist(id);
+        // просмотр в «Недавние» не попадает (пока его не добавили в фонотеку)
+        if self.playlists.preview != Some(id) {
+            self.touch_recent_playlist(id);
+        }
         ui.set_playlist_id(id.0 as i32);
         self.send_playlist(PlaylistCommand::Open { playlist_id: id });
     }
 
     fn set_playlist_detail(&mut self, ui: &AppWindow, playlist: PlaylistRow, mut items: Vec<PlaylistTrackRow>) {
+        ui.set_playlist_preview(playlist.preview);
+        if !playlist.preview && self.playlists.preview == Some(playlist.id) {
+            self.playlists.preview = None;
+        }
         if self.playlists.pending_remove_pid == Some(playlist.id) {
             let hidden: Vec<PlaylistItemId> = self.playlists.pending_remove.iter().map(|(_, r, _)| r.item_id).collect();
             items.retain(|t| !hidden.contains(&t.item_id));
@@ -443,40 +498,92 @@ impl Presenter {
         ui.set_playlist_review_count(playlist.doubtful_count as i32);
         self.artwork.forget_targets(|t| matches!(t, Target::PlaylistTrack(_)));
         let active = self.active_recording;
-        // Тот же плейлист пришёл заново (после изменений): готовые миниатюры строк с той же
-        // обложкой остаются, чтобы список не мигал заглушками.
-        let mut kept: HashMap<PlaylistItemId, (CoverKey, Image)> = HashMap::new();
-        if self.playlists.detail.as_ref().is_some_and(|d| d.id == playlist.id) {
-            for (i, old) in self.playlists.items.iter().enumerate() {
-                if let (Some(key), Some(d)) = (old.cover_key.clone(), self.playlists.tracks.row_data(i))
-                    && d.has_cover
-                {
-                    kept.insert(old.item_id, (key, d.cover));
+        let same_playlist = self.playlists.detail.as_ref().is_some_and(|d| d.id == playlist.id);
+        let new_playing = active.map(|r| r.0);
+        if same_playlist {
+            // Тот же плейлист пришёл заново: обновляем модель поточечно без set_vec,
+            // чтобы список не мигал и не дёргал скролл.
+            let old_playing = self.playlists.playing_rec;
+            let old_keys: Vec<(&PlaylistTrackRow, bool)> =
+                self.playlists.items.iter().map(|t| (t, Some(t.recording_id.0) == old_playing)).collect();
+            let new_keys: Vec<(&PlaylistTrackRow, bool)> =
+                items.iter().map(|t| (t, Some(t.recording_id.0) == new_playing)).collect();
+            let diff = diff_rows(&old_keys, &new_keys);
+            let model_len = self.playlists.tracks.row_count();
+            if !diff.update.is_empty() || diff.truncate_to < model_len || diff.push_from < items.len() {
+                self.artwork.forget_targets(|t| match t {
+                    Target::PlaylistTrack(i) => *i >= diff.truncate_to || diff.update.binary_search(i).is_ok(),
+                    _ => false,
+                });
+                let mut needed: HashSet<PlaylistItemId> = HashSet::new();
+                for &i in &diff.update {
+                    needed.insert(items[i].item_id);
                 }
-            }
-        }
-        let data: Vec<PlaylistTrackData> = items
-            .iter()
-            .map(|t| {
-                let mut d = playlist_track_data(t, active);
-                if let Some((key, img)) = kept.remove(&t.item_id)
-                    && t.cover_key.as_ref() == Some(&key)
-                {
-                    d.cover = img;
-                    d.has_cover = true;
+                for t in &items[diff.push_from..] {
+                    needed.insert(t.item_id);
                 }
-                d
-            })
-            .collect();
-        let reused: Vec<usize> = data.iter().enumerate().filter(|(_, d)| d.has_cover).map(|(i, _)| i).collect();
-        self.playlists.tracks.set_vec(data);
-        self.playlists.items = items;
-        self.playlists.detail = Some(playlist);
-        // Оставленные миниатюры снова привязываем к кешу обложек (вытеснение, обновления).
-        for i in reused {
-            if let Some(key) = self.playlists.items.get(i).and_then(|t| t.cover_key.clone()) {
-                let _ = self.request(&key, ROW_COVER_PX, Target::PlaylistTrack(i));
+                let mut kept: HashMap<PlaylistItemId, (RecordingId, CoverKey, Image)> = HashMap::new();
+                for (i, old) in self.playlists.items.iter().enumerate() {
+                    if !needed.contains(&old.item_id) {
+                        continue;
+                    }
+                    if let (Some(key), Some(d)) = (old.cover_key.clone(), self.playlists.tracks.row_data(i))
+                        && d.has_cover
+                    {
+                        kept.insert(old.item_id, (old.recording_id, key, d.cover));
+                    }
+                }
+                let mut reused: Vec<usize> = Vec::new();
+                let build_row =
+                    |t: &PlaylistTrackRow, kept: &mut HashMap<PlaylistItemId, (RecordingId, CoverKey, Image)>| {
+                        let mut d = playlist_track_data(t, active);
+                        if let Some((rec, key, img)) = kept.remove(&t.item_id)
+                            && rec == t.recording_id
+                            && t.cover_key.as_ref() == Some(&key)
+                        {
+                            d.cover = img;
+                            d.has_cover = true;
+                        }
+                        d
+                    };
+                for &i in &diff.update {
+                    let d = build_row(&items[i], &mut kept);
+                    if d.has_cover {
+                        reused.push(i);
+                    }
+                    self.playlists.tracks.set_row_data(i, d);
+                }
+                for i in (diff.truncate_to..model_len).rev() {
+                    self.playlists.tracks.remove(i);
+                }
+                for (offset, t) in items[diff.push_from..].iter().enumerate() {
+                    let d = build_row(t, &mut kept);
+                    if d.has_cover {
+                        reused.push(diff.push_from + offset);
+                    }
+                    self.playlists.tracks.push(d);
+                }
+                self.playlists.items = items;
+                self.playlists.playing_rec = new_playing;
+                self.playlists.detail = Some(playlist);
+                // Оставленные миниатюры снова привязываем к кешу обложек (вытеснение, обновления).
+                for i in reused {
+                    if let Some(key) = self.playlists.items.get(i).and_then(|t| t.cover_key.clone()) {
+                        let _ = self.request(&key, ROW_COVER_PX, Target::PlaylistTrack(i));
+                    }
+                }
+            } else {
+                self.playlists.items = items;
+                self.playlists.playing_rec = new_playing;
+                self.playlists.detail = Some(playlist);
             }
+        } else {
+            self.artwork.forget_targets(|t| matches!(t, Target::PlaylistTrack(_)));
+            let data: Vec<PlaylistTrackData> = items.iter().map(|t| playlist_track_data(t, active)).collect();
+            self.playlists.tracks.set_vec(data);
+            self.playlists.items = items;
+            self.playlists.playing_rec = new_playing;
+            self.playlists.detail = Some(playlist);
         }
         self.refresh_playlist_covers();
     }
@@ -486,14 +593,18 @@ impl Presenter {
         if candidates.is_empty() {
             return;
         }
+        let ready: HashSet<CandidateId> = candidates.iter().copied().collect();
         for (i, item) in self.playlists.items.iter_mut().enumerate() {
             let Some(c) = item.candidate_id else { continue };
-            if !candidates.contains(&c) || item.source.is_none() {
+            if item.source.is_none()
+                || matches!(item.badge, AvailabilityBadge::CachedReady | AvailabilityBadge::PinnedOffline)
+                || !ready.contains(&c)
+            {
                 continue;
             }
             item.badge = AvailabilityBadge::CachedReady;
             if let Some(mut d) = self.playlists.tracks.row_data(i)
-                && !d.downloaded
+                && (!d.downloaded || d.availability != 1)
             {
                 d.downloaded = true;
                 d.availability = 1;
@@ -504,16 +615,19 @@ impl Presenter {
 
     /// Мозаика: до четырёх различных обложек среди строк, по порядку плейлиста.
     fn refresh_playlist_covers(&mut self) {
-        self.artwork.forget_targets(|t| matches!(t, Target::PlaylistCover(_)));
         let mut keys: Vec<CoverKey> = Vec::new();
-        for key in self.playlists.items.iter().filter_map(|t| t.cover_key.clone()) {
+        for key in self.playlists.items.iter().filter_map(|t| t.cover_key.as_ref()) {
             if keys.len() == MOSAIC_SLOTS {
                 break;
             }
-            if !keys.contains(&key) {
-                keys.push(key);
+            if !keys.contains(key) {
+                keys.push(key.clone());
             }
         }
+        if keys == self.playlists.cover_keys && self.playlists.covers.row_count() == keys.len() {
+            return;
+        }
+        self.artwork.forget_targets(|t| matches!(t, Target::PlaylistCover(_)));
         self.playlists.covers.set_vec(vec![Image::default(); keys.len()]);
         self.playlists.cover_keys = keys.clone();
         for (slot, key) in keys.iter().enumerate() {
@@ -530,6 +644,7 @@ impl Presenter {
         self.playlists.detail = None;
         self.playlists.items.clear();
         self.playlists.tracks.set_vec(Vec::new());
+        self.playlists.playing_rec = None;
         self.playlists.cover_keys.clear();
         self.playlists.covers.set_vec(Vec::new());
         self.playlists.pending_find = None;
@@ -609,8 +724,9 @@ impl Presenter {
         if pending.is_empty() || pid != self.playlists.opened {
             return;
         }
-        for (i, row, data) in pending.into_iter().rev() {
+        for (i, row, mut data) in pending.into_iter().rev() {
             let at = i.min(self.playlists.items.len());
+            data.playing = Some(row.recording_id) == self.active_recording;
             self.playlists.items.insert(at, row);
             self.playlists.tracks.insert(at, data);
         }
@@ -643,6 +759,84 @@ impl Presenter {
     /// Сохранить плейлист в M3U8 (путь выбран в диалоге).
     pub fn export_playlist(&mut self, id: i32, path: String) {
         self.send_playlist(PlaylistCommand::ExportM3u { playlist_id: PlaylistId(i64::from(id)), path });
+    }
+
+    fn touch_recent_playlist(&mut self, id: PlaylistId) {
+        self.playlists.opened_order.retain(|x| *x != id);
+        self.playlists.opened_order.insert(0, id);
+        self.refresh_recent();
+    }
+
+    // ================================================================= просмотр
+
+    /// Ядро открыло просмотр (по ссылке или из файла): сразу на его экран, треки догрузятся.
+    fn preview_opened(&mut self, ui: &AppWindow, id: PlaylistId) {
+        if self.playlists.preview.is_some_and(|p| p != id) {
+            self.discard_preview(ui);
+        }
+        self.playlists.preview = Some(id);
+        ui.set_playlist_loading(true);
+        ui.set_playlist_load_error("".into());
+        ui.set_playlist_preview(true);
+        // окна импорта (ссылка, файл) больше не нужны: ход загрузки виден на экране плейлиста
+        ui.set_svc_import_open(false);
+        ui.set_svc_import_link("".into());
+        ui.set_import_open(false);
+        ui.set_import_step(0);
+        ui.set_import_file("".into());
+        self.select_playlist(ui, id);
+        ui.set_page(11);
+    }
+
+    /// Загрузка просмотра закончилась (`error` — не получилось).
+    pub(super) fn preview_loaded(&mut self, ui: &AppWindow, id: PlaylistId, error: Option<String>) {
+        if self.playlists.opened == Some(id) {
+            ui.set_playlist_loading(false);
+            ui.set_playlist_load_error(error.unwrap_or_default().into());
+        }
+    }
+
+    /// Открытый просмотр, ждущий треков из сервиса (`AdapterImport` не знает плейлиста до `Done`).
+    pub(super) fn loading_preview(&self, ui: &AppWindow) -> Option<PlaylistId> {
+        self.playlists.preview.filter(|_| ui.get_playlist_loading())
+    }
+
+    /// Ушли с просмотра, не добавив его: ядро его удаляет.
+    fn discard_preview(&mut self, ui: &AppWindow) {
+        let Some(id) = self.playlists.preview.take() else { return };
+        self.send_playlist(PlaylistCommand::DiscardPreview { playlist_id: id });
+        if self.playlists.opened == Some(id) {
+            self.clear_playlist_detail(ui);
+        }
+        self.playlists.scroll.remove(&id);
+        ui.set_playlist_preview(false);
+        ui.set_playlist_loading(false);
+        ui.set_playlist_load_error("".into());
+    }
+
+    /// Сменился экран: с просмотра ушли (кроме «Сейчас играет», настроек и отчёта импорта) — удалить.
+    pub fn page_changed(&mut self, page: i32) {
+        let Some(ui) = self.ui() else { return };
+        if self.playlists.preview.is_some() && !matches!(page, 4 | 5 | 11 | 12) {
+            self.discard_preview(&ui);
+        }
+        // Скрытые экраны пропускали запросы обложек — при возврате будим таймеры один раз.
+        if matches!(page, 13 | 6 | 10) && self.hidden_cover_asks {
+            self.hidden_cover_asks = false;
+            let epoch = ui.global::<CoverSync>().get_epoch();
+            ui.global::<CoverSync>().set_epoch(epoch.wrapping_add(1));
+        }
+    }
+
+    /// «Добавить в фонотеку».
+    pub fn keep_preview_playlist(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let Some(id) = self.playlists.preview.take() else { return };
+        self.send_playlist(PlaylistCommand::KeepPreview { playlist_id: id });
+        ui.set_playlist_preview(false);
+        self.touch_recent_playlist(id);
+        let name = ui.get_playlist_name().to_string();
+        self.show_playlist_notice(&ui, trf("«{}» добавлен в фонотеку", &[&name]));
     }
 
     /// Сообщение в снекбаре экрана «Плейлист» на несколько секунд.
@@ -679,18 +873,12 @@ impl Presenter {
 
     /// Строка «Только метаданные» без копии: отчёт импорта, вкладка «Не найдено», поиск по строке.
     pub fn playlist_find(&mut self, index: i32) {
-        let Some(ui) = self.ui() else { return };
         let Some(item) = self.item_at(index) else { return };
         if item.candidate_id.is_some() {
             return;
         }
         let item_id = item.item_id;
         let Some(pid) = self.playlists.opened else { return };
-        let manual = self.playlists.detail.as_ref().is_some_and(|d| d.kind == PlaylistKind::Manual);
-        if manual {
-            ui.set_error_text(tr("Для этой строки нет отчёта импорта").into());
-            return;
-        }
         self.playlists.pending_find = Some(item_id);
         self.send_playlist(PlaylistCommand::GetImportReport { playlist_id: pid });
     }
@@ -1020,6 +1208,7 @@ fn playlist_tile(row: &PlaylistRow) -> PlaylistTileData {
         review_count: row.doubtful_count as i32,
         cover: Image::default(),
         has_cover: false,
+        pinned: false,
     }
 }
 
@@ -1084,6 +1273,23 @@ fn playlist_track_data(t: &PlaylistTrackRow, active: Option<RecordingId>) -> Pla
     }
 }
 
+/// План точечного обновления модели строк по порядку.
+#[derive(Debug, PartialEq, Eq)]
+struct RowDiff {
+    /// Индексы `i < min(old.len(), new.len())`, в которых строка отличается.
+    update: Vec<usize>,
+    /// До какой длины обрезать модель (удаляя лишние строки с конца).
+    truncate_to: usize,
+    /// С какого индекса дописывать новые строки через `push`.
+    push_from: usize,
+}
+
+fn diff_rows<T: PartialEq>(old: &[T], new: &[T]) -> RowDiff {
+    let common = old.len().min(new.len());
+    let update = (0..common).filter(|&i| old[i] != new[i]).collect();
+    RowDiff { update, truncate_to: new.len(), push_from: common }
+}
+
 /// Похоже на лайки из другого сервиса: «Лайки», «Понравившиеся», «Liked Songs», «Favorites»…
 /// (по названию плейлиста или имени файла импорта).
 pub(super) fn looks_like_likes(name: &str) -> bool {
@@ -1095,7 +1301,7 @@ pub(super) fn looks_like_likes(name: &str) -> bool {
 
 #[cfg(test)]
 mod likes_name_tests {
-    use super::looks_like_likes;
+    use super::{RowDiff, diff_rows, looks_like_likes};
 
     #[test]
     fn likes_names() {
@@ -1105,5 +1311,15 @@ mod likes_name_tests {
         for n in ["киберпук", "Road Trip", "Stars Intertwined"] {
             assert!(!looks_like_likes(n), "{n}");
         }
+    }
+
+    #[test]
+    fn diff_rows_plan() {
+        assert_eq!(diff_rows(&[1, 2, 3], &[1, 2, 3]), RowDiff { update: vec![], truncate_to: 3, push_from: 3 });
+        assert_eq!(diff_rows(&[1, 2, 3], &[1, 9, 3]), RowDiff { update: vec![1], truncate_to: 3, push_from: 3 });
+        assert_eq!(diff_rows(&[1, 2, 3], &[1, 9]), RowDiff { update: vec![1], truncate_to: 2, push_from: 2 });
+        assert_eq!(diff_rows(&[1, 2], &[1, 2, 3, 4]), RowDiff { update: vec![], truncate_to: 4, push_from: 2 });
+        assert_eq!(diff_rows::<i32>(&[], &[1, 2]), RowDiff { update: vec![], truncate_to: 2, push_from: 0 });
+        assert_eq!(diff_rows(&[1, 2], &[]), RowDiff { update: vec![], truncate_to: 0, push_from: 0 });
     }
 }

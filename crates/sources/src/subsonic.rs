@@ -123,6 +123,7 @@ impl Subsonic {
             ext,
             expected_size: None,
             supports_range: true,
+            layout: Default::default(),
         })
     }
 
@@ -223,6 +224,7 @@ impl Source for Subsonic {
             ext: t.format.clone().unwrap_or_else(|| "bin".to_string()),
             expected_size: None,
             supports_range: true,
+            layout: Default::default(),
         })
     }
 }

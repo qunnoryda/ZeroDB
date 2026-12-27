@@ -2,78 +2,12 @@
 // (флаг onboarding.json, см. presenter/onboarding.rs). Язык, тема, папки, обложки и аккаунт —
 // те же свойства и обратные вызовы, что в «Настройках» и окне «Аккаунт» (app.slint).
 
-import { Palette, Layout, Type, Motion } from "theme.slint";
-import { Icons } from "icons.slint";
-import { Button, Chip, Toggle, IconButton, Icon } from "components.slint";
+
 import { AccountPanel } from "account.slint";
-
-// Карточка темы: превью и подпись. Такая же, как в «Настройках» (там компонент не экспортируется).
-component OnboardingThemeCard inherits Rectangle {
-    in property <string> label;
-    in property <int> value;
-    in property <int> current;
-    callback clicked();
-
-    width: 168px;
-    height: 112px;
-    // карточка: крупное скругление, без тени; выбранная — акцентная рамка
-    border-radius: Layout.radius-l;
-    border-width: root.current == root.value ? 2px : 1px;
-    border-color: root.current == root.value ? Palette.accent : (area.has-hover ? Palette.outline : Palette.hairline);
-    animate border-color { duration: Motion.pop; easing: ease-out-quad; }
-    animate background { duration: Motion.hover; easing: linear; }
-    background: area.has-hover ? Palette.hover : Palette.surface;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-action-default => { root.clicked(); }
-
-    VerticalLayout {
-        padding: 8px;
-        spacing: 8px;
-
-        Rectangle {
-            height: 72px;
-            border-radius: Layout.radius-s;
-            clip: true;
-            background: root.value == 2 ? #1D1D1F : #F5F5F7;
-            Rectangle {
-                x: 12px;
-                y: 12px;
-                width: parent.width - 24px;
-                height: parent.height - 24px;
-                border-radius: Layout.radius-s;
-                background: root.value == 2 ? #272729 : #FFFFFF;
-            }
-            if root.value == 0 : Rectangle {
-                x: parent.width / 2;
-                width: parent.width / 2;
-                height: parent.height;
-                background: #272729;
-            }
-            if root.value == 0 : Rectangle {
-                x: parent.width / 2 + 12px;
-                y: 12px;
-                width: parent.width / 2 - 24px;
-                height: parent.height - 24px;
-                border-radius: Layout.radius-s;
-                background: #272729;
-            }
-        }
-        Text {
-            text: root.label;
-            color: Palette.text;
-            font-size: Type.cap;
-            font-weight: Type.semibold;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-    }
-
-    area := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
+import { Button, Chip, Icon, IconButton, Toggle } from "base.slint";
+import { Icons } from "icons.slint";
+import { ThemeCard } from "settings.slint";
+import { Layout, Motion, Palette, Type } from "theme.slint";
 
 export component Onboarding inherits Rectangle {
     // ----- язык, тема, папки и обложки: те же свойства, что в «Настройках»
@@ -91,6 +25,7 @@ export component Onboarding inherits Rectangle {
 
     // ----- аккаунт: те же свойства, что в окне «Аккаунт»
     in property <string> acc-email;
+    in property <int> acc-provider: -1;
     in property <string> acc-display-name;
     in property <string> acc-initial;
     in property <image> acc-avatar;
@@ -163,7 +98,7 @@ export component Onboarding inherits Rectangle {
 
         VerticalLayout {
             padding: 40px;
-            spacing: 24px;
+            spacing: Layout.space-lg;
 
             // индикатор шагов: три полоски, текущая — акцентом
             HorizontalLayout {
@@ -174,7 +109,7 @@ export component Onboarding inherits Rectangle {
                     height: 4px;
                     border-radius: 2px;
                     background: i == root.step ? Palette.accent : Palette.rule;
-                    animate background { duration: Motion.hover; easing: linear; }
+                    animate background { duration: Motion.hover; easing: ease-out-quad; }
                 }
             }
 
@@ -189,14 +124,12 @@ export component Onboarding inherits Rectangle {
                     height: parent.height;
                     visible: root.step == 0;
                     x: root.stepping ? (root.step-dir == 1 ? Motion.slide-offset : -Motion.slide-offset) : 0px;
-                    opacity: root.stepping ? 0 : 1;
-                    animate opacity { duration: root.stepping ? 0ms : Motion.enter; easing: ease-out-quad; }
-                    animate x { duration: root.stepping ? 0ms : Motion.enter; easing: ease-out-quint; }
+                    animate x { duration: root.stepping ? 0ms : Motion.enter; easing: spring(0); }
 
                     VerticalLayout {
                         width: parent.width;
                         height: parent.height;
-                        spacing: 12px;
+                        spacing: Layout.space-sm;
 
                         // заголовок выезжает снизу при открытии мастера (обёртка: у элемента раскладки нельзя задать y)
                         Rectangle {
@@ -205,7 +138,7 @@ export component Onboarding inherits Rectangle {
                                 width: parent.width;
                                 height: self.preferred-height;
                                 y: root.booted ? 0px : Motion.enter-offset;
-                                animate y { duration: Motion.enter; easing: ease-out-quint; }
+                                animate y { duration: Motion.enter; easing: spring(0); }
                                 text: @tr("Добро пожаловать в ZeroDB");
                                 color: Palette.text;
                                 font-size: Type.display;
@@ -228,7 +161,7 @@ export component Onboarding inherits Rectangle {
                             font-weight: Type.semibold;
                         }
                         HorizontalLayout {
-                            spacing: 8px;
+                            spacing: Layout.space-xs;
                             alignment: start;
                             Chip {
                                 text: @tr("Как в системе");
@@ -257,9 +190,9 @@ export component Onboarding inherits Rectangle {
                             font-weight: Type.semibold;
                         }
                         HorizontalLayout {
-                            spacing: 12px;
+                            spacing: Layout.space-sm;
                             alignment: start;
-                            OnboardingThemeCard {
+                            ThemeCard {
                                 label: @tr("Светлая");
                                 value: 1;
                                 current: root.theme-mode;
@@ -268,7 +201,7 @@ export component Onboarding inherits Rectangle {
                                     root.theme-changed(1);
                                 }
                             }
-                            OnboardingThemeCard {
+                            ThemeCard {
                                 label: @tr("Тёмная");
                                 value: 2;
                                 current: root.theme-mode;
@@ -277,7 +210,7 @@ export component Onboarding inherits Rectangle {
                                     root.theme-changed(2);
                                 }
                             }
-                            OnboardingThemeCard {
+                            ThemeCard {
                                 label: @tr("Как в системе");
                                 value: 0;
                                 current: root.theme-mode;
@@ -297,14 +230,12 @@ export component Onboarding inherits Rectangle {
                     height: parent.height;
                     visible: root.step == 1;
                     x: root.stepping ? (root.step-dir == 1 ? Motion.slide-offset : -Motion.slide-offset) : 0px;
-                    opacity: root.stepping ? 0 : 1;
-                    animate opacity { duration: root.stepping ? 0ms : Motion.enter; easing: ease-out-quad; }
-                    animate x { duration: root.stepping ? 0ms : Motion.enter; easing: ease-out-quint; }
+                    animate x { duration: root.stepping ? 0ms : Motion.enter; easing: spring(0); }
 
                     VerticalLayout {
                         width: parent.width;
                         height: parent.height;
-                        spacing: 12px;
+                        spacing: Layout.space-sm;
 
                         Text {
                             opacity: root.stepping ? 0 : 1;
@@ -335,7 +266,7 @@ export component Onboarding inherits Rectangle {
                                 padding-right: 4px;
                                 padding-top: 6px;
                                 padding-bottom: 6px;
-                                spacing: 8px;
+                                spacing: Layout.space-xs;
                                 alignment: stretch;
                                 VerticalLayout {
                                     alignment: center;
@@ -390,7 +321,7 @@ export component Onboarding inherits Rectangle {
                         HorizontalLayout {
                             opacity: root.stepping ? 0 : 1;
                             animate opacity { duration: root.stepping ? 0ms : Motion.enter; delay: root.stepping ? 0ms : Motion.section(3); easing: ease-out-quad; }
-                            spacing: 16px;
+                            spacing: Layout.space-md;
                             VerticalLayout {
                                 horizontal-stretch: 1;
                                 alignment: center;
@@ -427,14 +358,12 @@ export component Onboarding inherits Rectangle {
                     height: parent.height;
                     visible: root.step == 2;
                     x: root.stepping ? (root.step-dir == 1 ? Motion.slide-offset : -Motion.slide-offset) : 0px;
-                    opacity: root.stepping ? 0 : 1;
-                    animate opacity { duration: root.stepping ? 0ms : Motion.enter; easing: ease-out-quad; }
-                    animate x { duration: root.stepping ? 0ms : Motion.enter; easing: ease-out-quint; }
+                    animate x { duration: root.stepping ? 0ms : Motion.enter; easing: spring(0); }
 
                     VerticalLayout {
                         width: parent.width;
                         height: parent.height;
-                        spacing: 12px;
+                        spacing: Layout.space-sm;
 
                         Text {
                             opacity: root.stepping ? 0 : 1;
@@ -462,6 +391,7 @@ export component Onboarding inherits Rectangle {
                             width: parent.width;
                             vertical-stretch: 1;
                             acc-email: root.acc-email;
+                            acc-provider: root.acc-provider;
                             acc-display-name: root.acc-display-name;
                             acc-initial: root.acc-initial;
                             acc-avatar: root.acc-avatar;
@@ -492,11 +422,11 @@ export component Onboarding inherits Rectangle {
             Rectangle {
                 height: nav.preferred-height;
                 nav := HorizontalLayout {
-                spacing: 8px;
+                spacing: Layout.space-xs;
                 width: parent.width;
                 height: parent.height;
                 y: root.booted ? 0px : Motion.rise-offset;
-                animate y { duration: Motion.slide; delay: Motion.section(1); easing: ease-out-quint; }
+                animate y { duration: Motion.slide; delay: Motion.section(1); easing: spring(0); }
                 Button {
                     text: @tr("Пропустить настройку");
                     kind: 2;

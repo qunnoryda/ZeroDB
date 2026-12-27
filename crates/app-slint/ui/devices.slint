@@ -1,0 +1,294 @@
+// Панель «Устройства»: кто из устройств аккаунта сейчас в сети (ADR 0004).
+// Выходит из кнопки в нижней панели и возвращается в неё движением MorphBox, как меню скорости и очереди.
+// Содержимое и состояние связи присылает presenter/devices.rs.
+
+import { Button, Glass, Icon, KeyFocus, MenuThrow } from "base.slint";
+import { Icons } from "icons.slint";
+import { MorphBox } from "popups.slint";
+import { RoomPane } from "room.slint";
+import { DeviceData } from "types.slint";
+import { Glassy, Layout, Motion, Palette, Type } from "theme.slint";
+
+// Плашка «Играет на: …» над плеером: плеер показывает другое устройство. Нажатие открывает панель.
+export component PlayingElsewhere inherits Rectangle {
+    in property <string> device;
+    // своя подпись вместо «Играет на: …»: комната «Слушать вместе»
+    in property <string> label;
+    in property <bool> playing: false;
+    in property <bool> on: false;
+    callback clicked();
+    width: Math.min(320px, words.preferred-width + 52px);
+    height: 32px;
+    border-radius: self.height / 2;
+    // гаснущая не пропускает клики в никуда
+    visible: root.on || self.fade > 0.01;
+    property <float> fade: root.on ? 1 : 0;
+    animate fade { duration: root.on ? Motion.enter : Motion.exit-fade; easing: ease-out-quad; }
+    opacity: root.fade;
+    accessible-role: button;
+    accessible-label: words.text;
+    accessible-action-default => { root.clicked(); }
+    Glass {
+        width: root.width;
+        height: root.height;
+        border-radius: root.border-radius;
+        page: true;
+    }
+    Rectangle {
+        border-radius: root.border-radius;
+        border-width: 1px;
+        border-color: Glassy.track-rim;
+        background: area.has-hover ? Palette.glass-hover : transparent;
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
+    }
+    Icon {
+        x: 14px;
+        y: 8px;
+        size: 16px;
+        width: self.size;
+        height: self.size;
+        source: root.label != "" ? Icons.users : Icons.monitor-smartphone;
+        colorize: Palette.accent;
+    }
+    words := Text {
+        x: 38px;
+        width: root.width - 52px;
+        height: root.height;
+        text: root.label != "" ? root.label : root.playing ? @tr("Играет на: {}", root.device) : @tr("На паузе: {}", root.device);
+        color: Palette.text;
+        font-size: Type.cap;
+        font-weight: Type.semibold;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        enabled: root.on;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Слой на всё окно: щелчок мимо панели сворачивает её. Хозяин создаёт его на время показа и убирает по closed.
+export component DevicesPanel inherits Rectangle {
+    in property <[DeviceData]> devices;
+    // 0 — вход не выполнен, 1 — подключаемся, 2 — в сети, 3 — сервер не настроен
+    in property <int> link: 0;
+    // кнопка, из которой выходит панель (координаты окна)
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <length> anchor-w;
+    in property <length> anchor-h;
+    // перенести музыку на устройство
+    callback move-here(string);
+    callback sign-in();
+    // панель свернулась в кнопку
+    callback closed();
+
+    property <length> row-h: 52px;
+    property <bool> has-list: root.link == 2 && root.devices.length > 0;
+    // под списком из одного этого устройства — подсказка, как увидеть другие
+    property <string> note: root.link == 0 ? @tr("Войдите в аккаунт ZeroDB, чтобы видеть свои устройства и слушать вместе с друзьями")
+        : root.link == 3 ? @tr("Сервер ZeroDB пока не поддерживает устройства")
+        : root.link == 1 || !root.has-list ? @tr("Подключаемся… Если список не появился, проверьте интернет")
+        : root.devices.length == 1 ? @tr("Откройте ZeroDB на другом устройстве с этим же аккаунтом")
+        : "";
+    property <length> list-h: root.has-list ? Math.min(6, root.devices.length) * root.row-h : 0px;
+    property <length> note-h: root.note == "" ? 0px : note-text.preferred-height + 16px;
+    property <length> panel-w: 292px;
+    property <length> panel-h: 40px + root.list-h + root.note-h + (root.link == 0 ? 48px : 0px) + root.room-h;
+    property <length> room-h: root.link == 0 ? 0px : room.height;
+
+    // shown — через кадр: значение из init приходит без анимации
+    property <bool> shown: false;
+    property <bool> leaving: false;
+    // второй щелчок двойного нажатия по кнопке не должен сразу свернуть панель
+    property <bool> ready: false;
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            MenuThrow.shift = 0px;
+            MenuThrow.away = false;
+            MenuThrow.active = !Motion.reduced;
+            root.shown = true;
+        }
+    }
+    Timer {
+        interval: 300ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.ready = true;
+        }
+    }
+    close-timer := Timer {
+        interval: Motion.morph-done;
+        running: false;
+        triggered => {
+            self.running = false;
+            MenuThrow.away = false;
+            root.closed();
+        }
+    }
+    function dismiss() {
+        if (root.leaving) {
+            return;
+        }
+        MenuThrow.active = false;
+        root.leaving = true;
+        close-timer.running = true;
+    }
+
+    TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && root.ready) {
+                root.dismiss();
+            }
+        }
+        scroll-event(ev) => { return accept; }
+    }
+    KeyFocus {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.dismiss();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    morph := MorphBox {
+        width: root.width;
+        height: root.height;
+        menu-width: root.panel-w + 8px;
+        menu-h: root.panel-h + 8px;
+        anchor-x: root.anchor-x;
+        anchor-y: root.anchor-y;
+        anchor-w: root.anchor-w;
+        anchor-h: root.anchor-h;
+        shown: root.shown;
+        leaving: root.leaving;
+        changed throw => { MenuThrow.shift = self.throw; }
+        changed away => { MenuThrow.away = self.away; }
+
+        // содержимое постоянного размера, масштабируется целиком: раскладка текста не пересчитывается
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: root.panel-w;
+            height: root.panel-h;
+            transform-scale-x: Motion.gpu ? morph.kx : 1;
+            transform-scale-y: Motion.gpu ? morph.ky : 1;
+            transform-origin: { x: 0px, y: 0px };
+            // щелчки по самой панели её не закрывают
+            TouchArea { }
+            Text {
+                x: 12px;
+                y: 0px;
+                height: 36px;
+                text: @tr("Устройства");
+                color: Palette.secondary;
+                font-size: Type.cap;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+            if root.has-list : Flickable {
+                x: 0;
+                y: 40px;
+                width: root.panel-w;
+                height: root.list-h;
+                content-height: root.devices.length * root.row-h;
+                for d[i] in root.devices : Rectangle {
+                    property <string> state: d.moving ? @tr("Переносим…")
+                        : d.active ? (d.this ? @tr("Это устройство, музыка здесь") : @tr("Музыка здесь"))
+                        : d.can-move ? (d.this ? @tr("Продолжить на этом устройстве") : @tr("Продолжить здесь"))
+                        : d.this ? @tr("Это устройство") : @tr("В сети");
+                    x: 0;
+                    y: i * root.row-h;
+                    width: root.panel-w;
+                    height: root.row-h;
+                    accessible-role: button;
+                    accessible-enabled: d.can-move;
+                    accessible-label: "\{d.name}, \{self.state}";
+                    accessible-action-default => { root.move-here(d.id); }
+                    Rectangle {
+                        x: 2px;
+                        y: 2px;
+                        width: parent.width - 4px;
+                        height: parent.height - 4px;
+                        border-radius: Layout.radius-s;
+                        background: !d.can-move ? transparent : row-area.pressed ? Palette.glass-pressed
+                            : row-area.has-hover ? Palette.glass-hover : transparent;
+                        animate background { duration: row-area.pressed ? 0ms : Motion.hover; easing: ease-out-quad; }
+                    }
+                    Icon {
+                        x: 12px;
+                        y: 16px;
+                        size: 20px;
+                        width: self.size;
+                        height: self.size;
+                        source: d.platform == 0 ? Icons.monitor : d.platform == 1 ? Icons.smartphone : Icons.monitor-smartphone;
+                        colorize: d.active ? Palette.accent : Palette.text;
+                    }
+                    Text {
+                        x: 44px;
+                        y: 7px;
+                        width: root.panel-w - 56px;
+                        height: 20px;
+                        text: d.name;
+                        color: d.active ? Palette.accent : Palette.text;
+                        font-size: Type.body;
+                        font-weight: Type.semibold;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        x: 44px;
+                        y: 27px;
+                        width: root.panel-w - 56px;
+                        height: 16px;
+                        text: parent.state;
+                        color: d.moving ? Palette.accent : Palette.secondary;
+                        font-size: Type.cap;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    row-area := TouchArea {
+                        enabled: d.can-move;
+                        mouse-cursor: d.can-move ? pointer : default;
+                        clicked => { root.move-here(d.id); }
+                    }
+                }
+            }
+            note-text := Text {
+                x: 12px;
+                y: 40px + root.list-h + (root.has-list ? 4px : 0px);
+                width: root.panel-w - 24px;
+                text: root.note;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                wrap: word-wrap;
+            }
+            room := RoomPane {
+                x: 0;
+                y: 40px + root.list-h + root.note-h;
+                width: root.panel-w;
+                visible: root.link != 0;
+            }
+            if root.link == 0 : Button {
+                x: 12px;
+                y: root.panel-h - self.height - 12px;
+                width: root.panel-w - 24px;
+                text: @tr("Войти");
+                clicked => {
+                    // панель закроют сразу, без сворачивания: кнопку вернуть здесь
+                    MenuThrow.active = false;
+                    MenuThrow.away = false;
+                    root.sign-in();
+                }
+            }
+        }
+    }
+}

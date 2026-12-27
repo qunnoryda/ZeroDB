@@ -4,377 +4,360 @@ msgstr ""
 "Language: en\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-#: app-slint/src/background.rs:179
+#: app-slint/src/background.rs:183
 msgid "ZeroDB работает в фоне"
 msgstr "ZeroDB is running in the background"
 
-#: app-slint/src/background.rs:180
+#: app-slint/src/background.rs:184
 msgid "Музыка продолжает играть. Щелчок по значку — открыть окно, правая кнопка — плеер, «Выйти» — в меню «⋯»."
 msgstr "Music keeps playing. Click the icon to open the window, right-click for the player, and use “Quit” in the “⋯” menu."
 
-#: app-slint/src/discord.rs:265
+#: app-slint/src/discord.rs:466
 msgid "Без названия"
 msgstr "Untitled"
 
 #: app-slint/src/lyrics.rs:178
-msgid "Текст: {}"
-msgstr "Lyrics: {}"
-
-#: app-slint/src/lyrics.rs:63
 msgid "{}{},{} с"
 msgstr "{}{}.{} s"
 
-#: app-slint/src/lyrics.rs:85
+#: app-slint/src/lyrics.rs:200
 msgid "Искать в {}"
 msgstr "Search in {}"
 
-#: app-slint/src/lyrics.rs:88
+#: app-slint/src/lyrics.rs:203
 msgid "Латиница: вкл"
 msgstr "Latin: on"
 
-#: app-slint/src/lyrics.rs:88
+#: app-slint/src/lyrics.rs:203
 msgid "Латиница: выкл"
 msgstr "Latin: off"
 
-#: app-slint/src/lyrics.rs:90
+#: app-slint/src/lyrics.rs:205
 msgid "Вставить свой текст…"
 msgstr "Paste your own lyrics…"
 
-#: app-slint/src/main.rs:428
+#: app-slint/src/lyrics.rs:293
+msgid "Текст: {}"
+msgstr "Lyrics: {}"
+
+#: app-slint/src/main.rs:553
 msgid "Файл адаптера"
 msgstr "Adapter file"
 
-#: app-slint/src/main.rs:430
-#: app-slint/src/main.rs:783
+#: app-slint/src/main.rs:555
+#: app-slint/src/main.rs:985
 msgid "Все файлы"
 msgstr "All files"
 
-#: app-slint/src/main.rs:552
+#: app-slint/src/main.rs:690
 msgid "Папка с музыкой"
 msgstr "Music folder"
 
-#: app-slint/src/main.rs:574
+#: app-slint/src/main.rs:712
 msgid "Картинка для обложки"
 msgstr "Cover image"
 
-#: app-slint/src/main.rs:575
-#: app-slint/src/main.rs:676
+#: app-slint/src/main.rs:713
+#: app-slint/src/main.rs:872
 msgid "Картинки"
 msgstr "Images"
 
-#: app-slint/src/main.rs:583
+#: app-slint/src/main.rs:721
 msgid "ZeroDB-копия-{}.json"
 msgstr "ZeroDB-backup-{}.json"
 
-#: app-slint/src/main.rs:585
+#: app-slint/src/main.rs:723
 msgid "Сохранить резервную копию"
 msgstr "Save backup"
 
-#: app-slint/src/main.rs:587
-#: app-slint/src/main.rs:597
+#: app-slint/src/main.rs:725
+#: app-slint/src/main.rs:735
 msgid "Резервная копия ZeroDB"
 msgstr "ZeroDB backup"
 
-#: app-slint/src/main.rs:596
+#: app-slint/src/main.rs:734
 msgid "Восстановить из резервной копии"
 msgstr "Restore from backup"
 
-#: app-slint/src/main.rs:675
+#: app-slint/src/main.rs:871
 msgid "Выберите картинку для аватарки"
 msgstr "Choose a picture for your avatar"
 
-#: app-slint/src/main.rs:748
+#: app-slint/src/main.rs:950
 msgid "Экспорт плейлиста"
 msgstr "Export playlist"
 
-#: app-slint/src/main.rs:749
+#: app-slint/src/main.rs:951
 msgid "Плейлист"
 msgstr "Playlist"
 
-#: app-slint/src/main.rs:750
+#: app-slint/src/main.rs:952
 msgid "Плейлист M3U8"
 msgstr "M3U8 playlist"
 
-#: app-slint/src/main.rs:781
+#: app-slint/src/main.rs:983
 msgid "Файл плейлиста"
 msgstr "Playlist file"
 
-#: app-slint/src/presenter.rs:1235
+#: app-slint/src/presenter.rs:1078
+msgid "Вся очередь"
+msgstr "Full queue"
+
+#: app-slint/src/presenter.rs:1534
 msgid "Из источников"
 msgstr "From sources"
 
-#: app-slint/src/presenter.rs:1242
+#: app-slint/src/presenter.rs:1541
 msgid "Источник {} не ответил — повторить"
 msgstr "Source {} did not respond — retry"
 
-#: app-slint/src/presenter.rs:1355
+#: app-slint/src/presenter.rs:1654
 msgid "Трек {}"
 msgstr "Track {}"
 
-#: app-slint/src/presenter.rs:1453
+#: app-slint/src/presenter.rs:1792
 msgid "Подготовка…"
 msgstr "Preparing…"
 
-#: app-slint/src/presenter.rs:1489
+#: app-slint/src/presenter.rs:1834
 msgid "Другой копии пока нет: проверяем источники"
 msgstr "No other copy yet: checking sources"
 
-#: app-slint/src/presenter.rs:1896
+#: app-slint/src/presenter.rs:2234
 msgid "{} · {} мин"
 msgstr "{} · {} min"
 
-#: app-slint/src/presenter.rs:1942
-#: app-slint/src/presenter.rs:3133
+#: app-slint/src/presenter.rs:2280
+#: app-slint/src/presenter/home.rs:296
+msgid "Из сети"
+msgstr "Online"
+
+#: app-slint/src/presenter.rs:2296
+#: app-slint/src/presenter.rs:3955
 msgid "Неизвестный исполнитель"
 msgstr "Unknown artist"
 
-#: app-slint/src/presenter.rs:2683
+#: app-slint/src/presenter.rs:3275
 msgid "Импорт"
 msgstr "Import"
 
-#: app-slint/src/presenter.rs:2689
+#: app-slint/src/presenter.rs:3281
 msgid "Адаптер"
 msgstr "Adapter"
 
-#: app-slint/src/presenter.rs:2736
-#: app-slint/src/presenter.rs:2755
-#: app-slint/src/presenter/tools.rs:284
+#: app-slint/src/presenter.rs:3328
+#: app-slint/src/presenter.rs:3347
+#: app-slint/src/presenter/tools.rs:288
 msgid "{} кбит/с"
 msgstr "{} kbps"
 
-#: app-slint/src/presenter.rs:2740
-#: app-slint/src/presenter.rs:2743
-#: app-slint/src/presenter.rs:2758
+#: app-slint/src/presenter.rs:3332
+#: app-slint/src/presenter.rs:3335
+#: app-slint/src/presenter.rs:3350
 msgid "{} кГц"
 msgstr "{} kHz"
 
-#: app-slint/src/presenter.rs:2767
+#: app-slint/src/presenter.rs:3359
 msgid "В кеше"
 msgstr "Cached"
 
-#: app-slint/src/presenter.rs:2771
+#: app-slint/src/presenter.rs:3363
 msgid "Файл недоступен"
 msgstr "File unavailable"
 
-#: app-slint/src/presenter.rs:2775
+#: app-slint/src/presenter.rs:3367
 msgid "Только слушать"
 msgstr "Stream only"
 
-#: app-slint/src/presenter.rs:2778
+#: app-slint/src/presenter.rs:3370
 msgid "Недоступно"
 msgstr "Unavailable"
 
-#: app-slint/src/presenter.rs:2787
+#: app-slint/src/presenter.rs:3379
 msgid "В очереди"
 msgstr "Queued"
 
-#: app-slint/src/presenter.rs:2789
+#: app-slint/src/presenter.rs:3381
 msgid "Загрузка {}%"
 msgstr "Downloading {}%"
 
-#: app-slint/src/presenter.rs:2790
+#: app-slint/src/presenter.rs:3382
 msgid "Загрузка {} МБ"
 msgstr "Downloading {} MB"
 
-#: app-slint/src/presenter.rs:2792
+#: app-slint/src/presenter.rs:3384
 msgid "Проверяем файл"
 msgstr "Checking file"
 
-#: app-slint/src/presenter.rs:2794
+#: app-slint/src/presenter.rs:3386
 msgid "Отменено"
 msgstr "Cancelled"
 
-#: app-slint/src/presenter.rs:2795
+#: app-slint/src/presenter.rs:3387
 #: app-slint/src/presenter/adapters.rs:85
 msgid "Ошибка"
 msgstr "Error"
 
-#: app-slint/src/presenter.rs:2803
+#: app-slint/src/presenter.rs:3395
 msgid "Нет аудиофайла"
 msgstr "No audio file"
 
-#: app-slint/src/presenter.rs:2804
+#: app-slint/src/presenter.rs:3396
 msgid "Файл не найден"
 msgstr "File not found"
 
-#: app-slint/src/presenter.rs:2805
+#: app-slint/src/presenter.rs:3397
 msgid "Нет сети"
 msgstr "No network"
 
-#: app-slint/src/presenter.rs:2806
+#: app-slint/src/presenter.rs:3398
 msgid "Нужен вход на сервер"
 msgstr "Server sign-in required"
 
-#: app-slint/src/presenter.rs:2807
+#: app-slint/src/presenter.rs:3399
 msgid "Источник запрещает скачивание"
 msgstr "Source does not allow downloads"
 
-#: app-slint/src/presenter.rs:2808
+#: app-slint/src/presenter.rs:3400
 msgid "Защищено DRM"
 msgstr "DRM-protected"
 
-#: app-slint/src/presenter.rs:2809
+#: app-slint/src/presenter.rs:3401
 msgid "Недоступно в вашем регионе"
 msgstr "Not available in your region"
 
-#: app-slint/src/presenter.rs:2810
+#: app-slint/src/presenter.rs:3402
 msgid "Адаптер выключен"
 msgstr "Adapter is off"
 
-#: app-slint/src/presenter.rs:2811
+#: app-slint/src/presenter.rs:3403
 msgid "Адаптер недоступен"
 msgstr "Adapter unavailable"
 
-#: app-slint/src/presenter.rs:2812
+#: app-slint/src/presenter.rs:3404
 msgid "Нет места в кеше"
 msgstr "Not enough cache space"
 
-#: app-slint/src/presenter.rs:2813
+#: app-slint/src/presenter.rs:3405
 msgid "Ошибка записи файла в кеш"
 msgstr "Failed to write file to cache"
 
-#: app-slint/src/presenter.rs:2814
+#: app-slint/src/presenter.rs:3406
 msgid "Таймаут сети"
 msgstr "Network timeout"
 
-#: app-slint/src/presenter.rs:2815
+#: app-slint/src/presenter.rs:3407
 msgid "Ошибка сети"
 msgstr "Network error"
 
-#: app-slint/src/presenter.rs:2816
+#: app-slint/src/presenter.rs:3408
 msgid "Файл повреждён"
 msgstr "File is corrupted"
 
-#: app-slint/src/presenter.rs:2817
+#: app-slint/src/presenter.rs:3409
 msgid "Формат не поддерживается"
 msgstr "Format not supported"
 
-#: app-slint/src/presenter.rs:2826
+#: app-slint/src/presenter.rs:3418
 #: app-slint/src/presenter/adapters.rs:63
 msgid "Работает"
 msgstr "Running"
 
-#: app-slint/src/presenter.rs:2828
+#: app-slint/src/presenter.rs:3420
 #: app-slint/src/presenter/adapters.rs:60
 #: app-slint/src/presenter/adapters.rs:80
 msgid "Проверка…"
 msgstr "Checking…"
 
-#: app-slint/src/presenter.rs:2829
+#: app-slint/src/presenter.rs:3421
 #: app-slint/src/presenter/adapters.rs:61
 msgid "Ошибка: {}"
 msgstr "Error: {}"
 
-#: app-slint/src/presenter.rs:2899
+#: app-slint/src/presenter.rs:3491
 msgid "{}{} дБ"
 msgstr "{}{} dB"
 
-#: app-slint/src/presenter.rs:2925
+#: app-slint/src/presenter.rs:3517
 msgid "января"
 msgstr "January"
 
-#: app-slint/src/presenter.rs:2926
+#: app-slint/src/presenter.rs:3518
 msgid "февраля"
 msgstr "February"
 
-#: app-slint/src/presenter.rs:2927
+#: app-slint/src/presenter.rs:3519
 msgid "марта"
 msgstr "March"
 
-#: app-slint/src/presenter.rs:2928
+#: app-slint/src/presenter.rs:3520
 msgid "апреля"
 msgstr "April"
 
-#: app-slint/src/presenter.rs:2929
-#: app-slint/src/presenter/home.rs:68
+#: app-slint/src/presenter.rs:3521
+#: app-slint/src/presenter/home.rs:69
 msgid "мая"
 msgstr "May"
 
-#: app-slint/src/presenter.rs:2930
+#: app-slint/src/presenter.rs:3522
 msgid "июня"
 msgstr "June"
 
-#: app-slint/src/presenter.rs:2931
+#: app-slint/src/presenter.rs:3523
 msgid "июля"
 msgstr "July"
 
-#: app-slint/src/presenter.rs:2932
+#: app-slint/src/presenter.rs:3524
 msgid "августа"
 msgstr "August"
 
-#: app-slint/src/presenter.rs:2933
+#: app-slint/src/presenter.rs:3525
 msgid "сентября"
 msgstr "September"
 
-#: app-slint/src/presenter.rs:2934
+#: app-slint/src/presenter.rs:3526
 msgid "октября"
 msgstr "October"
 
-#: app-slint/src/presenter.rs:2935
+#: app-slint/src/presenter.rs:3527
 msgid "ноября"
 msgstr "November"
 
-#: app-slint/src/presenter.rs:2936
+#: app-slint/src/presenter.rs:3528
 msgid "декабря"
 msgstr "December"
 
-#: app-slint/src/presenter.rs:2947
-msgid "Сегодня"
-msgstr "Today"
-
-#: app-slint/src/presenter.rs:2949
-msgid "Вчера"
-msgstr "Yesterday"
-
-#: app-slint/src/presenter.rs:2963
+#: app-slint/src/presenter.rs:3555
 msgid "{} · {} из {}"
 msgstr "{} · {} of {}"
 
-#: app-slint/src/presenter.rs:3004
+#: app-slint/src/presenter.rs:3642
 msgid "Без альбома"
 msgstr "No album"
 
-#: app-slint/src/presenter.rs:447
+#: app-slint/src/presenter.rs:554
 msgid "Соединение есть"
 msgstr "Connected"
 
-#: app-slint/src/presenter/account.rs:100
-msgid "Синхронизировано: {}, {}"
-msgstr "Synced: {}, {}"
-
-#: app-slint/src/presenter/account.rs:60
+#: app-slint/src/presenter/account.rs:61
 msgid "Подождите…"
 msgstr "Please wait…"
 
-#: app-slint/src/presenter/account.rs:92
-msgid "Синхронизация…"
-msgstr "Syncing…"
-
-#: app-slint/src/presenter/account.rs:97
-msgid "Ещё не синхронизировано"
-msgstr "Not synced yet"
-
-#: app-slint/src/presenter/adapters.rs:214
-msgid "Лайки"
-msgstr "Likes"
-
-#: app-slint/src/presenter/adapters.rs:215
+#: app-slint/src/presenter/adapters.rs:216
 msgid "Понравившиеся"
 msgstr "Liked videos"
 
-#: app-slint/src/presenter/adapters.rs:224
+#: app-slint/src/presenter/adapters.rs:225
 msgid "В аккаунте нет плейлистов."
 msgstr "No playlists in this account."
 
-#: app-slint/src/presenter/adapters.rs:237
+#: app-slint/src/presenter/adapters.rs:238
 msgid "Загружаю плейлист… большие плейлисты — до двух минут."
 msgstr "Loading playlist… large playlists can take up to two minutes."
 
-#: app-slint/src/presenter/adapters.rs:246
-msgid "Импортировано: «{}», {}"
-msgstr "Imported: “{}”, {}"
-
 #: app-slint/src/presenter/adapters.rs:256
+#: app-slint/src/presenter/adapters.rs:258
+#: app-slint/src/presenter/playlists.rs:208
 msgid "Не получилось: {}"
 msgstr "Failed: {}"
 
@@ -402,24 +385,24 @@ msgstr "Session expired"
 msgid "через адаптер «{}»"
 msgstr "via adapter “{}”"
 
-#: app-slint/src/presenter/albums_online.rs:149
+#: app-slint/src/presenter/albums_online.rs:152
 msgid "{} · В фонотеке"
 msgstr "{} · In Library"
 
-#: app-slint/src/presenter/albums_online.rs:68
+#: app-slint/src/presenter/albums_online.rs:69
 #: app-slint/src/presenter/artist_online.rs:91
 msgid "{} · {}"
 msgstr "{} · {}"
 
-#: app-slint/src/presenter/artist_online.rs:332
+#: app-slint/src/presenter/artist_online.rs:328
 msgid "Загружаем треки…"
 msgstr "Loading tracks…"
 
-#: app-slint/src/presenter/artist_online.rs:362
+#: app-slint/src/presenter/artist_online.rs:358
 msgid "{} · {} · {} мин"
 msgstr "{} · {} · {} min"
 
-#: app-slint/src/presenter/artist_online.rs:364
+#: app-slint/src/presenter/artist_online.rs:360
 msgid " · чтобы слушать, установите адаптер yt-dlp"
 msgstr " · install the yt-dlp adapter to listen"
 
@@ -428,12 +411,10 @@ msgid "{} слушателей на Deezer"
 msgstr "{} listeners on Deezer"
 
 #: app-slint/src/presenter/artist_online.rs:68
-#: app-slint/src/presenter/now_artist.rs:93
 msgid "тыс."
 msgstr "K"
 
 #: app-slint/src/presenter/artist_online.rs:69
-#: app-slint/src/presenter/now_artist.rs:94
 msgid "млн"
 msgstr "M"
 
@@ -450,6 +431,12 @@ msgstr[1] "{n} releases"
 #: app-slint/src/presenter/artist_online.rs:81
 msgid "в каталоге: {}"
 msgstr "in catalog: {}"
+
+#: app-slint/src/presenter/devices.rs:66
+#: core/src/service/handoff.rs:162
+#: core/src/service/handoff.rs:187
+msgid "{} не отвечает"
+msgstr "{} is not responding"
 
 #: app-slint/src/presenter/equalizer.rs:109
 msgid "Ровно"
@@ -483,132 +470,149 @@ msgstr "Electronic"
 msgid "Классика"
 msgstr "Classical"
 
-#: app-slint/src/presenter/home.rs:249
-msgid "Из сети"
-msgstr "Online"
+#: app-slint/src/presenter/history.rs:449
+msgid "Любой источник"
+msgstr "Any source"
 
-#: app-slint/src/presenter/home.rs:392
-#: app-slint/src/presenter/home.rs:544
+#: app-slint/src/presenter/history.rs:587
+#: app-slint/src/presenter/home.rs:496
+#: app-slint/src/presenter/home.rs:655
 msgid "{} {}"
 msgstr "{} {}"
 
-#: app-slint/src/presenter/home.rs:394
-msgid "{} год"
-msgstr "{}"
-
-#: app-slint/src/presenter/home.rs:46
+#: app-slint/src/presenter/home.rs:47
 msgid "Январь"
 msgstr "January"
 
-#: app-slint/src/presenter/home.rs:47
+#: app-slint/src/presenter/home.rs:48
 msgid "Февраль"
 msgstr "February"
 
-#: app-slint/src/presenter/home.rs:48
+#: app-slint/src/presenter/home.rs:49
 msgid "Март"
 msgstr "March"
 
-#: app-slint/src/presenter/home.rs:49
+#: app-slint/src/presenter/home.rs:498
+msgid "{} год"
+msgstr "{}"
+
+#: app-slint/src/presenter/home.rs:50
 msgid "Апрель"
 msgstr "April"
 
-#: app-slint/src/presenter/home.rs:50
+#: app-slint/src/presenter/home.rs:51
 msgid "Май"
 msgstr "May"
 
-#: app-slint/src/presenter/home.rs:51
+#: app-slint/src/presenter/home.rs:52
 msgid "Июнь"
 msgstr "June"
 
-#: app-slint/src/presenter/home.rs:52
+#: app-slint/src/presenter/home.rs:53
 msgid "Июль"
 msgstr "July"
 
-#: app-slint/src/presenter/home.rs:53
+#: app-slint/src/presenter/home.rs:54
 msgid "Август"
 msgstr "August"
 
-#: app-slint/src/presenter/home.rs:538
-msgid "сегодня"
-msgstr "today"
-
-#: app-slint/src/presenter/home.rs:539
-msgid "вчера"
-msgstr "yesterday"
-
-#: app-slint/src/presenter/home.rs:54
+#: app-slint/src/presenter/home.rs:55
 msgid "Сентябрь"
 msgstr "September"
 
-#: app-slint/src/presenter/home.rs:540
+#: app-slint/src/presenter/home.rs:56
+msgid "Октябрь"
+msgstr "October"
+
+#: app-slint/src/presenter/home.rs:57
+msgid "Ноябрь"
+msgstr "November"
+
+#: app-slint/src/presenter/home.rs:58
+msgid "Декабрь"
+msgstr "December"
+
+#: app-slint/src/presenter/home.rs:649
+msgid "сегодня"
+msgstr "today"
+
+#: app-slint/src/presenter/home.rs:65
+msgid "янв."
+msgstr "Jan"
+
+#: app-slint/src/presenter/home.rs:650
+msgid "вчера"
+msgstr "yesterday"
+
+#: app-slint/src/presenter/home.rs:651
 msgid "{n} день назад"
 msgid_plural "{n} дней назад"
 msgstr[0] "{n} day ago"
 msgstr[1] "{n} days ago"
 
-#: app-slint/src/presenter/home.rs:55
-msgid "Октябрь"
-msgstr "October"
+#: app-slint/src/presenter/home.rs:66
+msgid "февр."
+msgstr "Feb"
 
-#: app-slint/src/presenter/home.rs:56
-msgid "Ноябрь"
-msgstr "November"
+#: app-slint/src/presenter/home.rs:67
+msgid "мар."
+msgstr "Mar"
 
-#: app-slint/src/presenter/home.rs:57
-msgid "Декабрь"
-msgstr "December"
+#: app-slint/src/presenter/home.rs:68
+msgid "апр."
+msgstr "Apr"
 
-#: app-slint/src/presenter/home.rs:575
-#: app-slint/src/presenter/home.rs:576
-#: app-slint/src/presenter/home.rs:577
+#: app-slint/src/presenter/home.rs:70
+msgid "июн."
+msgstr "Jun"
+
+#: app-slint/src/presenter/home.rs:707
+#: app-slint/src/presenter/home.rs:708
+#: app-slint/src/presenter/home.rs:709
 msgid "{n} день"
 msgid_plural "{n} дней"
 msgstr[0] "{n} day"
 msgstr[1] "{n} days"
 
-#: app-slint/src/presenter/home.rs:64
-msgid "янв."
-msgstr "Jan"
-
-#: app-slint/src/presenter/home.rs:65
-msgid "февр."
-msgstr "Feb"
-
-#: app-slint/src/presenter/home.rs:66
-msgid "мар."
-msgstr "Mar"
-
-#: app-slint/src/presenter/home.rs:67
-msgid "апр."
-msgstr "Apr"
-
-#: app-slint/src/presenter/home.rs:69
-msgid "июн."
-msgstr "Jun"
-
-#: app-slint/src/presenter/home.rs:70
+#: app-slint/src/presenter/home.rs:71
 msgid "июл."
 msgstr "Jul"
 
-#: app-slint/src/presenter/home.rs:71
+#: app-slint/src/presenter/home.rs:72
 msgid "авг."
 msgstr "Aug"
 
-#: app-slint/src/presenter/home.rs:72
+#: app-slint/src/presenter/home.rs:73
 msgid "сент."
 msgstr "Sep"
 
-#: app-slint/src/presenter/home.rs:73
+#: app-slint/src/presenter/home.rs:74
 msgid "окт."
 msgstr "Oct"
 
-#: app-slint/src/presenter/home.rs:74
+#: app-slint/src/presenter/home.rs:75
 msgid "нояб."
 msgstr "Nov"
 
-#: app-slint/src/presenter/home.rs:75
+#: app-slint/src/presenter/home.rs:76
 msgid "дек."
 msgstr "Dec"
+
+#: app-slint/src/presenter/home.rs:90
+msgid "Доброе утро"
+msgstr "Good morning"
+
+#: app-slint/src/presenter/home.rs:91
+msgid "Добрый день"
+msgstr "Good afternoon"
+
+#: app-slint/src/presenter/home.rs:92
+msgid "Добрый вечер"
+msgstr "Good evening"
+
+#: app-slint/src/presenter/home.rs:93
+msgid "Доброй ночи"
+msgstr "Good evening"
 
 #: app-slint/src/presenter/lang.rs:28
 msgid "Готово: проверено {}, обновлено {}, удалено {}"
@@ -618,101 +622,187 @@ msgstr "Done: checked {}, updated {}, removed {}"
 msgid "Сканирование… обновлено {}"
 msgstr "Scanning… updated {}"
 
-#: app-slint/src/presenter/now_artist.rs:35
-msgid "{n} трек в фонотеке"
-msgid_plural "{n} треков в фонотеке"
-msgstr[0] "{n} track in your library"
-msgstr[1] "{n} tracks in your library"
+#: app-slint/src/presenter/mixes.rs:412
+msgid "Сохранено в плейлисты: «{}»"
+msgstr "Saved to playlists: “{}”"
 
-#: app-slint/src/presenter/now_artist.rs:92
-msgid "{n} слушатель"
-msgid_plural "{n} слушателей"
-msgstr[0] "{n} listener"
-msgstr[1] "{n} listeners"
+#: app-slint/src/presenter/mixes.rs:521
+msgid "Микс не сохранился. Попробуйте ещё раз."
+msgstr "The mix wasn’t saved. Try again."
 
-#: app-slint/src/presenter/now_artist.rs:97
-msgid "{} {} слушателей"
-msgstr "{} {} listeners"
+#: app-slint/src/presenter/mixes.rs:56
+msgid "Микс дня"
+msgstr "Daily mix"
 
-#: app-slint/src/presenter/playback.rs:63
+#: app-slint/src/presenter/mixes.rs:57
+msgid "Микс: {}"
+msgstr "{} mix"
+
+#: app-slint/src/presenter/mixes.rs:58
+msgid "По песне «{}»"
+msgstr "Based on “{}”"
+
+#: app-slint/src/presenter/mixes.rs:61
+msgid "Утренний микс"
+msgstr "Morning mix"
+
+#: app-slint/src/presenter/mixes.rs:62
+msgid "Дневной микс"
+msgstr "Afternoon mix"
+
+#: app-slint/src/presenter/mixes.rs:63
+msgid "Вечерний микс"
+msgstr "Evening mix"
+
+#: app-slint/src/presenter/mixes.rs:64
+msgid "Ночной микс"
+msgstr "Night mix"
+
+#: app-slint/src/presenter/mixes.rs:66
+msgid "Открытия"
+msgstr "Discoveries"
+
+#: app-slint/src/presenter/mixes.rs:67
+msgid "Из прошлого"
+msgstr "From the past"
+
+#: app-slint/src/presenter/mixes.rs:74
+msgid "Любимое и частое за последние недели, немного нового"
+msgstr "Favorites and recent regulars, plus a little something new"
+
+#: app-slint/src/presenter/mixes.rs:75
+msgid "{} и похожие исполнители"
+msgstr "{} and similar artists"
+
+#: app-slint/src/presenter/mixes.rs:76
+msgid "Сначала эта песня, дальше похожее"
+msgstr "Starts with this song, then similar ones"
+
+#: app-slint/src/presenter/mixes.rs:77
+msgid "Сначала эта песня ({}), дальше похожее"
+msgstr "Starts with this song ({}), then similar ones"
+
+#: app-slint/src/presenter/mixes.rs:78
+msgid "Этот жанр в вашей музыке"
+msgstr "This genre in your music"
+
+#: app-slint/src/presenter/mixes.rs:80
+msgid "То, что вы обычно слушаете утром"
+msgstr "What you usually play in the morning"
+
+#: app-slint/src/presenter/mixes.rs:81
+msgid "То, что вы обычно слушаете днём"
+msgstr "What you usually play in the afternoon"
+
+#: app-slint/src/presenter/mixes.rs:82
+msgid "То, что вы обычно слушаете вечером"
+msgstr "What you usually play in the evening"
+
+#: app-slint/src/presenter/mixes.rs:83
+msgid "То, что вы обычно слушаете ночью"
+msgstr "What you usually play at night"
+
+#: app-slint/src/presenter/mixes.rs:85
+msgid "Новое для вас от исполнителей, похожих на любимых"
+msgstr "New to you, from artists similar to your favorites"
+
+#: app-slint/src/presenter/mixes.rs:86
+msgid "Вы часто это слушали, но давно не включали"
+msgstr "You used to play these a lot, but not lately"
+
+#: app-slint/src/presenter/playback.rs:69
 msgid "после трека"
 msgstr "after track"
 
-#: app-slint/src/presenter/playlists.rs:1030
+#: app-slint/src/presenter/playlists.rs:1159
+msgid "Путь"
+msgstr "Path"
+
+#: app-slint/src/presenter/playlists.rs:1162
+msgid "Выбрано вами"
+msgstr "Chosen by you"
+
+#: app-slint/src/presenter/playlists.rs:1219
 msgid "Импорт из {} · {}"
 msgstr "Import from {} · {}"
 
-#: app-slint/src/presenter/playlists.rs:1049
+#: app-slint/src/presenter/playlists.rs:1238
 #: app-slint/src/presenter/stats.rs:53
 msgid "{} мин"
 msgstr "{} min"
 
-#: app-slint/src/presenter/playlists.rs:1050
+#: app-slint/src/presenter/playlists.rs:1239
 msgid "{} ч"
 msgstr "{} h"
 
-#: app-slint/src/presenter/playlists.rs:1051
+#: app-slint/src/presenter/playlists.rs:1240
 #: app-slint/src/presenter/stats.rs:53
 msgid "{} ч {} мин"
 msgstr "{} h {} min"
 
-#: app-slint/src/presenter/playlists.rs:124
+#: app-slint/src/presenter/playlists.rs:133
 msgid "Похоже, это ваши лайки из другого сервиса ({}). Добавить их в «Избранное» ZeroDB? Треки без копии для воспроизведения пропустятся."
 msgstr "These look like your likes from another service ({}). Add them to ZeroDB Favorites? Tracks with no playable copy will be skipped."
 
-#: app-slint/src/presenter/playlists.rs:205
+#: app-slint/src/presenter/playlists.rs:198
+msgid "Найдено {} из {}"
+msgstr "Found {} of {}"
+
+#: app-slint/src/presenter/playlists.rs:225
 msgid "Сохранено в {}: {}"
 msgstr "Saved to {}: {}"
 
-#: app-slint/src/presenter/playlists.rs:207
+#: app-slint/src/presenter/playlists.rs:227
 msgid ", без локального файла пропущено: {}"
 msgstr ", skipped without a local file: {}"
 
-#: app-slint/src/presenter/playlists.rs:213
+#: app-slint/src/presenter/playlists.rs:233
 msgid "Нечего добавить: у треков нет копий для воспроизведения"
 msgstr "Nothing to add: these tracks have no playable copies"
 
-#: app-slint/src/presenter/playlists.rs:215
+#: app-slint/src/presenter/playlists.rs:235
 msgid "Эти треки уже в «Избранном»"
 msgstr "These tracks are already in Favorites"
 
-#: app-slint/src/presenter/playlists.rs:217
+#: app-slint/src/presenter/playlists.rs:237
 msgid "В «Избранное» добавлен {n} трек"
 msgid_plural "В «Избранное» добавлено {n} треков"
 msgstr[0] "Added {n} track to Favorites"
 msgstr[1] "Added {n} tracks to Favorites"
 
-#: app-slint/src/presenter/playlists.rs:224
+#: app-slint/src/presenter/playlists.rs:244
 msgid "Нечего скачивать"
 msgstr "Nothing to download"
 
-#: app-slint/src/presenter/playlists.rs:225
+#: app-slint/src/presenter/playlists.rs:245
 msgid "Все треки уже сохранены"
 msgstr "All tracks are already saved"
 
-#: app-slint/src/presenter/playlists.rs:240
+#: app-slint/src/presenter/playlists.rs:260
 msgid "Скачано: {}"
 msgstr "Downloaded: {}"
 
-#: app-slint/src/presenter/playlists.rs:242
+#: app-slint/src/presenter/playlists.rs:262
 msgid " · не удалось: {}"
 msgstr " · failed: {}"
 
-#: app-slint/src/presenter/playlists.rs:256
+#: app-slint/src/presenter/playlists.rs:276
 msgid "Информация обновлена: {}"
 msgstr "Info updated: {}"
 
-#: app-slint/src/presenter/playlists.rs:691
-msgid "Для этой строки нет отчёта импорта"
-msgstr "No import report for this row"
+#: app-slint/src/presenter/playlists.rs:839
+msgid "«{}» добавлен в фонотеку"
+msgstr "“{}” added to your library"
 
-#: app-slint/src/presenter/playlists.rs:971
-msgid "Путь"
-msgstr "Path"
+#: app-slint/src/presenter/profile.rs:122
+msgid "{n} раз"
+msgid_plural "{n} раз"
+msgstr[0] "{n} play"
+msgstr[1] "{n} plays"
 
-#: app-slint/src/presenter/playlists.rs:974
-msgid "Выбрано вами"
-msgstr "Chosen by you"
+#: app-slint/src/presenter/profile.rs:185
+msgid "Первое прослушивание — {}"
+msgstr "First listen: {}"
 
 #: app-slint/src/presenter/scrobble.rs:27
 msgid "Проверяем токен…"
@@ -731,39 +821,39 @@ msgstr "Not connected"
 msgid "{} · в очереди: {}"
 msgstr "{} · queued: {}"
 
-#: app-slint/src/presenter/search.rs:88
+#: app-slint/src/presenter/search.rs:86
 msgid "Ищем…"
 msgstr "Searching…"
 
-#: app-slint/src/presenter/search.rs:91
+#: app-slint/src/presenter/search.rs:89
 msgid "Ищем в: {}…"
 msgstr "Searching in: {}…"
 
-#: app-slint/src/presenter/services.rs:110
+#: app-slint/src/presenter/services.rs:136
 msgid "Проверяем обновления…"
 msgstr "Checking for updates…"
 
-#: app-slint/src/presenter/services.rs:125
+#: app-slint/src/presenter/services.rs:151
 msgid "Вышла версия {}"
 msgstr "Version {} is out"
 
-#: app-slint/src/presenter/services.rs:131
+#: app-slint/src/presenter/services.rs:157
 msgid "У вас последняя версия"
 msgstr "You have the latest version"
 
-#: app-slint/src/presenter/services.rs:135
+#: app-slint/src/presenter/services.rs:161
 msgid "Не удалось проверить: {}"
 msgstr "Couldn't check: {}"
 
-#: app-slint/src/presenter/services.rs:168
+#: app-slint/src/presenter/services.rs:194
 msgid "Загрузка версии {}…"
 msgstr "Downloading version {}…"
 
-#: app-slint/src/presenter/services.rs:193
+#: app-slint/src/presenter/services.rs:219
 msgid "Устанавливаем…"
 msgstr "Installing…"
 
-#: app-slint/src/presenter/services.rs:200
+#: app-slint/src/presenter/services.rs:226
 msgid "Не удалось скачать обновление: {}"
 msgstr "Couldn't download the update: {}"
 
@@ -827,7 +917,7 @@ msgstr "{}: enter part of a name"
 
 #: app-slint/src/presenter/smart.rs:42
 #: app-slint/src/presenter/smart.rs:55
-#: app-slint/src/presenter/tools.rs:16
+#: app-slint/src/presenter/tools.rs:17
 msgid "Часто слушаю"
 msgstr "Most played"
 
@@ -849,7 +939,7 @@ msgstr "Rating: from 1 to 5 stars"
 
 #: app-slint/src/presenter/smart.rs:44
 #: app-slint/src/presenter/smart.rs:54
-#: app-slint/src/presenter/tools.rs:16
+#: app-slint/src/presenter/tools.rs:17
 msgid "Недавно добавленные"
 msgstr "Recently added"
 
@@ -862,7 +952,7 @@ msgid "Неизвестное правило"
 msgstr "Unknown rule"
 
 #: app-slint/src/presenter/smart.rs:453
-#: app-slint/src/presenter/tools.rs:216
+#: app-slint/src/presenter/tools.rs:220
 msgid "Год — это число, например 2004"
 msgstr "Year must be a number, for example 2004"
 
@@ -948,79 +1038,128 @@ msgstr "Sat"
 msgid "Вс"
 msgstr "Sun"
 
-#: app-slint/src/presenter/tools.rs:164
+#: app-slint/src/presenter/tools.rs:168
 msgid "Теги можно менять только у файлов фонотеки"
 msgstr "Tags can only be changed for Library files"
 
-#: app-slint/src/presenter/tools.rs:222
+#: app-slint/src/presenter/tools.rs:226
 msgid "Номер трека — это число"
 msgstr "Track number must be a number"
 
-#: app-slint/src/presenter/tools.rs:241
+#: app-slint/src/presenter/tools.rs:245
 msgid "Записано файлов: {}. Не удалось: {}. "
 msgstr "Files written: {}. Failed: {}. "
 
-#: app-slint/src/presenter/tools.rs:243
+#: app-slint/src/presenter/tools.rs:247
 msgid "Не удалось записать теги. "
 msgstr "Couldn't write tags. "
 
-#: app-slint/src/presenter/tools.rs:247
+#: app-slint/src/presenter/tools.rs:251
 msgid " Файл занят — возможно, он сейчас играет."
 msgstr " File is in use, possibly because it is playing."
 
-#: app-slint/src/presenter/tools.rs:271
+#: app-slint/src/presenter/tools.rs:275
 msgid "Дубликаты · {}"
 msgstr "Duplicates · {}"
 
-#: app-slint/src/presenter/tools.rs:292
+#: app-slint/src/presenter/tools.rs:296
 msgid "Не удалось прочитать · {}"
 msgstr "Unreadable · {}"
 
-#: app-slint/src/presenter/tools.rs:302
+#: app-slint/src/presenter/tools.rs:306
 msgid "{n} песня с копиями"
 msgid_plural "{n} песен с копиями"
 msgstr[0] "{n} song with copies"
 msgstr[1] "{n} songs with copies"
 
-#: app-slint/src/presenter/tools.rs:303
-#: app-slint/src/presenter/tools.rs:382
-#: app-slint/src/presenter/tools.rs:420
+#: app-slint/src/presenter/tools.rs:307
+#: app-slint/src/presenter/tools.rs:417
+#: app-slint/src/presenter/tools.rs:465
 msgid "{n} файл"
 msgid_plural "{n} файлов"
 msgstr[0] "{n} file"
 msgstr[1] "{n} files"
 
-#: app-slint/src/presenter/tools.rs:307
+#: app-slint/src/presenter/tools.rs:311
 msgid "{n} нечитаемый файл"
 msgid_plural "{n} нечитаемых файлов"
 msgstr[0] "{n} unreadable file"
 msgstr[1] "{n} unreadable files"
 
-#: app-slint/src/presenter/tools.rs:309
+#: app-slint/src/presenter/tools.rs:313
 msgid "Всё в порядке"
 msgstr "All good"
 
-#: app-slint/src/presenter/tools.rs:325
+#: app-slint/src/presenter/tools.rs:346
+#: app-slint/src/presenter/tools.rs:356
 msgid "Не удалось удалить файл: {}"
 msgstr "Couldn't delete file: {}"
 
-#: app-slint/src/presenter/tools.rs:342
+#: app-slint/src/presenter/tools.rs:372
 msgid "Восстанавливаем…"
 msgstr "Restoring…"
 
-#: app-slint/src/presenter/tools.rs:385
+#: app-slint/src/presenter/tools.rs:420
 msgid "{n} папка"
 msgid_plural "{n} папок"
 msgstr[0] "{n} folder"
 msgstr[1] "{n} folders"
 
-#: app-slint/src/presenter/tools.rs:387
+#: app-slint/src/presenter/tools.rs:422
 msgid "Перетащено: {}"
 msgstr "Dragged: {}"
 
-#: app-slint/src/presenter/tools.rs:75
+#: app-slint/src/presenter/tools.rs:79
 msgid "{} КБ"
 msgstr "{} KB"
+
+#: app-slint/src/presenter/wave.rs:32
+msgid "Просыпаюсь"
+msgstr "Waking up"
+
+#: app-slint/src/presenter/wave.rs:33
+msgid "В дороге"
+msgstr "On the road"
+
+#: app-slint/src/presenter/wave.rs:34
+msgid "Работаю"
+msgstr "Working"
+
+#: app-slint/src/presenter/wave.rs:35
+msgid "Тренируюсь"
+msgstr "Working out"
+
+#: app-slint/src/presenter/wave.rs:36
+msgid "Засыпаю"
+msgstr "Falling asleep"
+
+#: app-slint/src/presenter/wave.rs:42
+msgid "Любимое"
+msgstr "Favorites"
+
+#: app-slint/src/presenter/wave.rs:43
+msgid "Незнакомое"
+msgstr "New to me"
+
+#: app-slint/src/presenter/wave.rs:50
+msgid "Бодрое"
+msgstr "Energetic"
+
+#: app-slint/src/presenter/wave.rs:51
+msgid "Весёлое"
+msgstr "Happy"
+
+#: app-slint/src/presenter/wave.rs:52
+msgid "Спокойное"
+msgstr "Calm"
+
+#: app-slint/src/presenter/wave.rs:53
+msgid "Грустное"
+msgstr "Sad"
+
+#: app-slint/src/presenter/wave.rs:65
+msgid "Бесконечный поток под ваш вкус"
+msgstr "An endless stream for your taste"
 
 #: app-slint/src/shell.rs:13
 msgid "файла уже нет"
@@ -1038,34 +1177,34 @@ msgstr "deletion cancelled"
 msgid "корзина есть только в Windows"
 msgstr "Recycle Bin is only available on Windows"
 
-#: app-slint/src/updater.rs:114
+#: app-slint/src/updater.rs:131
 msgid "GitHub не ответил: {}"
 msgstr "GitHub did not respond: {}"
 
-#: app-slint/src/updater.rs:117
-#: app-slint/src/updater.rs:118
+#: app-slint/src/updater.rs:134
+#: app-slint/src/updater.rs:135
 msgid "GitHub: {}"
 msgstr "GitHub: {}"
 
-#: app-slint/src/updater.rs:119
+#: app-slint/src/updater.rs:136
 msgid "GitHub вернул непонятный ответ"
 msgstr "GitHub returned an unexpected response"
 
-#: app-slint/src/updater.rs:139
+#: app-slint/src/updater.rs:156
 msgid "загрузка: {}"
 msgstr "download: {}"
 
-#: app-slint/src/updater.rs:152
-msgid "загрузка прервана: {}"
-msgstr "download interrupted: {}"
-
-#: app-slint/src/updater.rs:169
+#: app-slint/src/updater.rs:181
 msgid "файл скачался не полностью"
 msgstr "file downloaded incompletely"
 
-#: app-slint/src/updater.rs:174
+#: app-slint/src/updater.rs:186
 msgid "контрольная сумма не совпала"
 msgstr "checksum mismatch"
+
+#: app-slint/src/updater.rs:204
+msgid "загрузка прервана: {}"
+msgstr "download interrupted: {}"
 
 #: core-model/src/online.rs:32
 msgid "Сингл"
@@ -1075,235 +1214,240 @@ msgstr "Single"
 msgid "Сборник"
 msgstr "Compilation"
 
-#: core/src/account.rs:109
+#: core/src/account.rs:112
 msgid "Нет связи с сервером ZeroDB. Проверьте интернет и попробуйте ещё раз"
 msgstr "No connection to the ZeroDB server. Check your internet connection and try again"
 
-#: core/src/account.rs:111
+#: core/src/account.rs:114
 msgid "Неверная почта или пароль"
 msgstr "Wrong email or password"
 
-#: core/src/account.rs:113
+#: core/src/account.rs:116
 msgid "Почта ещё не подтверждена: откройте ссылку из письма ZeroDB и войдите снова"
 msgstr "The email is not confirmed yet: open the link in the ZeroDB email and sign in again"
 
-#: core/src/account.rs:115
+#: core/src/account.rs:118
 msgid "Этот адрес уже зарегистрирован. Войдите или восстановите пароль"
 msgstr "This address is already registered. Sign in or reset your password"
 
-#: core/src/account.rs:118
+#: core/src/account.rs:121
 msgid "Пароль слишком простой: не короче {} символов, лучше с буквами и цифрами"
 msgstr "The password is too weak: use at least {} characters, preferably letters and digits"
 
-#: core/src/account.rs:120
+#: core/src/account.rs:123
 msgid "Сервер не принял этот адрес почты"
 msgstr "The server did not accept this email address"
 
-#: core/src/account.rs:121
+#: core/src/account.rs:124
 msgid "Слишком много попыток подряд. Подождите немного и повторите"
 msgstr "Too many attempts in a row. Wait a little and try again"
 
-#: core/src/account.rs:122
+#: core/src/account.rs:125
 msgid "Вход устарел — войдите снова"
 msgstr "Your sign-in has expired — sign in again"
 
-#: core/src/account.rs:123
+#: core/src/account.rs:126
 msgid "Регистрация сейчас закрыта"
 msgstr "Sign-up is currently closed"
 
-#: core/src/account.rs:124
+#: core/src/account.rs:127
 msgid "Сервер ZeroDB временно недоступен (код {})"
 msgstr "The ZeroDB server is temporarily unavailable (code {})"
 
-#: core/src/account.rs:125
+#: core/src/account.rs:128
 msgid "Вход отменён"
 msgstr "Sign-in cancelled"
 
-#: core/src/account.rs:126
+#: core/src/account.rs:129
 msgid "Вход через браузер не завершён за 5 минут. Попробуйте ещё раз"
 msgstr "Browser sign-in was not completed within 5 minutes. Please try again"
 
-#: core/src/account.rs:129
+#: core/src/account.rs:132
 msgid "Сервис отказал во входе"
 msgstr "The service refused the sign-in"
 
-#: core/src/account.rs:131
+#: core/src/account.rs:134
 msgid "Этот способ входа пока не включён на сервере ZeroDB"
 msgstr "This sign-in method is not enabled on the ZeroDB server yet"
 
-#: core/src/account.rs:135
+#: core/src/account.rs:138
 msgid "Не удалось открыть вход в браузере. Попробуйте ещё раз"
 msgstr "Could not open sign-in in the browser. Please try again"
 
-#: core/src/account.rs:139
+#: core/src/account.rs:142
 msgid "Сервер ZeroDB ответил ошибкой (код {})"
 msgstr "The ZeroDB server returned an error (code {})"
 
-#: core/src/account.rs:438
-#: core/src/account.rs:458
+#: core/src/account.rs:467
+#: core/src/account.rs:488
 msgid "Введите адрес почты, например name@mail.ru"
 msgstr "Enter an email address, e.g. name@example.com"
 
-#: core/src/account.rs:440
+#: core/src/account.rs:469
 #: core/src/sources_cfg.rs:571
 msgid "Введите пароль"
 msgstr "Enter password"
 
-#: core/src/account.rs:451
-#: core/src/account.rs:538
+#: core/src/account.rs:481
+#: core/src/account.rs:569
 msgid "Не удалось запустить вход"
 msgstr "Could not start signing in"
 
-#: core/src/account.rs:460
+#: core/src/account.rs:490
 msgid "Пароль должен быть не короче {} символов"
 msgstr "The password must be at least {} characters"
 
-#: core/src/account.rs:473
+#: core/src/account.rs:503
 msgid "Не удалось запустить регистрацию"
 msgstr "Could not start signing up"
 
-#: core/src/account.rs:480
+#: core/src/account.rs:510
 msgid "Введите адрес почты, на который зарегистрирован аккаунт"
 msgstr "Enter the email address of your account"
 
-#: core/src/account.rs:493
+#: core/src/account.rs:523
 msgid "Не удалось отправить письмо"
 msgstr "Could not send the email"
 
-#: core/src/account.rs:508
+#: core/src/account.rs:538
 msgid "Вы вышли из аккаунта"
 msgstr "You have signed out"
 
-#: core/src/account.rs:564
+#: core/src/account.rs:595
 msgid "Сначала войдите в аккаунт"
 msgstr "Sign in to your account first"
 
-#: core/src/account.rs:568
+#: core/src/account.rs:599
 msgid "Не удалось открыть картинку"
 msgstr "Could not open the picture"
 
-#: core/src/account.rs:573
+#: core/src/account.rs:604
 msgid "Не удалось сохранить аватарку на этом устройстве"
 msgstr "Could not save the avatar on this device"
 
-#: core/src/account.rs:587
+#: core/src/account.rs:619
 msgid "Аватарка сохранена на этом устройстве; в облако отправим позже"
 msgstr "Avatar saved on this device; it will be uploaded to the cloud later"
 
-#: core/src/account.rs:601
+#: core/src/account.rs:635
 msgid "Не удалось отправить аватарку"
 msgstr "Could not upload the avatar"
 
-#: core/src/account.rs:624
+#: core/src/account.rs:659
 msgid "Аватарка удалена"
 msgstr "Avatar removed"
 
-#: core/src/account.rs:639
+#: core/src/account.rs:674
 msgid "Имя сохранено"
 msgstr "Name saved"
 
-#: core/src/account.rs:674
+#: core/src/account.rs:711
 msgid "Вход выполнен, но не сохранён: после перезапуска войдите снова"
 msgstr "Signed in, but the sign-in was not saved: sign in again after restarting"
 
-#: core/src/account.rs:793
+#: core/src/account.rs:838
 msgid "Письмо отправлено на {}. Откройте ссылку из письма, затем нажмите «Войти»"
 msgstr "An email was sent to {}. Open the link in it, then press “Sign in”"
 
-#: core/src/account.rs:806
+#: core/src/account.rs:851
 msgid "Если {} зарегистрирован, на него придёт письмо со ссылкой для нового пароля"
 msgstr "If {} is registered, it will receive an email with a link to set a new password"
 
-#: core/src/account.rs:830
+#: core/src/account.rs:891
 msgid "Аватарка сохранена"
 msgstr "Avatar saved"
 
-#: core/src/adapters.rs:235
+#: core/src/adapters.rs:233
+msgid "адаптер удалён"
+msgstr "adapter removed"
+
+#: core/src/adapters.rs:277
 msgid "Нужен вход в аккаунт (Настройки → Аккаунты)"
 msgstr "Sign-in required (Settings → Accounts)"
 
-#: core/src/adapters.rs:359
+#: core/src/adapters.rs:419
 msgid "Файл адаптера не найден"
 msgstr "Adapter file not found"
 
-#: core/src/adapters.rs:362
+#: core/src/adapters.rs:422
 msgid "Этот адаптер уже установлен"
 msgstr "This adapter is already installed"
 
-#: core/src/adapters.rs:379
+#: core/src/adapters.rs:439
 msgid "Список адаптеров не сохранён: {}"
 msgstr "Adapter list not saved: {}"
 
-#: core/src/adapters.rs:503
-msgid "адаптер отдал файл вне {}: {}"
-msgstr "adapter returned a file outside {}: {}"
-
-#: core/src/adapters.rs:530
-msgid "трек нельзя слушать"
-msgstr "track cannot be streamed"
-
-#: core/src/adapters.rs:537
+#: core/src/adapters.rs:571
 msgid "адаптер не разрешает скачивание этого трека"
 msgstr "adapter does not allow downloading this track"
 
-#: core/src/enrich.rs:1119
+#: core/src/adapters.rs:574
+msgid "трек нельзя слушать"
+msgstr "track cannot be streamed"
+
+#: core/src/adapters.rs:601
+msgid "адаптер отдал файл вне {}: {}"
+msgstr "adapter returned a file outside {}: {}"
+
+#: core/src/enrich.rs:1255
 msgid "{} источн. не ответили за {} с"
 msgstr "{} sources did not respond in {} s"
 
-#: core/src/online.rs:183
+#: core/src/online.rs:257
 msgid "Deezer не ответил: {}"
 msgstr "Deezer did not respond: {}"
 
-#: core/src/online.rs:190
-#: core/src/service/radio.rs:472
+#: core/src/online.rs:264
+#: core/src/service/radio.rs:610
 msgid "Исполнителя нет в каталоге Deezer"
 msgstr "Artist not found in the Deezer catalog"
 
-#: core/src/online.rs:229
-#: core/src/online.rs:230
+#: core/src/online.rs:303
+#: core/src/online.rs:304
 msgid "Релиз не найден"
 msgstr "Release not found"
 
-#: core/src/remote_search.rs:1135
+#: core/src/remote_search.rs:1238
 msgid "провайдер кандидата не поддерживает удалённую загрузку"
 msgstr "candidate provider does not support remote download"
 
-#: core/src/remote_search.rs:308
-#: core/src/remote_search.rs:651
+#: core/src/remote_search.rs:337
+#: core/src/remote_search.rs:730
+#: core/src/remote_search.rs:738
 msgid "кандидат не сохранён"
 msgstr "candidate not saved"
 
-#: core/src/remote_search.rs:355
+#: core/src/remote_search.rs:429
 msgid "Ошибка поиска: {}"
 msgstr "Search error: {}"
 
-#: core/src/remote_search.rs:571
+#: core/src/remote_search.rs:650
 msgid "временная запись не найдена"
 msgstr "temporary record not found"
 
-#: core/src/remote_search.rs:573
+#: core/src/remote_search.rs:652
 msgid "у временной записи нет источников"
 msgstr "temporary record has no sources"
 
-#: core/src/remote_search.rs:641
-#: core/src/remote_search.rs:645
-#: core/src/remote_search.rs:648
+#: core/src/remote_search.rs:720
+#: core/src/remote_search.rs:724
+#: core/src/remote_search.rs:727
 msgid "кандидат не найден"
 msgstr "candidate not found"
 
-#: core/src/remote_search.rs:695
+#: core/src/remote_search.rs:775
 msgid "локальный файл не загружается из источника"
 msgstr "local file cannot be downloaded from a source"
 
-#: core/src/remote_search.rs:698
+#: core/src/remote_search.rs:778
 msgid "неизвестный провайдер кандидата"
 msgstr "unknown candidate provider"
 
-#: core/src/remote_search.rs:711
+#: core/src/remote_search.rs:791
 msgid "источник выключен или не настроен"
 msgstr "source is off or not configured"
 
-#: core/src/remote_search.rs:736
+#: core/src/remote_search.rs:819
 msgid "Теги файла"
 msgstr "File tags"
 
@@ -1356,185 +1500,207 @@ msgstr "{}, will retry later"
 msgid "Токен ListenBrainz больше не действует: подключите его заново"
 msgstr "ListenBrainz token has expired: reconnect"
 
-#: core/src/service.rs:1014
-msgid "Пауза не удалась: {}"
-msgstr "Pause failed: {}"
-
-#: core/src/service.rs:1029
-msgid "Не удалось продолжить: {}"
-msgstr "Could not resume: {}"
-
-#: core/src/service.rs:1058
-msgid "Эта часть трека ещё загружается"
-msgstr "This part of the track is still loading"
-
-#: core/src/service.rs:1062
-msgid "Перемотка не удалась: {}"
-msgstr "Seek failed: {}"
-
-#: core/src/service.rs:1109
-msgid "Не удалось переключить устройство вывода: {}"
-msgstr "Couldn't switch output device: {}"
-
-#: core/src/service.rs:1238
-msgid "Источник не найден: сведения недоступны"
-msgstr "Source not found: no details available"
-
-#: core/src/service.rs:1278
-msgid "Загрузка не отменена: {}"
-msgstr "Download not cancelled: {}"
-
-#: core/src/service.rs:1291
-msgid "Очистка кеша не выполнена: {}"
-msgstr "Cache cleanup failed: {}"
-
-#: core/src/service.rs:1504
-msgid "файл трека не найден"
-msgstr "track file not found"
-
-#: core/src/service.rs:1535
-msgid "Не удалось воспроизвести: {}"
-msgstr "Could not play: {}"
-
-#: core/src/service.rs:1608
-msgid "Источник не сохранён в фонотеку: {}"
-msgstr "Source not saved to library: {}"
-
-#: core/src/service.rs:1625
-msgid "Запись не сохранена в фонотеку: {}"
-msgstr "Entry not saved to library: {}"
-
-#: core/src/service.rs:1782
-msgid "Источник записи не найден: загрузка не запущена"
-msgstr "Entry source not found: download not started"
-
-#: core/src/service.rs:1786
-msgid "Источник записи не прочитан: {}"
-msgstr "Entry source could not be read: {}"
-
-#: core/src/service.rs:1795
-msgid "Загрузка не запущена: {}"
-msgstr "Download not started: {}"
-
-#: core/src/service.rs:1806
-msgid "Закрепление не выполнено: {}"
-msgstr "Pin failed: {}"
-
-#: core/src/service.rs:1845
-#: core/src/service.rs:1875
-msgid "Трек не загружается: {}"
-msgstr "Track is not loading: {}"
-
-#: core/src/service.rs:1928
-msgid "Не удалось загрузить трек: {}"
-msgstr "Could not load track: {}"
-
-#: core/src/service.rs:2021
-msgid "В плейлисте нет доступных треков"
-msgstr "No available tracks in this playlist"
-
-#: core/src/service.rs:2057
-msgid "Треки не добавлены: {}"
-msgstr "Tracks not added: {}"
-
-#: core/src/service.rs:2059
-#: core/src/service/playlists.rs:178
-msgid "Плейлист не создан: {}"
-msgstr "Playlist not created: {}"
-
-#: core/src/service.rs:2238
-msgid "Устройство вывода звука отключено. Подключите его и нажмите «Играть»."
-msgstr "Audio output device is disconnected. Connect it and press “Play”."
-
-#: core/src/service.rs:2304
-msgid "Ошибка воспроизведения: {}"
-msgstr "Playback error: {}"
-
-#: core/src/service.rs:2316
-msgid "Не удалось добавить папку: {}"
-msgstr "Could not add folder: {}"
-
-#: core/src/service.rs:2325
-msgid "Не удалось убрать папку: {}"
-msgstr "Could not remove folder: {}"
-
-#: core/src/service.rs:2345
-#: core/src/service/playlists.rs:243
-#: core/src/service/playlists.rs:260
-msgid "Не удалось изменить избранное: {}"
-msgstr "Could not update favorites: {}"
-
-#: core/src/service.rs:2353
-#: core/src/service/playlists.rs:210
-msgid "Трек не перемещён: {}"
-msgstr "Track not moved: {}"
-
-#: core/src/service.rs:2360
-msgid "Запись истории не удалена: {}"
-msgstr "History entry not deleted: {}"
-
-#: core/src/service.rs:2365
-msgid "Не удалось очистить историю: {}"
-msgstr "Could not clear history: {}"
-
-#: core/src/service.rs:2384
-msgid "Не удалось прочитать исполнителей: {}"
-msgstr "Could not read artists: {}"
-
-#: core/src/service.rs:2395
-msgid "Не удалось открыть исполнителя: {}"
-msgstr "Could not open artist: {}"
-
-#: core/src/service.rs:2403
-msgid "Не удалось прочитать фонотеку: {}"
-msgstr "Could not read library: {}"
-
-#: core/src/service.rs:2410
-msgid "Не удалось прочитать избранное: {}"
-msgstr "Could not read favorites: {}"
-
-#: core/src/service.rs:2428
-msgid "Не удалось прочитать историю: {}"
-msgstr "Could not read history: {}"
-
-#: core/src/service.rs:2451
-msgid "Не удалось запустить сканирование: {}"
-msgstr "Could not start scan: {}"
-
-#: core/src/service.rs:2458
-msgid "Ошибка записи в фонотеку: {}"
-msgstr "Library write error: {}"
-
-#: core/src/service.rs:2468
-msgid "Ошибка очистки фонотеки: {}"
-msgstr "Library cleanup error: {}"
-
-#: core/src/service.rs:2475
-msgid "Папка «{}» не просканирована: {}"
-msgstr "Folder “{}” not scanned: {}"
-
-#: core/src/service.rs:2888
-msgid "обложки"
-msgstr "covers"
-
-#: core/src/service.rs:902
-msgid "Трек недоступен"
-msgstr "Track unavailable"
-
-#: core/src/service.rs:920
-msgid "Удалённо"
-msgstr "Remote"
-
-#: core/src/service.rs:977
-#: core/src/service.rs:2438
-msgid "Не удалось прочитать список папок: {}"
-msgstr "Could not read folder list: {}"
-
-#: core/src/service.rs:98
+#: core/src/service.rs:111
 msgid "воспроизведение по мере загрузки не поддерживается"
 msgstr "playback while downloading is not supported"
 
-#: core/src/service/home.rs:305
+#: core/src/service.rs:1250
+msgid "Трек недоступен"
+msgstr "Track unavailable"
+
+#: core/src/service.rs:1267
+msgid "Удалённо"
+msgstr "Remote"
+
+#: core/src/service.rs:1333
+#: core/src/service.rs:3238
+msgid "Не удалось прочитать список папок: {}"
+msgstr "Could not read folder list: {}"
+
+#: core/src/service.rs:1394
+msgid "Пауза не удалась: {}"
+msgstr "Pause failed: {}"
+
+#: core/src/service.rs:1409
+msgid "Не удалось продолжить: {}"
+msgstr "Could not resume: {}"
+
+#: core/src/service.rs:1443
+msgid "Эта часть трека ещё загружается"
+msgstr "This part of the track is still loading"
+
+#: core/src/service.rs:1451
+msgid "Перемотка не удалась: {}"
+msgstr "Seek failed: {}"
+
+#: core/src/service.rs:1505
+msgid "Не удалось переключить устройство вывода: {}"
+msgstr "Couldn't switch output device: {}"
+
+#: core/src/service.rs:1673
+msgid "Источник не найден: сведения недоступны"
+msgstr "Source not found: no details available"
+
+#: core/src/service.rs:1731
+msgid "Загрузка не отменена: {}"
+msgstr "Download not cancelled: {}"
+
+#: core/src/service.rs:1744
+msgid "Очистка кеша не выполнена: {}"
+msgstr "Cache cleanup failed: {}"
+
+#: core/src/service.rs:1993
+msgid "файл трека не найден"
+msgstr "track file not found"
+
+#: core/src/service.rs:2030
+msgid "Не удалось воспроизвести: {}"
+msgstr "Could not play: {}"
+
+#: core/src/service.rs:2189
+msgid "Источник не сохранён в фонотеку: {}"
+msgstr "Source not saved to library: {}"
+
+#: core/src/service.rs:2206
+msgid "Запись не сохранена в фонотеку: {}"
+msgstr "Entry not saved to library: {}"
+
+#: core/src/service.rs:2369
+msgid "Источник записи не найден: загрузка не запущена"
+msgstr "Entry source not found: download not started"
+
+#: core/src/service.rs:2373
+msgid "Источник записи не прочитан: {}"
+msgstr "Entry source could not be read: {}"
+
+#: core/src/service.rs:2388
+#: core/src/service.rs:2400
+msgid "Загрузка не запущена: {}"
+msgstr "Download not started: {}"
+
+#: core/src/service.rs:2411
+msgid "Закрепление не выполнено: {}"
+msgstr "Pin failed: {}"
+
+#: core/src/service.rs:2462
+#: core/src/service.rs:2492
+#: core/src/service.rs:2846
+msgid "Трек не загружается: {}"
+msgstr "Track is not loading: {}"
+
+#: core/src/service.rs:2553
+msgid "Не удалось загрузить трек: {}"
+msgstr "Could not load track: {}"
+
+#: core/src/service.rs:2671
+msgid "В плейлисте нет доступных треков"
+msgstr "No available tracks in this playlist"
+
+#: core/src/service.rs:2708
+msgid "Треки не добавлены: {}"
+msgstr "Tracks not added: {}"
+
+#: core/src/service.rs:2947
+msgid "Устройство вывода звука отключено. Подключите его и нажмите «Играть»."
+msgstr "Audio output device is disconnected. Connect it and press “Play”."
+
+#: core/src/service.rs:3070
+msgid "Ошибка воспроизведения: {}"
+msgstr "Playback error: {}"
+
+#: core/src/service.rs:3091
+msgid "Не удалось добавить папку: {}"
+msgstr "Could not add folder: {}"
+
+#: core/src/service.rs:3100
+msgid "Не удалось убрать папку: {}"
+msgstr "Could not remove folder: {}"
+
+#: core/src/service.rs:3127
+#: core/src/service/playlists.rs:361
+#: core/src/service/playlists.rs:378
+msgid "Не удалось изменить избранное: {}"
+msgstr "Could not update favorites: {}"
+
+#: core/src/service.rs:3135
+#: core/src/service/playlists.rs:227
+msgid "Трек не перемещён: {}"
+msgstr "Track not moved: {}"
+
+#: core/src/service.rs:3146
+msgid "Не удалось посчитать профиль: {}"
+msgstr "Could not build the profile: {}"
+
+#: core/src/service.rs:3151
+msgid "Запись истории не удалена: {}"
+msgstr "History entry not deleted: {}"
+
+#: core/src/service.rs:3156
+msgid "Не удалось очистить историю: {}"
+msgstr "Could not clear history: {}"
+
+#: core/src/service.rs:3177
+msgid "Не удалось прочитать исполнителей: {}"
+msgstr "Could not read artists: {}"
+
+#: core/src/service.rs:3188
+msgid "Не удалось открыть исполнителя: {}"
+msgstr "Could not open artist: {}"
+
+#: core/src/service.rs:3196
+msgid "Не удалось прочитать фонотеку: {}"
+msgstr "Could not read library: {}"
+
+#: core/src/service.rs:3203
+msgid "Не удалось прочитать избранное: {}"
+msgstr "Could not read favorites: {}"
+
+#: core/src/service.rs:3226
+msgid "Не удалось прочитать историю: {}"
+msgstr "Could not read history: {}"
+
+#: core/src/service.rs:3253
+msgid "Не удалось запустить сканирование: {}"
+msgstr "Could not start scan: {}"
+
+#: core/src/service.rs:3260
+msgid "Ошибка записи в фонотеку: {}"
+msgstr "Library write error: {}"
+
+#: core/src/service.rs:3270
+msgid "Ошибка очистки фонотеки: {}"
+msgstr "Library cleanup error: {}"
+
+#: core/src/service.rs:3277
+msgid "Папка «{}» не просканирована: {}"
+msgstr "Folder “{}” not scanned: {}"
+
+#: core/src/service.rs:3733
+msgid "обложки"
+msgstr "covers"
+
+#: core/src/service/devices.rs:149
+msgid "Музыка играет на другом устройстве: вы вышли из комнаты"
+msgstr "Music is playing on another device: you left the room"
+
+#: core/src/service/handoff.rs:181
+#: core/src/service/handoff.rs:197
+msgid "Недоступно здесь: трек не загрузился"
+msgstr "Not available here: the track did not load"
+
+#: core/src/service/handoff.rs:260
+msgid "Недоступно здесь: очередь пуста"
+msgstr "Not available here: the queue is empty"
+
+#: core/src/service/handoff.rs:270
+msgid "Недоступно здесь: очередь не принята"
+msgstr "Not available here: the queue was not accepted"
+
+#: core/src/service/handoff.rs:445
+msgid "Недоступно здесь: такого трека нет ни среди файлов, ни в сети"
+msgstr "Not available here: the track was not found in files or online"
+
+#: core/src/service/home.rs:319
 msgid "Не удалось подобрать «давно не слушали»: {}"
 msgstr "Could not build “Not played recently”: {}"
 
@@ -1582,143 +1748,212 @@ msgstr "Could not open files: {}"
 msgid "Не удалось открыть файлов: {}"
 msgstr "Could not open files: {}"
 
-#: core/src/service/library.rs:389
+#: core/src/service/library.rs:390
 msgid "Резервная копия сохранена: избранное — {}, плейлистов — {}, прослушиваний — {}"
 msgstr "Backup saved: favorites — {}, playlists — {}, plays — {}"
 
-#: core/src/service/library.rs:397
+#: core/src/service/library.rs:398
 msgid "файл повреждён или не тот: {}"
 msgstr "file is damaged or wrong file: {}"
 
-#: core/src/service/library.rs:399
+#: core/src/service/library.rs:400
 msgid "это не резервная копия ZeroDB"
 msgstr "this is not a ZeroDB backup"
 
-#: core/src/service/library.rs:470
+#: core/src/service/library.rs:471
 msgid "Восстановлено: избранное — {}, плейлистов — {}, прослушиваний — {}"
 msgstr "Restored: favorites — {}, playlists — {}, plays — {}"
 
-#: core/src/service/library.rs:472
+#: core/src/service/library.rs:473
 msgid ". Настройки применятся после перезапуска"
 msgstr ". Settings will apply after restart"
 
-#: core/src/service/online.rs:179
+#: core/src/service/mixes.rs:1032
+msgid "В этом миксе не осталось треков, которые можно сыграть"
+msgstr "This mix has no playable tracks left"
+
+#: core/src/service/mixes.rs:964
+msgid "Этот микс уже обновился. Откройте «Главную» ещё раз"
+msgstr "This mix has already been refreshed. Open Home again"
+
+#: core/src/service/online.rs:180
 msgid "Запросы в сеть выключены в настройках"
 msgstr "Network requests are turned off in settings"
 
-#: core/src/service/playlists.rs:183
-msgid "Плейлист не переименован: {}"
-msgstr "Playlist not renamed: {}"
-
-#: core/src/service/playlists.rs:197
-msgid "Плейлист не удалён: {}"
-msgstr "Playlist not deleted: {}"
-
-#: core/src/service/playlists.rs:205
-msgid "Треки не убраны из плейлиста: {}"
-msgstr "Tracks not removed from playlist: {}"
-
-#: core/src/service/playlists.rs:219
-#: core/src/service/playlists.rs:659
-msgid "Импорт отменён"
-msgstr "Import cancelled"
-
-#: core/src/service/playlists.rs:224
-msgid "Отчёт импорта недоступен"
-msgstr "Import report unavailable"
-
-#: core/src/service/playlists.rs:293
-#: core/src/service/playlists.rs:410
-#: core/src/service/playlists.rs:538
-msgid "Плейлист не прочитан: {}"
-msgstr "Playlist not read: {}"
-
-#: core/src/service/playlists.rs:406
-msgid "Обновление недоступно: поиск метаданных в сети выключен в настройках"
-msgstr "Update unavailable: online metadata search is turned off in settings"
-
-#: core/src/service/playlists.rs:492
-msgid "Плейлист не найден"
-msgstr "Playlist not found"
-
-#: core/src/service/playlists.rs:493
-msgid "Плейлист не экспортирован: {}"
-msgstr "Playlist not exported: {}"
-
-#: core/src/service/playlists.rs:521
-msgid "Плейлист не сохранён в файл: {}"
-msgstr "Playlist not saved to file: {}"
-
-#: core/src/service/playlists.rs:530
-msgid "Плейлисты не прочитаны: {}"
-msgstr "Playlists not read: {}"
-
-#: core/src/service/playlists.rs:577
-msgid "Треки не добавлены в плейлист: {}"
-msgstr "Tracks not added to playlist: {}"
-
-#: core/src/service/playlists.rs:589
-msgid "В плейлисте нет треков, которые можно сыграть"
-msgstr "No tracks in the playlist can be played"
-
-#: core/src/service/playlists.rs:677
-#: core/src/service/playlists.rs:756
-msgid "Импорт не запущен: {}"
-msgstr "Import not started: {}"
-
-#: core/src/service/playlists.rs:731
-msgid "Фонотека не прочитана: {}"
-msgstr "Library not read: {}"
-
-#: core/src/service/playlists.rs:763
-msgid "Плейлист не сохранён: {}"
-msgstr "Playlist not saved: {}"
-
-#: core/src/service/playlists.rs:819
-msgid "Плейлист сохранён, но отчёт не собран"
-msgstr "Playlist saved, but the report was not generated"
-
-#: core/src/service/playlists.rs:900
+#: core/src/service/playlists.rs:1067
 msgid "Строка плейлиста не найдена"
 msgstr "Playlist row not found"
 
-#: core/src/service/playlists.rs:904
+#: core/src/service/playlists.rs:1071
 msgid "Строка плейлиста не прочитана: {}"
 msgstr "Playlist row not read: {}"
 
-#: core/src/service/playlists.rs:909
+#: core/src/service/playlists.rs:1081
 msgid "Строка добавлена вручную: сопоставлять нечего"
 msgstr "Row added manually: nothing to match"
 
-#: core/src/service/playlists.rs:919
-#: core/src/service/playlists.rs:957
-#: core/src/service/playlists.rs:960
+#: core/src/service/playlists.rs:1091
+#: core/src/service/playlists.rs:1129
+#: core/src/service/playlists.rs:1132
 msgid "Решение не сохранено: {}"
 msgstr "Decision not saved: {}"
 
-#: core/src/service/radio.rs:206
+#: core/src/service/playlists.rs:195
+msgid "Плейлист не создан: {}"
+msgstr "Playlist not created: {}"
+
+#: core/src/service/playlists.rs:200
+msgid "Плейлист не переименован: {}"
+msgstr "Playlist not renamed: {}"
+
+#: core/src/service/playlists.rs:214
+msgid "Плейлист не удалён: {}"
+msgstr "Playlist not deleted: {}"
+
+#: core/src/service/playlists.rs:222
+msgid "Треки не убраны из плейлиста: {}"
+msgstr "Tracks not removed from playlist: {}"
+
+#: core/src/service/playlists.rs:239
+#: core/src/service/playlists.rs:820
+msgid "Импорт отменён"
+msgstr "Import cancelled"
+
+#: core/src/service/playlists.rs:244
+msgid "Отчёт импорта недоступен"
+msgstr "Import report unavailable"
+
+#: core/src/service/playlists.rs:274
+msgid "Плейлист не открыт: {}"
+msgstr "Playlist not opened: {}"
+
+#: core/src/service/playlists.rs:314
+msgid "Плейлист не добавлен: {}"
+msgstr "Playlist not added: {}"
+
+#: core/src/service/playlists.rs:417
+#: core/src/service/playlists.rs:566
+#: core/src/service/playlists.rs:694
+msgid "Плейлист не прочитан: {}"
+msgstr "Playlist not read: {}"
+
+#: core/src/service/playlists.rs:562
+msgid "Обновление недоступно: поиск метаданных в сети выключен в настройках"
+msgstr "Update unavailable: online metadata search is turned off in settings"
+
+#: core/src/service/playlists.rs:648
+msgid "Плейлист не найден"
+msgstr "Playlist not found"
+
+#: core/src/service/playlists.rs:649
+msgid "Плейлист не экспортирован: {}"
+msgstr "Playlist not exported: {}"
+
+#: core/src/service/playlists.rs:677
+msgid "Плейлист не сохранён в файл: {}"
+msgstr "Playlist not saved to file: {}"
+
+#: core/src/service/playlists.rs:686
+msgid "Плейлисты не прочитаны: {}"
+msgstr "Playlists not read: {}"
+
+#: core/src/service/playlists.rs:738
+msgid "Треки не добавлены в плейлист: {}"
+msgstr "Tracks not added to playlist: {}"
+
+#: core/src/service/playlists.rs:750
+msgid "В плейлисте нет треков, которые можно сыграть"
+msgstr "No tracks in the playlist can be played"
+
+#: core/src/service/playlists.rs:838
+#: core/src/service/playlists.rs:926
+msgid "Импорт не запущен: {}"
+msgstr "Import not started: {}"
+
+#: core/src/service/playlists.rs:887
+msgid "Плейлист не открыт"
+msgstr "Playlist not opened"
+
+#: core/src/service/playlists.rs:901
+msgid "Фонотека не прочитана: {}"
+msgstr "Library not read: {}"
+
+#: core/src/service/playlists.rs:934
+msgid "Плейлист не сохранён: {}"
+msgstr "Playlist not saved: {}"
+
+#: core/src/service/playlists.rs:985
+msgid "Плейлист сохранён, но отчёт не собран"
+msgstr "Playlist saved, but the report was not generated"
+
+#: core/src/service/radio.rs:184
 msgid "Радио: трек не найден"
 msgstr "Radio: track not found"
 
-#: core/src/service/radio.rs:213
+#: core/src/service/radio.rs:191
 msgid "Радио: у трека не указан исполнитель"
 msgstr "Radio: track has no artist"
 
-#: core/src/service/radio.rs:311
+#: core/src/service/radio.rs:345
 msgid "Для радио не нашлось похожих треков"
 msgstr "No similar tracks found for radio"
 
-#: core/src/service/radio.rs:311
+#: core/src/service/radio.rs:345
 msgid "Радио недоступно без интернета"
 msgstr "Radio unavailable without internet"
 
-#: core/src/service/radio.rs:325
+#: core/src/service/radio.rs:362
 msgid "Радио: не удалось поставить треки в очередь"
 msgstr "Radio: could not queue tracks"
 
-#: core/src/service/radio.rs:514
+#: core/src/service/radio.rs:649
 msgid "Deezer не ответил"
 msgstr "Deezer did not respond"
+
+#: core/src/service/rooms.rs:173
+msgid "Слушатель"
+msgstr "Listener"
+
+#: core/src/service/rooms.rs:221
+msgid "Такого кода комнаты не бывает: в нём 8 букв и цифр"
+msgstr "That is not a room code: it has 8 letters and digits"
+
+#: core/src/service/rooms.rs:242
+msgid "Чтобы слушать вместе, войдите в аккаунт ZeroDB"
+msgstr "Sign in to ZeroDB to listen together"
+
+#: core/src/service/rooms.rs:264
+#: core/src/service/rooms.rs:565
+msgid "Нет связи с сервером ZeroDB. Попробуйте ещё раз"
+msgstr "Can’t reach the ZeroDB server. Try again"
+
+#: core/src/service/rooms.rs:352
+msgid "Сервер ZeroDB пока не поддерживает комнаты"
+msgstr "The ZeroDB server does not support rooms yet"
+
+#: core/src/service/rooms.rs:386
+msgid "Ведущий закрыл комнату"
+msgstr "The host closed the room"
+
+#: core/src/service/rooms.rs:514
+msgid "В комнате очередь ведёт ведущий. Чтобы включить своё, выйдите из комнаты"
+msgstr "The host runs the queue in this room. Leave the room to play your own music"
+
+#: core/src/service/rooms.rs:532
+msgid "Музыкой в этой комнате управляет только ведущий"
+msgstr "Only the host controls the music in this room"
+
+#: core/src/service/rooms.rs:570
+msgid "Вы вышли из аккаунта, комната закрыта"
+msgstr "You signed out, so the room is closed"
+
+#: core/src/service/rooms.rs:584
+msgid "Ведущий пропал, комната закрыта"
+msgstr "The host is gone, so the room is closed"
+
+#: core/src/service/rooms.rs:584
+msgid "Комната не найдена. Проверьте код"
+msgstr "Room not found. Check the code"
 
 #: core/src/service/smart.rs:114
 #: core/src/service/smart.rs:148
@@ -1753,6 +1988,22 @@ msgstr "{} does not allow downloads, and there are no other sources to search"
 #: core/src/service/substitute.rs:93
 msgid "Источник не разрешает скачивание, а в других источниках этот трек не нашёлся"
 msgstr "The source does not allow downloads, and this track was not found in other sources"
+
+#: core/src/service/wave.rs:662
+msgid "В избранном пока нет треков, которые можно сыграть"
+msgstr "There are no playable tracks in your favorites yet"
+
+#: core/src/service/wave.rs:663
+msgid "Для незнакомой музыки нужны поиск в сети и источник Deezer"
+msgstr "New music needs online search and the Deezer source"
+
+#: core/src/service/wave.rs:664
+msgid "Волне пока нечего сыграть: добавьте музыку в фонотеку или включите источник Deezer"
+msgstr "The wave has nothing to play yet: add music to your library or turn on the Deezer source"
+
+#: core/src/service/wave.rs:665
+msgid "Не удалось подобрать треки. Проверьте интернет или измените настройки волны"
+msgstr "Could not find tracks. Check your connection or change the wave settings"
 
 #: core/src/sources_cfg.rs:433
 msgid "Адрес сервера должен начинаться с http:// или https://"
@@ -1825,2214 +2076,2857 @@ msgstr "Server responded with HTTP {}"
 msgid "Настройка {} не сохранена: {}"
 msgstr "Setting {} not saved: {}"
 
-#: core/src/sync.rs:402
+#: core/src/sync.rs:428
 msgid "Нет связи с сервером ZeroDB — синхронизация повторится сама"
 msgstr "No connection to the ZeroDB server — sync will retry by itself"
 
-#: core/src/sync.rs:404
+#: core/src/sync.rs:430
 msgid "Продлеваем вход…"
 msgstr "Renewing sign-in…"
 
-#: core/src/sync.rs:405
+#: core/src/sync.rs:431
 msgid "Сервер синхронизации ещё не настроен (нужен SQL из server/supabase)"
 msgstr "The sync server is not set up yet (the SQL from server/supabase is needed)"
 
-#: core/src/sync.rs:418
+#: core/src/sync.rs:444
 msgid "Настройки и альбомы не синхронизируются: на сервере не применён SQL 0002"
 msgstr "Settings and albums are not synced: SQL 0002 has not been applied on the server"
 
-#: ui/account.slint:155
-#: ui/playlists.slint:2387
-#: ui/playlists.slint:3513
+#: ui/account.slint:259
+#: ui/import.slint:153
+#: ui/import.slint:1284
 msgid "Закрыть"
 msgstr "Close"
 
-#: ui/account.slint:262
-#: ui/onboarding.slint:442
+#: ui/account.slint:371
+#: ui/onboarding.slint:371
 msgid "Аккаунт ZeroDB"
 msgstr "ZeroDB account"
 
-#: ui/account.slint:288
+#: ui/account.slint:397
 msgid "Войдите, чтобы плейлисты, избранное и история были одинаковыми на всех ваших устройствах. Аккаунт необязателен: без него всё работает как раньше."
 msgstr "Sign in to keep playlists, favorites and history the same on all your devices. An account is optional: everything works as before without it."
 
-#: ui/account.slint:294
+#: ui/account.slint:403
 msgid "Войти через Google"
 msgstr "Sign in with Google"
 
-#: ui/account.slint:303
+#: ui/account.slint:412
 msgid "Войти через GitHub"
 msgstr "Sign in with GitHub"
 
-#: ui/account.slint:325
+#: ui/account.slint:434
 msgid "или"
 msgstr "or"
 
-#: ui/account.slint:343
+#: ui/account.slint:452
 msgid "Почта"
 msgstr "Email"
 
-#: ui/account.slint:348
+#: ui/account.slint:457
 msgid "Пароль"
 msgstr "Password"
 
-#: ui/account.slint:353
-#: ui/account.slint:754
-#: ui/shell.slint:589
+#: ui/account.slint:462
+#: ui/devices.slint:284
+#: ui/glass.slint:717
 msgid "Войти"
 msgstr "Sign in"
 
-#: ui/account.slint:364
+#: ui/account.slint:473
 msgid "Зарегистрироваться"
 msgstr "Sign up"
 
-#: ui/account.slint:377
+#: ui/account.slint:486
 msgid "Забыли пароль?"
 msgstr "Forgot password?"
 
-#: ui/account.slint:401
+#: ui/account.slint:510
 msgid "Завершите вход в открывшемся браузере…"
 msgstr "Finish signing in in the browser window that opened…"
 
-#: ui/account.slint:409
-#: ui/playlists.slint:2040
-#: ui/playlists.slint:2656
+#: ui/account.slint:518
+#: ui/import.slint:422
+#: ui/playlist.slint:1305
 msgid "Отмена"
 msgstr "Cancel"
 
-#: ui/account.slint:446
+#: ui/account.slint:547
+#: ui/profile.slint:367
 msgid "Сменить аватарку"
 msgstr "Change avatar"
 
-#: ui/account.slint:453
-msgid "Убрать"
-msgstr "Remove"
-
-#: ui/account.slint:465
+#: ui/account.slint:587
+#: ui/profile.slint:441
 msgid "Имя"
 msgstr "Name"
 
-#: ui/account.slint:469
-#: ui/screens.slint:4900
-#: ui/screens.slint:4964
+#: ui/account.slint:591
+#: ui/profile.slint:446
+#: ui/settings.slint:2145
 msgid "Сохранить"
 msgstr "Save"
 
-#: ui/account.slint:494
-msgid "Синхронизировать"
-msgstr "Sync"
+#: ui/account.slint:606
+#: ui/profile.slint:466
+msgid "Вход по почте"
+msgstr "Signed in with email"
 
-#: ui/account.slint:501
+#: ui/account.slint:606
+#: ui/profile.slint:466
+msgid "Вход через GitHub"
+msgstr "Signed in with GitHub"
+
+#: ui/account.slint:606
+#: ui/profile.slint:466
+msgid "Вход через Google"
+msgstr "Signed in with Google"
+
+#: ui/account.slint:629
+#: ui/profile.slint:493
+#: ui/search.slint:1013
+msgid "Повторить"
+msgstr "Retry"
+
+#: ui/account.slint:636
 msgid "Выйти из аккаунта"
 msgstr "Sign out"
 
-#: ui/account.slint:720
-#: ui/shell.slint:561
-msgid "Аккаунт"
-msgstr "Account"
-
-#: ui/account.slint:728
-#: ui/screens.slint:4135
-#: ui/shell.slint:600
-msgid "Настройки"
-msgstr "Settings"
-
-#: ui/account.slint:746
-#: ui/tray.slint:477
-msgid "Выйти"
-msgstr "Quit"
-
-#: ui/app.slint:1017
-msgid "Закрыть сообщение"
-msgstr "Close message"
-
-#: ui/app.slint:105
-#: ui/screens.slint:4679
-msgid "0 дБ"
-msgstr "0 dB"
-
-#: ui/app.slint:1547
-msgid "Показать панель «Сейчас играет»"
-msgstr "Show Now playing panel"
-
-#: ui/app.slint:1765
-#: ui/app.slint:1807
-msgid "Загрузки"
-msgstr "Downloads"
-
-#: ui/app.slint:1770
-msgid "Загрузки: {}"
-msgstr "Downloads: {}"
-
-#: ui/app.slint:1770
-msgid "Загрузки: {} · {}%"
-msgstr "Downloads: {} · {}%"
-
-#: ui/app.slint:1819
-msgid "Закрыть список загрузок"
-msgstr "Close downloads list"
-
-#: ui/app.slint:1871
-msgid "Отменить загрузку"
-msgstr "Cancel download"
-
-#: ui/app.slint:320
-#: ui/app.slint:326
-#: ui/screens.slint:4059
-msgid "Не настроен"
-msgstr "Not configured"
-
-#: ui/app.slint:330
-#: ui/app.slint:333
-#: ui/screens.slint:4076
-msgid "Выключен"
-msgstr "Off"
-
-#: ui/app.slint:351
-#: ui/shell.slint:1585
-#: ui/tray.slint:169
-msgid "Ничего не играет"
-msgstr "Nothing playing"
-
-#: ui/app.slint:354
-#: ui/components.slint:1222
-#: ui/components.slint:1500
-msgid "Локально"
-msgstr "Local"
-
-#: ui/app.slint:390
-msgid "1× — обычная"
-msgstr "1× — normal"
-
-#: ui/app.slint:393
-msgid "Выключить"
-msgstr "Turn off"
-
-#: ui/app.slint:393
-msgid "После этого трека"
-msgstr "After this track"
-
-#: ui/app.slint:393
-msgid "Через 1 час"
-msgstr "In 1 hour"
-
-#: ui/app.slint:393
-msgid "Через 1,5 часа"
-msgstr "In 1.5 hours"
-
-#: ui/app.slint:393
-msgid "Через 15 минут"
-msgstr "In 15 minutes"
-
-#: ui/app.slint:393
-msgid "Через 30 минут"
-msgstr "In 30 minutes"
-
-#: ui/app.slint:393
-msgid "Через 45 минут"
-msgstr "In 45 minutes"
-
-#: ui/app.slint:395
-#: app-slint/src/presenter/playback.rs:142
-msgid "Системное по умолчанию"
-msgstr "System default"
-
-#: ui/app.slint:972
-msgid "Загрузка ZeroDB "
-msgstr "ZeroDB download "
-
-#: ui/app.slint:973
-msgid "Вышла новая версия ZeroDB "
-msgstr "New ZeroDB version is available "
-
-#: ui/app.slint:982
-#: ui/screens.slint:5291
-msgid "Что нового"
-msgstr "What's new"
-
-#: ui/app.slint:992
-#: app-slint/src/presenter.rs:651
-msgid "Загрузка…"
-msgstr "Downloading…"
-
-#: ui/app.slint:992
-#: ui/playlists.slint:1591
-msgid "Обновить"
-msgstr "Update"
-
-#: ui/components.slint:1452
-msgid "Оценка {} из 5"
-msgstr "Rating {} of 5"
-
-#: ui/components.slint:1500
-#: ui/screens.slint:2256
-#: ui/screens.slint:5794
-msgid "Офлайн"
-msgstr "Offline"
-
-#: ui/components.slint:1515
-#: ui/screens.slint:2297
-#: ui/screens.slint:6628
-msgid "В избранное"
-msgstr "Add to favorites"
-
-#: ui/components.slint:1515
-#: ui/screens.slint:1430
-#: ui/screens.slint:2297
-msgid "Убрать из избранного"
-msgstr "Remove from favorites"
-
-#: ui/components.slint:1532
-#: ui/components.slint:1710
-#: ui/playlists.slint:3320
-msgid "Действия"
-msgstr "Actions"
-
-#: ui/components.slint:2233
-msgid " · офлайн"
-msgstr " · offline"
-
-#: ui/components.slint:2263
-msgid "Убрать из очереди"
-msgstr "Remove from queue"
-
-#: ui/components.slint:2475
-#: ui/shell.slint:1343
-#: ui/shell.slint:1459
-msgid "Включить звук"
-msgstr "Unmute"
-
-#: ui/components.slint:2475
-#: ui/shell.slint:1343
-#: ui/shell.slint:1459
-msgid "Выключить звук"
-msgstr "Mute"
-
-#: ui/components.slint:500
-#: ui/screens.slint:1224
-#: ui/screens.slint:1714
-msgid "Поиск"
-msgstr "Search"
-
-#: ui/components.slint:711
-msgid "Очистить поиск"
-msgstr "Clear search"
-
-#: ui/components.slint:821
-msgid "История поиска"
-msgstr "Search history"
-
-#: ui/components.slint:872
-msgid "Удалить из истории"
-msgstr "Remove from history"
-
-#: ui/components.slint:890
-#: ui/components.slint:895
-#: ui/screens.slint:1000
-msgid "Очистить историю"
-msgstr "Clear history"
-
-#: ui/home.slint:1014
-msgid "Недавние песни"
-msgstr "Recent songs"
-
-#: ui/home.slint:1017
-msgid "Открыть «Историю»"
-msgstr "Open History"
-
-#: ui/home.slint:1112
-#: ui/playlists.slint:682
-#: ui/screens.slint:341
-msgid "Открыть"
-msgstr "Open"
-
-#: ui/home.slint:1123
-#: ui/playlists.slint:693
-#: ui/playlists.slint:1546
-msgid "Играть"
-msgstr "Play"
-
-#: ui/home.slint:1134
-#: ui/playlists.slint:704
-#: ui/playlists.slint:1555
-msgid "Перемешать"
-msgstr "Shuffle"
-
-#: ui/home.slint:1146
-#: ui/playlists.slint:716
-#: ui/playlists.slint:1605
-msgid "Закрепить"
-msgstr "Pin"
-
-#: ui/home.slint:1146
-#: ui/playlists.slint:716
-#: ui/playlists.slint:1605
-msgid "Открепить"
-msgstr "Unpin"
-
-#: ui/home.slint:163
-msgid ", в избранном"
-msgstr ", in favorites"
-
-#: ui/home.slint:312
-msgid ", исполнитель"
-msgstr ", artist"
-
-#: ui/home.slint:435
-msgid "Показано {} из {}"
-msgstr "Showing {} of {}"
-
-#: ui/home.slint:443
-msgid "Показать ещё"
-msgstr "Show more"
-
-#: ui/home.slint:452
-#: ui/screens.slint:6039
-msgid "Свернуть"
-msgstr "Collapse"
-
-#: ui/home.slint:517
-msgid "Пока нет прослушиваний"
-msgstr "No plays yet"
-
-#: ui/home.slint:523
-msgid "Слушали {} · прослушиваний: {}"
-msgstr "Listened {} · plays: {}"
-
-#: ui/home.slint:529
-msgid "Топ исполнитель: {}"
-msgstr "Top artist: {}"
-
-#: ui/home.slint:535
-msgid "Топ трек: {}"
-msgstr "Top track: {}"
-
-#: ui/home.slint:60
-msgid ", развёрнуто"
-msgstr ", expanded"
-
-#: ui/home.slint:60
-msgid ", свёрнуто"
-msgstr ", collapsed"
-
-#: ui/home.slint:621
-#: ui/home.slint:682
-#: ui/screens.slint:1224
-msgid "Главная"
-msgstr "Home"
-
-#: ui/home.slint:703
-msgid "Поиск по фонотеке и сетевым источникам"
-msgstr "Search library and online sources"
-
-#: ui/home.slint:721
-msgid "Здесь появится ваша музыка"
-msgstr "Your music will appear here"
-
-#: ui/home.slint:721
-msgid "Сканирование…"
-msgstr "Scanning…"
-
-#: ui/home.slint:722
-msgid "Добавьте папку с музыкой — и на главной появятся недавние плейлисты, исполнители и любимые песни. Пока можно найти трек в сетевых источниках: поиск — вверху."
-msgstr "Add a music folder and recent playlists, artists and favorite songs will appear on Home. Meanwhile, you can find tracks in online sources using search at the top."
-
-#: ui/home.slint:724
-#: ui/screens.slint:5433
-msgid "Добавить папку с музыкой"
-msgstr "Add music folder"
-
-#: ui/home.slint:732
-msgid "Подключить источник"
-msgstr "Connect source"
-
-#: ui/home.slint:773
-msgid "Недавние плейлисты"
-msgstr "Recent playlists"
-
-#: ui/home.slint:774
-#: ui/home.slint:835
-#: ui/screens.slint:2879
-msgid "Все"
-msgstr "All"
-
-#: ui/home.slint:806
-msgid "Новые релизы"
-msgstr "New releases"
-
-#: ui/home.slint:834
-#: ui/screens.slint:1533
-#: ui/screens.slint:1717
-msgid "Исполнители"
-msgstr "Artists"
-
-#: ui/home.slint:875
-msgid "Предыдущие исполнители"
-msgstr "Previous artists"
-
-#: ui/home.slint:882
-msgid "Следующие исполнители"
-msgstr "Next artists"
-
-#: ui/home.slint:892
-msgid "Давно не слушали"
-msgstr "Not played recently"
-
-#: ui/home.slint:893
-msgid "Играть все"
-msgstr "Play all"
-
-#: ui/home.slint:923
-msgid "Итоги"
-msgstr "Summary"
-
-#: ui/home.slint:924
-msgid "Вся статистика"
-msgstr "All stats"
-
-#: ui/home.slint:931
-msgid "Итоги месяца"
-msgstr "Month in review"
-
-#: ui/home.slint:932
-msgid "Итоги года"
-msgstr "Year in review"
-
-#: ui/home.slint:940
-#: ui/screens.slint:736
-#: ui/screens.slint:1224
-msgid "Избранное"
-msgstr "Favorites"
-
-#: ui/home.slint:944
-msgid "Открыть «Избранное»"
-msgstr "Open Favorites"
-
-#: ui/onboarding.slint:209
-msgid "Добро пожаловать в ZeroDB"
-msgstr "Welcome to ZeroDB"
-
-#: ui/onboarding.slint:218
-msgid "Настроим плеер за минуту. Всё это потом можно поменять в настройках (Ctrl+,)."
-msgstr "Let's set up the player in a minute. You can change all of this later in Settings (Ctrl+,)."
-
-#: ui/onboarding.slint:225
-msgid "Язык интерфейса"
-msgstr "Interface language"
-
-#: ui/onboarding.slint:234
-#: ui/onboarding.slint:281
-#: ui/screens.slint:4482
-msgid "Как в системе"
-msgstr "System default"
-
-#: ui/onboarding.slint:240
-#: ui/screens.slint:4506
-msgid "Русский"
-msgstr "Русский"
-
-#: ui/onboarding.slint:254
-msgid "Тема"
-msgstr "Theme"
-
-#: ui/onboarding.slint:263
-#: ui/screens.slint:4464
-msgid "Светлая"
-msgstr "Light"
-
-#: ui/onboarding.slint:272
-#: ui/screens.slint:4473
-msgid "Тёмная"
-msgstr "Dark"
-
-#: ui/onboarding.slint:312
-msgid "Где ваша музыка?"
-msgstr "Where is your music?"
-
-#: ui/onboarding.slint:322
-msgid "Укажите папки, где лежат ваши песни. Приложение найдёт в них всё и будет следить за изменениями."
-msgstr "Choose the folders with your songs. The app will find everything in them and watch for changes."
-
-#: ui/onboarding.slint:359
-#: ui/screens.slint:4381
-msgid "Удалить папку"
-msgstr "Remove folder"
-
-#: ui/onboarding.slint:366
-msgid "Можно пропустить: слушать музыку можно и из интернета."
-msgstr "You can skip this: music can also be streamed from the internet."
-
-#: ui/onboarding.slint:374
-#: ui/screens.slint:4396
-msgid "Добавить папку"
-msgstr "Add folder"
-
-#: ui/onboarding.slint:399
-msgid "Подгружать обложки, тексты и сведения из интернета"
-msgstr "Load covers, lyrics and info from the internet"
-
-#: ui/onboarding.slint:406
-msgid "Обложки, тексты песен и сведения об исполнителях. Без этого всё работает и без сети."
-msgstr "Covers, song lyrics and artist info. Everything works offline without it."
-
-#: ui/onboarding.slint:452
-msgid "Аккаунт необязателен. С ним плейлисты, избранное и история одинаковы на всех ваших устройствах."
-msgstr "An account is optional. With it, playlists, favorites and history are the same on all your devices."
-
-#: ui/onboarding.slint:501
-msgid "Пропустить настройку"
-msgstr "Skip setup"
-
-#: ui/onboarding.slint:508
-#: ui/screens.slint:1718
-#: ui/screens.slint:2839
-msgid "Назад"
-msgstr "Back"
-
-#: ui/onboarding.slint:513
-msgid "Далее"
-msgstr "Next"
-
-#: ui/onboarding.slint:513
-msgid "Начать слушать"
-msgstr "Start listening"
-
-#: ui/playlists.slint:1000
-#: ui/playlists.slint:3021
-msgid "Найти"
-msgstr "Find"
-
-#: ui/playlists.slint:1024
-msgid "Действия со строкой"
-msgstr "Row actions"
-
-#: ui/playlists.slint:1063
-#: ui/screens.slint:432
-#: ui/screens.slint:4868
-msgid "Название"
-msgstr "Title"
-
-#: ui/playlists.slint:1072
-#: ui/screens.slint:412
-#: ui/screens.slint:1713
-msgid "Альбом"
-msgstr "Album"
-
-#: ui/playlists.slint:1081
-msgid "Доступность"
-msgstr "Availability"
-
-#: ui/playlists.slint:1090
-#: ui/screens.slint:470
-msgid "Время"
-msgstr "Time"
-
-#: ui/playlists.slint:1383
-msgid "Назад к плейлистам"
-msgstr "Back to playlists"
-
-#: ui/playlists.slint:1425
-msgid "ПЛЕЙЛИСТ"
-msgstr "PLAYLIST"
-
-#: ui/playlists.slint:1480
-#: ui/playlists.slint:2270
-#: ui/playlists.slint:2479
-msgid "Название плейлиста"
-msgstr "Playlist name"
-
-#: ui/playlists.slint:1565
-msgid "Скачать всё"
-msgstr "Download all"
-
-#: ui/playlists.slint:1565
-#: ui/playlists.slint:1591
-msgid "Стоп · {} из {}"
-msgstr "Stop · {} of {}"
-
-#: ui/playlists.slint:1571
-#: ui/playlists.slint:1578
-msgid "Скачать все треки плейлиста для офлайн-прослушивания"
-msgstr "Download all playlist tracks for offline listening"
-
-#: ui/playlists.slint:1586
-#: ui/playlists.slint:1597
-msgid "Обновить информацию о треках: обложки, тексты, исполнители"
-msgstr "Update track info: covers, lyrics, artists"
-
-#: ui/playlists.slint:1597
-msgid "Остановить обновление информации"
-msgstr "Stop info update"
-
-#: ui/playlists.slint:1612
-msgid "Действия с плейлистом"
-msgstr "Playlist actions"
-
-#: ui/playlists.slint:1726
-msgid "Убрано из плейлиста: {}"
-msgstr "Removed from playlist: {}"
-
-#: ui/playlists.slint:1768
-msgid "Отменить"
-msgstr "Undo"
-
-#: ui/playlists.slint:1788
-msgid "В плейлисте пока нет треков. Добавьте их из фонотеки через меню «…» у трека."
-msgstr "This playlist has no tracks yet. Add them from the library via the “…” menu on a track."
-
-#: ui/playlists.slint:1824
-msgid "Переименовать"
-msgstr "Rename"
-
-#: ui/playlists.slint:1836
-msgid "Отчёт импорта"
-msgstr "Import report"
-
-#: ui/playlists.slint:1847
-msgid "Экспорт в M3U…"
-msgstr "Export to M3U…"
-
-#: ui/playlists.slint:1859
-#: ui/playlists.slint:2045
-#: ui/screens.slint:4910
-msgid "Удалить"
-msgstr "Delete"
-
-#: ui/playlists.slint:1904
-#: ui/screens.slint:230
-#: ui/screens.slint:374
-msgid "Играть следующим"
-msgstr "Play next"
-
-#: ui/playlists.slint:1915
-msgid "Добавить в очередь"
-msgstr "Add to queue"
-
-#: ui/playlists.slint:1926
-#: ui/screens.slint:252
-msgid "Добавить в плейлист…"
-msgstr "Add to playlist…"
-
-#: ui/playlists.slint:1942
-msgid "Выше"
-msgstr "Move up"
-
-#: ui/playlists.slint:1953
-msgid "Ниже"
-msgstr "Move down"
-
-#: ui/playlists.slint:1965
-msgid "Убрать из плейлиста"
-msgstr "Remove from playlist"
-
-#: ui/playlists.slint:2023
-msgid "Удалить плейлист «{}»?"
-msgstr "Delete playlist “{}”?"
-
-#: ui/playlists.slint:2031
-msgid "Сами треки останутся в фонотеке."
-msgstr "The tracks themselves will stay in the library."
-
-#: ui/playlists.slint:2132
-#: ui/screens.slint:2281
-msgid "Добавить в плейлист"
-msgstr "Add to playlist"
-
-#: ui/playlists.slint:2227
-msgid "Новый плейлист"
-msgstr "New playlist"
-
-#: ui/playlists.slint:2232
-msgid "Новый плейлист…"
-msgstr "New playlist…"
-
-#: ui/playlists.slint:2370
-msgid "Импорт плейлиста"
-msgstr "Import playlist"
-
-#: ui/playlists.slint:2378
-msgid "Шаг 1 из 2 · выбор файла"
-msgstr "Step 1 of 2 · choose file"
-
-#: ui/playlists.slint:2378
-msgid "Шаг 2 из 2 · сопоставление"
-msgstr "Step 2 of 2 · matching"
-
-#: ui/playlists.slint:2427
-msgid "Файл не выбран"
-msgstr "No file selected"
-
-#: ui/playlists.slint:2435
-msgid "M3U, XSPF или CSV"
-msgstr "M3U, XSPF or CSV"
-
-#: ui/playlists.slint:2435
-msgid "Выбран файл плейлиста"
-msgstr "Playlist file selected"
-
-#: ui/playlists.slint:2442
-#: ui/screens.slint:5378
-msgid "Выбрать файл…"
-msgstr "Choose file…"
-
-#: ui/playlists.slint:2453
-msgid "Поддерживаются:"
-msgstr "Supported:"
-
-#: ui/playlists.slint:2495
-msgid "Введите название"
-msgstr "Enter a name"
-
-#: ui/playlists.slint:2529
-msgid "Сопоставление: {} из {}"
-msgstr "Matching: {} of {}"
-
-#: ui/playlists.slint:2569
-#: ui/playlists.slint:3227
-msgid "Найдено"
-msgstr "Found"
-
-#: ui/playlists.slint:2591
-#: ui/playlists.slint:3233
-#: ui/screens.slint:4431
-msgid "Проверить"
-msgstr "Review"
-
-#: ui/playlists.slint:2613
-#: ui/playlists.slint:3239
-msgid "Не найдено"
-msgstr "Not found"
-
-#: ui/playlists.slint:2628
-msgid "Сопоставление идёт по названию, исполнителю, альбому и длительности. Файлы остаются на месте."
-msgstr "Matching uses title, artist, album and duration. Files stay in place."
-
-#: ui/playlists.slint:2661
-msgid "Начать импорт"
-msgstr "Start import"
-
-#: ui/playlists.slint:2842
-msgid "Прослушать"
-msgstr "Listen"
-
-#: ui/playlists.slint:2856
-msgid "Выбрать"
-msgstr "Select"
-
-#: ui/playlists.slint:2952
-msgid "Совпадение не найдено"
-msgstr "No match found"
-
-#: ui/playlists.slint:3006
-msgid "Подтвердить"
-msgstr "Confirm"
-
-#: ui/playlists.slint:3011
-#: ui/playlists.slint:3028
-msgid "Другая копия"
-msgstr "Other copy"
-
-#: ui/playlists.slint:3016
-msgid "Отклонить"
-msgstr "Reject"
-
-#: ui/playlists.slint:3074
-msgid "Другая копия: {}"
-msgstr "Other copy: {}"
-
-#: ui/playlists.slint:3074
-msgid "Найти: {}"
-msgstr "Find: {}"
-
-#: ui/playlists.slint:3085
-msgid "Закрыть панель"
-msgstr "Close panel"
-
-#: ui/playlists.slint:3100
-msgid "Ничего не найдено. Измените запрос."
-msgstr "Nothing found. Change your query."
-
-#: ui/playlists.slint:3189
-msgid "К плейлисту"
-msgstr "To playlist"
-
-#: ui/playlists.slint:3198
-msgid "Отчёт сопоставления"
-msgstr "Matching report"
-
-#: ui/playlists.slint:3245
-msgid "Всего строк"
-msgstr "Total rows"
-
-#: ui/playlists.slint:3266
-msgid "Найдено ({})"
-msgstr "Found ({})"
-
-#: ui/playlists.slint:3272
-msgid "Проверить ({})"
-msgstr "Review ({})"
-
-#: ui/playlists.slint:3278
-msgid "Не найдено ({})"
-msgstr "Not found ({})"
-
-#: ui/playlists.slint:3304
-msgid "Строка из файла"
-msgstr "Row from file"
-
-#: ui/playlists.slint:3313
-msgid "Найденный трек · совпадение"
-msgstr "Matched track · match"
-
-#: ui/playlists.slint:3339
-msgid "В этой вкладке строк нет."
-msgstr "No rows on this tab."
-
-#: ui/playlists.slint:3393
-msgid " Пропущено строк файла: {}."
-msgstr " Skipped file rows: {}."
-
-#: ui/playlists.slint:3393
-msgid "Осталось проверить: {} · не найдено: {}. Эти треки в плейлисте помечены «Только метаданные»."
-msgstr "To review: {} · not found: {}. These tracks are marked “Metadata only” in the playlist."
-
-#: ui/playlists.slint:3404
-#: app-slint/src/presenter.rs:2793
-msgid "Готово"
-msgstr "Done"
-
-#: ui/playlists.slint:3505
-msgid "Импорт из YouTube, Spotify, SoundCloud и Deezer"
-msgstr "Import from YouTube, Spotify, SoundCloud and Deezer"
-
-#: ui/playlists.slint:3506
-msgid "Плейлист появится в ZeroDB; треки играют через адаптер"
-msgstr "The playlist will appear in ZeroDB; tracks play through the adapter"
-
-#: ui/playlists.slint:3560
-msgid "Ваши лайки и плейлисты"
-msgstr "Your likes and playlists"
-
-#: ui/playlists.slint:3560
-msgid "Плейлист по ссылке"
-msgstr "Playlist from link"
-
-#: ui/playlists.slint:3575
-msgid "Закрытый плейлист Spotify или больше 100 треков: выгрузите его в CSV через один из сервисов и импортируйте файл кнопкой «Импортировать из файла…»"
-msgstr "Private Spotify playlist or more than 100 tracks: export it to CSV with one of these services and import the file with “Import from file…”"
-
-#: ui/playlists.slint:3602
-msgid "Подключите аккаунт {} в «Настройках → Аккаунты», чтобы увидеть лайки и свои плейлисты. Публичный плейлист можно импортировать по ссылке ниже."
-msgstr "Connect your {} account in “Settings → Accounts” to see your likes and playlists. You can import a public playlist from the link below."
-
-#: ui/playlists.slint:3608
-msgid "Загружаю список…"
-msgstr "Loading list…"
-
-#: ui/playlists.slint:3648
-#: ui/playlists.slint:3700
-msgid "Импортировать"
-msgstr "Import"
-
-#: ui/playlists.slint:3664
-#: ui/playlists.slint:3684
-msgid "Ссылка на плейлист"
-msgstr "Playlist link"
-
-#: ui/playlists.slint:3690
-msgid "soundcloud.com/…/sets/… или …/likes"
-msgstr "soundcloud.com/…/sets/… or …/likes"
-
-#: ui/playlists.slint:3691
-msgid "deezer.com/playlist/… или deezer.com/album/…"
-msgstr "deezer.com/playlist/… or deezer.com/album/…"
-
-#: ui/playlists.slint:3692
-msgid "open.spotify.com/playlist/… или …/album/…"
-msgstr "open.spotify.com/playlist/… or …/album/…"
-
-#: ui/playlists.slint:3708
-msgid "Открытый плейлист или альбом, до 100 треков. Каждый трек ищется в каталоге Deezer, звук — с YouTube."
-msgstr "A public playlist or album, up to 100 tracks. Each track is looked up in the Deezer catalog; audio comes from YouTube."
-
-#: ui/playlists.slint:388
-#: ui/playlists.slint:1523
-msgid "Проверить: {}"
-msgstr "Review: {}"
-
-#: ui/playlists.slint:484
-#: ui/shell.slint:319
-#: app-slint/src/main.rs:782
-msgid "Плейлисты"
-msgstr "Playlists"
-
-#: ui/playlists.slint:485
-msgid "{n} плейлист"
-msgid_plural "{n} плейлистов"
-msgstr[0] "{n} playlist"
-msgstr[1] "{n} playlists"
-
-#: ui/playlists.slint:516
-msgid "Создать"
-msgstr "Create"
-
-#: ui/playlists.slint:522
-#: ui/playlists.slint:592
-msgid "Импортировать из файла…"
-msgstr "Import from file…"
-
-#: ui/playlists.slint:527
-#: ui/playlists.slint:597
-msgid "Из YouTube, Spotify, SoundCloud…"
-msgstr "From YouTube, Spotify, SoundCloud…"
-
-#: ui/playlists.slint:564
-msgid "Плейлистов пока нет"
-msgstr "No playlists yet"
-
-#: ui/playlists.slint:575
-msgid "Соберите подборку из треков фонотеки или импортируйте готовый плейлист из файла M3U, XSPF или CSV."
-msgstr "Build a selection from your library tracks or import a ready-made playlist from an M3U, XSPF or CSV file."
-
-#: ui/playlists.slint:586
-msgid "Создать плейлист"
-msgstr "Create playlist"
-
-#: ui/playlists.slint:980
-#: app-slint/src/presenter.rs:2774
-msgid "Можно скачать"
-msgstr "Available to download"
-
-#: ui/playlists.slint:986
-msgid "Скачан"
-msgstr "Downloaded"
-
-#: ui/playlists.slint:996
-#: app-slint/src/presenter/playlists.rs:960
-msgid "Только метаданные"
-msgstr "Metadata only"
-
-#: ui/screens.slint:1015
-msgid "История прослушиваний пока пуста"
-msgstr "Play history is empty"
-
-#: ui/screens.slint:1016
-msgid "В историю попадают треки, прослушанные хотя бы наполовину (паузы не считаются)"
-msgstr "Tracks played at least halfway are added to history (pauses don't count)"
-
-#: ui/screens.slint:1021
-msgid "Когда"
-msgstr "When"
-
-#: ui/screens.slint:1112
-#: ui/screens.slint:1224
-#: ui/screens.slint:1712
-msgid "Альбомы"
-msgstr "Albums"
-
-#: ui/screens.slint:1308
+#: ui/album.slint:171
 msgid "АЛЬБОМ"
 msgstr "ALBUM"
 
-#: ui/screens.slint:1414
+#: ui/album.slint:258
+#: ui/artist.slint:295
+#: ui/home.slint:266
+msgid "Играть"
+msgstr "Play"
+
+#: ui/album.slint:267
+#: ui/artist.slint:306
+#: ui/home.slint:1354
+msgid "Перемешать"
+msgstr "Shuffle"
+
+#: ui/album.slint:277
 msgid "Изменить теги"
 msgstr "Edit tags"
 
-#: ui/screens.slint:1430
+#: ui/album.slint:293
 msgid "Сохранить в избранное"
 msgstr "Save to Favorites"
 
-#: ui/screens.slint:1788
+#: ui/album.slint:293
+#: ui/rows.slint:324
+#: ui/search.slint:180
+msgid "Убрать из избранного"
+msgstr "Remove from favorites"
+
+#: ui/album.slint:80
+#: ui/artist.slint:179
+#: ui/artist.slint:492
+msgid "Альбомы"
+msgstr "Albums"
+
+#: ui/album.slint:80
+#: ui/glass.slint:215
+#: ui/home.slint:699
+msgid "Главная"
+msgstr "Home"
+
+#: ui/album.slint:80
+#: ui/artist.slint:182
+#: ui/glass.slint:225
+msgid "Избранное"
+msgstr "Favorites"
+
+#: ui/album.slint:80
+#: ui/menus.slint:431
+#: ui/tools.slint:189
+msgid "Исполнитель"
+msgstr "Artist"
+
+#: ui/album.slint:80
+#: ui/artist.slint:181
+#: ui/glass.slint:860
+msgid "Поиск"
+msgstr "Search"
+
+#: ui/app.slint:1624
+msgid "Загрузка ZeroDB "
+msgstr "ZeroDB download "
+
+#: ui/app.slint:1625
+msgid "Вышла новая версия ZeroDB "
+msgstr "New ZeroDB version is available "
+
+#: ui/app.slint:1643
+#: ui/settings.slint:2503
+msgid "Что нового"
+msgstr "What's new"
+
+#: ui/app.slint:1652
+#: app-slint/src/presenter.rs:809
+msgid "Загрузка…"
+msgstr "Downloading…"
+
+#: ui/app.slint:1652
+#: ui/playlist.slint:920
+msgid "Обновить"
+msgstr "Update"
+
+#: ui/app.slint:1663
+#: ui/app.slint:1729
+msgid "Закрыть сообщение"
+msgstr "Close message"
+
+#: ui/app.slint:1891
+msgid "Комната {0} · слушают: {1}"
+msgstr "Room {0} · listening: {1}"
+
+#: ui/app.slint:193
+#: ui/settings.slint:1925
+msgid "0 дБ"
+msgstr "0 dB"
+
+#: ui/app.slint:2063
+#: ui/app.slint:2106
+msgid "Загрузки"
+msgstr "Downloads"
+
+#: ui/app.slint:2068
+msgid "Загрузки: {}"
+msgstr "Downloads: {}"
+
+#: ui/app.slint:2068
+msgid "Загрузки: {} · {}%"
+msgstr "Downloads: {} · {}%"
+
+#: ui/app.slint:2118
+msgid "Закрыть список загрузок"
+msgstr "Close downloads list"
+
+#: ui/app.slint:2169
+msgid "Отменить загрузку"
+msgstr "Cancel download"
+
+#: ui/app.slint:428
+#: ui/app.slint:434
+#: ui/settings.slint:1139
+msgid "Не настроен"
+msgstr "Not configured"
+
+#: ui/app.slint:438
+#: ui/app.slint:441
+#: ui/settings.slint:1156
+msgid "Выключен"
+msgstr "Off"
+
+#: ui/app.slint:459
+#: ui/shell.slint:1226
+#: ui/tray.slint:171
+msgid "Ничего не играет"
+msgstr "Nothing playing"
+
+#: ui/app.slint:462
+#: ui/import.slint:594
+#: ui/import.slint:595
+msgid "Локально"
+msgstr "Local"
+
+#: ui/app.slint:505
+msgid "1× — обычная"
+msgstr "1× — normal"
+
+#: ui/app.slint:508
+msgid "Выключить"
+msgstr "Turn off"
+
+#: ui/app.slint:508
+msgid "После этого трека"
+msgstr "After this track"
+
+#: ui/app.slint:508
+msgid "Через 1 час"
+msgstr "In 1 hour"
+
+#: ui/app.slint:508
+msgid "Через 1,5 часа"
+msgstr "In 1.5 hours"
+
+#: ui/app.slint:508
+msgid "Через 15 минут"
+msgstr "In 15 minutes"
+
+#: ui/app.slint:508
+msgid "Через 30 минут"
+msgstr "In 30 minutes"
+
+#: ui/app.slint:508
+msgid "Через 45 минут"
+msgstr "In 45 minutes"
+
+#: ui/app.slint:516
+#: app-slint/src/presenter/playback.rs:156
+msgid "Системное по умолчанию"
+msgstr "System default"
+
+#: ui/artist.slint:178
+#: ui/artist.slint:590
+#: ui/glass.slint:279
+msgid "Треки"
+msgstr "Tracks"
+
+#: ui/artist.slint:180
+#: ui/menus.slint:398
+#: ui/playlist.slint:383
+msgid "Альбом"
+msgstr "Album"
+
+#: ui/artist.slint:183
+#: ui/glass.slint:282
+#: ui/glass.slint:297
+msgid "История"
+msgstr "History"
+
+#: ui/artist.slint:184
+#: ui/glass.slint:281
+#: ui/glass.slint:296
+msgid "Исполнители"
+msgstr "Artists"
+
+#: ui/artist.slint:185
+#: ui/onboarding.slint:438
+#: ui/search.slint:835
+msgid "Назад"
+msgstr "Back"
+
+#: ui/artist.slint:261
 msgid "ИСПОЛНИТЕЛЬ"
 msgstr "ARTIST"
 
-#: ui/screens.slint:1844
+#: ui/artist.slint:317
 msgid "Радио"
 msgstr "Radio"
 
-#: ui/screens.slint:1864
+#: ui/artist.slint:340
 msgid "Загружаем данные из сети…"
 msgstr "Loading data from the network…"
 
-#: ui/screens.slint:1890
+#: ui/artist.slint:369
+#: app-slint/src/presenter/wave.rs:44
 msgid "Популярное"
 msgstr "Popular"
 
-#: ui/screens.slint:1902
+#: ui/artist.slint:381
 msgid "Чтобы слушать, установите адаптер yt-dlp (галочка «YouTube и SoundCloud» в установщике)."
 msgstr "To listen, install the yt-dlp adapter (tick “YouTube and SoundCloud” in the installer)."
 
-#: ui/screens.slint:1954
+#: ui/artist.slint:441
 msgid "Последние релизы"
 msgstr "Latest releases"
 
-#: ui/screens.slint:200
+#: ui/artist.slint:546
+msgid "Альбомы в фонотеке"
+msgstr "Albums in library"
+
+#: ui/artist.slint:590
+msgid "Треки в фонотеке"
+msgstr "Tracks in library"
+
+#: ui/devices.slint:191
+msgid "Устройства"
+msgstr "Devices"
+
+#: ui/devices.slint:204
+msgid "Переносим…"
+msgstr "Moving…"
+
+#: ui/devices.slint:205
+msgid "Музыка здесь"
+msgstr "Music is here"
+
+#: ui/devices.slint:205
+msgid "Это устройство, музыка здесь"
+msgstr "This device, music is here"
+
+#: ui/devices.slint:206
+msgid "Продолжить здесь"
+msgstr "Continue here"
+
+#: ui/devices.slint:206
+msgid "Продолжить на этом устройстве"
+msgstr "Continue on this device"
+
+#: ui/devices.slint:207
+msgid "В сети"
+msgstr "Online"
+
+#: ui/devices.slint:207
+msgid "Это устройство"
+msgstr "This device"
+
+#: ui/devices.slint:57
+msgid "Играет на: {}"
+msgstr "Playing on: {}"
+
+#: ui/devices.slint:57
+msgid "На паузе: {}"
+msgstr "Paused on: {}"
+
+#: ui/devices.slint:90
+msgid "Войдите в аккаунт ZeroDB, чтобы видеть свои устройства и слушать вместе с друзьями"
+msgstr "Sign in to ZeroDB to see your devices and listen with friends"
+
+#: ui/devices.slint:91
+msgid "Сервер ZeroDB пока не поддерживает устройства"
+msgstr "The ZeroDB server does not support devices yet"
+
+#: ui/devices.slint:92
+msgid "Подключаемся… Если список не появился, проверьте интернет"
+msgstr "Connecting… If the list does not appear, check your internet connection"
+
+#: ui/devices.slint:93
+msgid "Откройте ZeroDB на другом устройстве с этим же аккаунтом"
+msgstr "Open ZeroDB on another device with the same account"
+
+#: ui/glass.slint:235
+#: ui/pl_grid.slint:342
+#: ui/search.slint:963
+msgid "Плейлисты"
+msgstr "Playlists"
+
+#: ui/glass.slint:283
+#: ui/glass.slint:298
+#: ui/stats.slint:40
+msgid "Статистика"
+msgstr "Statistics"
+
+#: ui/glass.slint:363
+msgid "Разделы фонотеки"
+msgstr "Library sections"
+
+#: ui/glass.slint:485
+#: ui/glass.slint:495
+msgid "Сон"
+msgstr "Sleep"
+
+#: ui/glass.slint:486
+#: ui/glass.slint:496
+#: ui/shell.slint:1048
+msgid "Мини-плеер"
+msgstr "Mini player"
+
+#: ui/glass.slint:487
+#: ui/glass.slint:497
+#: ui/shell.slint:1059
+msgid "Очередь"
+msgstr "Queue"
+
+#: ui/glass.slint:582
+msgid "Другие кнопки"
+msgstr "More controls"
+
+#: ui/glass.slint:733
+#: ui/glass.slint:860
+#: ui/home.slint:842
+msgid "Поиск по фонотеке и сетевым источникам"
+msgstr "Search library and online sources"
+
+#: ui/glass.slint:780
+#: ui/profile.slint:335
+msgid "Профиль"
+msgstr "Profile"
+
+#: ui/glass.slint:814
+#: ui/settings.slint:1215
+#: ui/tools.slint:439
+msgid "Настройки"
+msgstr "Settings"
+
+#: ui/glass.slint:82
+msgid "Свернуть окно"
+msgstr "Minimize window"
+
+#: ui/glass.slint:90
+msgid "Вернуть размер окна"
+msgstr "Restore window"
+
+#: ui/glass.slint:90
+#: ui/shell.slint:1268
+msgid "Развернуть окно"
+msgstr "Maximize window"
+
+#: ui/glass.slint:98
+msgid "Закрыть окно"
+msgstr "Close window"
+
+#: ui/history.slint:139
+msgid "Предыдущий месяц"
+msgstr "Previous month"
+
+#: ui/history.slint:153
+msgid "Следующий месяц"
+msgstr "Next month"
+
+#: ui/history.slint:161
+#: app-slint/src/presenter/profile.rs:117
+msgid "вс"
+msgstr "Sun"
+
+#: ui/history.slint:161
+#: app-slint/src/presenter/profile.rs:112
+msgid "вт"
+msgstr "Tue"
+
+#: ui/history.slint:161
+#: app-slint/src/presenter/profile.rs:111
+msgid "пн"
+msgstr "Mon"
+
+#: ui/history.slint:161
+#: app-slint/src/presenter/profile.rs:115
+msgid "пт"
+msgstr "Fri"
+
+#: ui/history.slint:161
+#: app-slint/src/presenter/profile.rs:116
+msgid "сб"
+msgstr "Sat"
+
+#: ui/history.slint:161
+#: app-slint/src/presenter/profile.rs:113
+msgid "ср"
+msgstr "Wed"
+
+#: ui/history.slint:161
+#: app-slint/src/presenter/profile.rs:114
+msgid "чт"
+msgstr "Thu"
+
+#: ui/history.slint:218
+msgid "Второй щелчок задаёт промежуток"
+msgstr "Click a second day for a range"
+
+#: ui/history.slint:224
+#: ui/import.slint:1171
+#: app-slint/src/presenter.rs:3385
+msgid "Готово"
+msgstr "Done"
+
+#: ui/history.slint:300
+#: ui/search_field.slint:481
+#: ui/search_field.slint:486
+msgid "Очистить историю"
+msgstr "Clear history"
+
+#: ui/history.slint:311
+msgid "Песня или исполнитель"
+msgstr "Song or artist"
+
+#: ui/history.slint:318
+msgid "По исполнителю"
+msgstr "By artist"
+
+#: ui/history.slint:318
+msgid "По названию"
+msgstr "By title"
+
+#: ui/history.slint:318
+msgid "Сначала новые"
+msgstr "Newest first"
+
+#: ui/history.slint:318
+msgid "Сначала старые"
+msgstr "Oldest first"
+
+#: ui/history.slint:319
+msgid "Дольше слушали"
+msgstr "Longest listens"
+
+#: ui/history.slint:319
+msgid "Меньше слушали"
+msgstr "Shortest listens"
+
+#: ui/history.slint:319
+msgid "По источнику"
+msgstr "By source"
+
+#: ui/history.slint:319
+msgid "Чаще слушали"
+msgstr "Most played"
+
+#: ui/history.slint:344
+msgid "Период"
+msgstr "Period"
+
+#: ui/history.slint:345
+#: ui/profile.slint:97
+#: ui/stats.slint:52
+msgid "Всё время"
+msgstr "All time"
+
+#: ui/history.slint:345
+#: app-slint/src/presenter.rs:3541
+msgid "Вчера"
+msgstr "Yesterday"
+
+#: ui/history.slint:345
+#: ui/profile.slint:97
+msgid "За 30 дней"
+msgstr "Last 30 days"
+
+#: ui/history.slint:345
+msgid "За 7 дней"
+msgstr "Last 7 days"
+
+#: ui/history.slint:345
+#: app-slint/src/presenter.rs:3539
+msgid "Сегодня"
+msgstr "Today"
+
+#: ui/history.slint:346
+msgid "Выбрать дни…"
+msgstr "Pick days…"
+
+#: ui/history.slint:346
+msgid "Прошлый месяц"
+msgstr "Last month"
+
+#: ui/history.slint:346
+msgid "Этот год"
+msgstr "This year"
+
+#: ui/history.slint:346
+msgid "Этот месяц"
+msgstr "This month"
+
+#: ui/history.slint:352
+msgid "Время суток"
+msgstr "Time of day"
+
+#: ui/history.slint:354
+msgid "Вечер, 18–23"
+msgstr "Evening, 18–23"
+
+#: ui/history.slint:354
+msgid "День, 12–18"
+msgstr "Afternoon, 12–18"
+
+#: ui/history.slint:354
+msgid "Любое время"
+msgstr "Any time"
+
+#: ui/history.slint:354
+msgid "Утро, 5–12"
+msgstr "Morning, 5–12"
+
+#: ui/history.slint:355
+msgid "Ночь, 23–5"
+msgstr "Night, 23–5"
+
+#: ui/history.slint:355
+msgid "Свой промежуток"
+msgstr "Custom range"
+
+#: ui/history.slint:361
+msgid "с"
+msgstr "from"
+
+#: ui/history.slint:373
+#: ui/smart.slint:476
+msgid "до"
+msgstr "to"
+
+#: ui/history.slint:387
+msgid "День недели"
+msgstr "Day of week"
+
+#: ui/history.slint:388
+msgid "Будни"
+msgstr "Weekdays"
+
+#: ui/history.slint:388
+msgid "Вторник"
+msgstr "Tuesday"
+
+#: ui/history.slint:388
+msgid "Выходные"
+msgstr "Weekends"
+
+#: ui/history.slint:388
+msgid "Любой день"
+msgstr "Any day"
+
+#: ui/history.slint:388
+msgid "Понедельник"
+msgstr "Monday"
+
+#: ui/history.slint:389
+msgid "Воскресенье"
+msgstr "Sunday"
+
+#: ui/history.slint:389
+msgid "Пятница"
+msgstr "Friday"
+
+#: ui/history.slint:389
+msgid "Среда"
+msgstr "Wednesday"
+
+#: ui/history.slint:389
+msgid "Суббота"
+msgstr "Saturday"
+
+#: ui/history.slint:389
+msgid "Четверг"
+msgstr "Thursday"
+
+#: ui/history.slint:394
+#: ui/menus.slint:449
+msgid "Источник"
+msgstr "Source"
+
+#: ui/history.slint:400
+#: ui/settings.slint:765
+msgid "Показать"
+msgstr "Show"
+
+#: ui/history.slint:401
+msgid "Без повторов"
+msgstr "No repeats"
+
+#: ui/history.slint:401
+msgid "Все прослушивания"
+msgstr "All plays"
+
+#: ui/history.slint:401
+msgid "Дослушанные"
+msgstr "Finished"
+
+#: ui/history.slint:401
+msgid "Недослушанные"
+msgstr "Unfinished"
+
+#: ui/history.slint:401
+msgid "Только избранное"
+msgstr "Favorites only"
+
+#: ui/history.slint:405
+#: ui/settings.slint:145
+#: ui/settings.slint:1983
+msgid "Сбросить"
+msgstr "Reset"
+
+#: ui/history.slint:422
+msgid "История прослушиваний пока пуста"
+msgstr "Play history is empty"
+
+#: ui/history.slint:422
+msgid "Ничего не нашлось"
+msgstr "Nothing found"
+
+#: ui/history.slint:424
+msgid "В историю попадают треки, прослушанные хотя бы наполовину (паузы не считаются)"
+msgstr "Tracks played at least halfway are added to history (pauses don't count)"
+
+#: ui/history.slint:425
+msgid "Таких прослушиваний нет — измените отбор или сбросьте его"
+msgstr "No such plays — change the filters or reset them"
+
+#: ui/history.slint:431
+msgid "Когда"
+msgstr "When"
+
+#: ui/home.slint:1054
+msgid "Недавние плейлисты"
+msgstr "Recent playlists"
+
+#: ui/home.slint:1055
+#: ui/home.slint:1210
+#: ui/search.slint:875
+msgid "Все"
+msgstr "All"
+
+#: ui/home.slint:1097
+msgid "Открыть «Избранное»"
+msgstr "Open Favorites"
+
+#: ui/home.slint:1175
+msgid "Новые релизы"
+msgstr "New releases"
+
+#: ui/home.slint:1250
+msgid "Предыдущие исполнители"
+msgstr "Previous artists"
+
+#: ui/home.slint:1257
+msgid "Следующие исполнители"
+msgstr "Next artists"
+
+#: ui/home.slint:1267
+msgid "Давно не слушали"
+msgstr "Not played recently"
+
+#: ui/home.slint:1268
+msgid "Играть все"
+msgstr "Play all"
+
+#: ui/home.slint:1304
+msgid "Итоги"
+msgstr "Summary"
+
+#: ui/home.slint:1305
+msgid "Вся статистика"
+msgstr "All stats"
+
+#: ui/home.slint:1312
+msgid "Итоги месяца"
+msgstr "Month in review"
+
+#: ui/home.slint:1313
+msgid "Итоги года"
+msgstr "Year in review"
+
+#: ui/home.slint:1332
+#: ui/menus.slint:334
+#: ui/pl_grid.slint:512
+msgid "Открыть"
+msgstr "Open"
+
+#: ui/home.slint:1366
+#: ui/pl_grid.slint:546
+#: ui/playlist.slint:934
+msgid "Закрепить"
+msgstr "Pin"
+
+#: ui/home.slint:1366
+#: ui/pl_grid.slint:546
+#: ui/playlist.slint:934
+msgid "Открепить"
+msgstr "Unpin"
+
+#: ui/home.slint:145
+msgid ", в избранном"
+msgstr ", in favorites"
+
+#: ui/home.slint:266
+#: ui/shell.slint:41
+#: ui/wave.slint:121
+msgid "Пауза"
+msgstr "Pause"
+
+#: ui/home.slint:300
+#: ui/wave.slint:261
+msgid ", исполнитель"
+msgstr ", artist"
+
+#: ui/home.slint:428
+#: app-slint/src/presenter/history.rs:431
+msgid "Показано {} из {}"
+msgstr "Showing {} of {}"
+
+#: ui/home.slint:43
+msgid ", развёрнуто"
+msgstr ", expanded"
+
+#: ui/home.slint:43
+msgid ", свёрнуто"
+msgstr ", collapsed"
+
+#: ui/home.slint:436
+msgid "Показать ещё"
+msgstr "Show more"
+
+#: ui/home.slint:445
+#: ui/now.slint:680
+msgid "Свернуть"
+msgstr "Collapse"
+
+#: ui/home.slint:510
+msgid "Пока нет прослушиваний"
+msgstr "No plays yet"
+
+#: ui/home.slint:516
+msgid "Слушали {} · прослушиваний: {}"
+msgstr "Listened {} · plays: {}"
+
+#: ui/home.slint:522
+msgid "Топ исполнитель: {}"
+msgstr "Top artist: {}"
+
+#: ui/home.slint:528
+msgid "Топ трек: {}"
+msgstr "Top track: {}"
+
+#: ui/home.slint:544
+#: ui/home.slint:577
+msgid "Здесь появится ваша музыка"
+msgstr "Your music will appear here"
+
+#: ui/home.slint:544
+#: ui/home.slint:577
+msgid "Сканирование…"
+msgstr "Scanning…"
+
+#: ui/home.slint:545
+#: ui/home.slint:585
+msgid "Добавьте папку с музыкой — и на главной появятся недавние плейлисты, исполнители и любимые песни. Пока можно найти трек в сетевых источниках: поиск — вверху."
+msgstr "Add a music folder and recent playlists, artists and favorite songs will appear on Home. Meanwhile, you can find tracks in online sources using search at the top."
+
+#: ui/home.slint:547
+#: ui/home.slint:596
+#: ui/library.slint:620
+msgid "Добавить папку с музыкой"
+msgstr "Add music folder"
+
+#: ui/home.slint:555
+#: ui/home.slint:606
+msgid "Подключить источник"
+msgstr "Connect source"
+
+#: ui/home.slint:915
+msgid "Миксы для вас"
+msgstr "Mixes for you"
+
+#: ui/home.slint:958
+msgid "Предыдущие миксы"
+msgstr "Previous mixes"
+
+#: ui/home.slint:965
+msgid "Следующие миксы"
+msgstr "Next mixes"
+
+#: ui/home.slint:975
+msgid "Недавние песни"
+msgstr "Recent songs"
+
+#: ui/home.slint:978
+msgid "Открыть «Историю»"
+msgstr "Open History"
+
+#: ui/import.slint:1013
+msgid "Всего строк"
+msgstr "Total rows"
+
+#: ui/import.slint:1034
+msgid "Найдено ({})"
+msgstr "Found ({})"
+
+#: ui/import.slint:1040
+msgid "Проверить ({})"
+msgstr "Review ({})"
+
+#: ui/import.slint:1046
+msgid "Не найдено ({})"
+msgstr "Not found ({})"
+
+#: ui/import.slint:1072
+msgid "Строка из файла"
+msgstr "Row from file"
+
+#: ui/import.slint:1081
+msgid "Найденный трек · совпадение"
+msgstr "Matched track · match"
+
+#: ui/import.slint:1088
+#: ui/rows.slint:341
+#: ui/rows.slint:519
+msgid "Действия"
+msgstr "Actions"
+
+#: ui/import.slint:1107
+msgid "В этой вкладке строк нет."
+msgstr "No rows on this tab."
+
+#: ui/import.slint:1160
+msgid " Пропущено строк файла: {}."
+msgstr " Skipped file rows: {}."
+
+#: ui/import.slint:1160
+msgid "Осталось проверить: {} · не найдено: {}. Эти треки в плейлисте помечены «Только метаданные»."
+msgstr "To review: {} · not found: {}. These tracks are marked “Metadata only” in the playlist."
+
+#: ui/import.slint:1276
+msgid "Импорт из YouTube, Spotify, SoundCloud и Deezer"
+msgstr "Import from YouTube, Spotify, SoundCloud and Deezer"
+
+#: ui/import.slint:1277
+msgid "Плейлист появится в ZeroDB; треки играют через адаптер"
+msgstr "The playlist will appear in ZeroDB; tracks play through the adapter"
+
+#: ui/import.slint:1333
+msgid "Ваши лайки и плейлисты"
+msgstr "Your likes and playlists"
+
+#: ui/import.slint:1333
+msgid "Плейлист по ссылке"
+msgstr "Playlist from link"
+
+#: ui/import.slint:1348
+msgid "Закрытый плейлист Spotify или больше 100 треков: выгрузите его в CSV через один из сервисов и импортируйте файл кнопкой «Импортировать из файла…»"
+msgstr "Private Spotify playlist or more than 100 tracks: export it to CSV with one of these services and import the file with “Import from file…”"
+
+#: ui/import.slint:136
+msgid "Импорт плейлиста"
+msgstr "Import playlist"
+
+#: ui/import.slint:1375
+msgid "Подключите аккаунт {} в «Настройках → Аккаунты», чтобы увидеть лайки и свои плейлисты. Публичный плейлист можно импортировать по ссылке ниже."
+msgstr "Connect your {} account in “Settings → Accounts” to see your likes and playlists. You can import a public playlist from the link below."
+
+#: ui/import.slint:1381
+msgid "Загружаю список…"
+msgstr "Loading list…"
+
+#: ui/import.slint:1421
+#: ui/import.slint:1473
+msgid "Импортировать"
+msgstr "Import"
+
+#: ui/import.slint:1437
+#: ui/import.slint:1457
+msgid "Ссылка на плейлист"
+msgstr "Playlist link"
+
+#: ui/import.slint:144
+msgid "Шаг 1 из 2 · выбор файла"
+msgstr "Step 1 of 2 · choose file"
+
+#: ui/import.slint:144
+msgid "Шаг 2 из 2 · сопоставление"
+msgstr "Step 2 of 2 · matching"
+
+#: ui/import.slint:1463
+msgid "soundcloud.com/…/sets/… или …/likes"
+msgstr "soundcloud.com/…/sets/… or …/likes"
+
+#: ui/import.slint:1464
+msgid "deezer.com/playlist/… или deezer.com/album/…"
+msgstr "deezer.com/playlist/… or deezer.com/album/…"
+
+#: ui/import.slint:1465
+msgid "open.spotify.com/playlist/… или …/album/…"
+msgstr "open.spotify.com/playlist/… or …/album/…"
+
+#: ui/import.slint:1481
+msgid "Открытый плейлист или альбом, до 100 треков. Каждый трек ищется в каталоге Deezer, звук — с YouTube."
+msgstr "A public playlist or album, up to 100 tracks. Each track is looked up in the Deezer catalog; audio comes from YouTube."
+
+#: ui/import.slint:193
+msgid "Файл не выбран"
+msgstr "No file selected"
+
+#: ui/import.slint:201
+msgid "M3U, XSPF или CSV"
+msgstr "M3U, XSPF or CSV"
+
+#: ui/import.slint:201
+msgid "Выбран файл плейлиста"
+msgstr "Playlist file selected"
+
+#: ui/import.slint:208
+#: ui/settings.slint:2596
+msgid "Выбрать файл…"
+msgstr "Choose file…"
+
+#: ui/import.slint:219
+msgid "Поддерживаются:"
+msgstr "Supported:"
+
+#: ui/import.slint:261
+msgid "Введите название"
+msgstr "Enter a name"
+
+#: ui/import.slint:295
+msgid "Сопоставление: {} из {}"
+msgstr "Matching: {} of {}"
+
+#: ui/import.slint:335
+#: ui/import.slint:995
+msgid "Найдено"
+msgstr "Found"
+
+#: ui/import.slint:35
+#: ui/import.slint:245
+#: ui/playlist.slint:797
+msgid "Название плейлиста"
+msgstr "Playlist name"
+
+#: ui/import.slint:357
+#: ui/import.slint:1001
+#: ui/settings.slint:1522
+msgid "Проверить"
+msgstr "Review"
+
+#: ui/import.slint:379
+#: ui/import.slint:1007
+msgid "Не найдено"
+msgstr "Not found"
+
+#: ui/import.slint:394
+msgid "Сопоставление идёт по названию, исполнителю, альбому и длительности. Файлы остаются на месте."
+msgstr "Matching uses title, artist, album and duration. Files stay in place."
+
+#: ui/import.slint:427
+msgid "Начать импорт"
+msgstr "Start import"
+
+#: ui/import.slint:608
+msgid "Прослушать"
+msgstr "Listen"
+
+#: ui/import.slint:622
+msgid "Выбрать"
+msgstr "Select"
+
+#: ui/import.slint:720
+msgid "Совпадение не найдено"
+msgstr "No match found"
+
+#: ui/import.slint:774
+msgid "Подтвердить"
+msgstr "Confirm"
+
+#: ui/import.slint:779
+#: ui/import.slint:796
+msgid "Другая копия"
+msgstr "Other copy"
+
+#: ui/import.slint:784
+msgid "Отклонить"
+msgstr "Reject"
+
+#: ui/import.slint:789
+#: ui/playlist.slint:309
+msgid "Найти"
+msgstr "Find"
+
+#: ui/import.slint:842
+msgid "Другая копия: {}"
+msgstr "Other copy: {}"
+
+#: ui/import.slint:842
+msgid "Найти: {}"
+msgstr "Find: {}"
+
+#: ui/import.slint:853
+msgid "Закрыть панель"
+msgstr "Close panel"
+
+#: ui/import.slint:868
+msgid "Ничего не найдено. Измените запрос."
+msgstr "Nothing found. Change your query."
+
+#: ui/import.slint:957
+msgid "К плейлисту"
+msgstr "To playlist"
+
+#: ui/import.slint:966
+msgid "Отчёт сопоставления"
+msgstr "Matching report"
+
+#: ui/library.slint:120
+msgid "Порядок: {}"
+msgstr "Order: {}"
+
+#: ui/library.slint:285
+msgid "Альбомы и релизы"
+msgstr "Albums and releases"
+
+#: ui/library.slint:363
+msgid "Избранное пусто"
+msgstr "Favorites is empty"
+
+#: ui/library.slint:364
+msgid "Здесь появятся треки и альбомы, отмеченные сердечком"
+msgstr "Tracks and albums you heart will appear here"
+
+#: ui/library.slint:616
+msgid "В фонотеке пока пусто"
+msgstr "Library is empty"
+
+#: ui/library.slint:617
+msgid "Добавьте папку с музыкой: приложение найдёт треки и альбомы и покажет их здесь. Поддерживаются MP3, FLAC, OGG и WAV."
+msgstr "Add a music folder: the app will find tracks and albums and show them here. MP3, FLAC, OGG and WAV are supported."
+
+#: ui/library.slint:82
+msgid "Поиск по фонотеке"
+msgstr "Search library"
+
+#: ui/lyrics.slint:423
+msgid "Загрузка текста…"
+msgstr "Loading lyrics…"
+
+#: ui/lyrics.slint:423
+msgid "Инструментальная композиция"
+msgstr "Instrumental track"
+
+#: ui/lyrics.slint:423
+msgid "Текст не найден"
+msgstr "Lyrics not found"
+
+#: ui/lyrics.slint:439
+msgid "−0,5 с"
+msgstr "−0.5 s"
+
+#: ui/lyrics.slint:443
+msgid "+0,5 с"
+msgstr "+0.5 s"
+
+#: ui/lyrics.slint:464
+msgid "Ещё: текст песни"
+msgstr "More: lyrics"
+
+#: ui/menus.slint:205
 #: app-slint/src/presenter/smart.rs:57
 #: app-slint/src/presenter/smart.rs:433
 msgid "Оценка"
 msgstr "Rating"
 
-#: ui/screens.slint:2039
-msgid "Альбомы в фонотеке"
-msgstr "Albums in library"
-
-#: ui/screens.slint:2079
-msgid "Треки в фонотеке"
-msgstr "Tracks in library"
-
-#: ui/screens.slint:209
+#: ui/menus.slint:214
 msgid "{} из 5"
 msgstr "{} of 5"
 
-#: ui/screens.slint:2265
-msgid "Копии ({})"
-msgstr "Copies ({})"
+#: ui/menus.slint:236
+#: ui/menus.slint:370
+#: ui/playlist.slint:1168
+msgid "Играть следующим"
+msgstr "Play next"
 
-#: ui/screens.slint:2366
-msgid "Лицензия не указана"
-msgstr "License not specified"
-
-#: ui/screens.slint:2387
-msgid "Скачать"
-msgstr "Download"
-
-#: ui/screens.slint:2391
-msgid "В офлайн"
-msgstr "Download for offline"
-
-#: ui/screens.slint:2395
-msgid "Убрать офлайн"
-msgstr "Remove offline copy"
-
-#: ui/screens.slint:2400
-msgid "В плейлист"
-msgstr "Add to playlist"
-
-#: ui/screens.slint:241
-#: ui/screens.slint:385
+#: ui/menus.slint:247
+#: ui/menus.slint:382
 msgid "В конец очереди"
 msgstr "Add to end of queue"
 
-#: ui/screens.slint:2412
-msgid "Открыть источник"
-msgstr "Open source"
+#: ui/menus.slint:258
+#: ui/playlist.slint:1190
+msgid "Добавить в плейлист…"
+msgstr "Add to playlist…"
 
-#: ui/screens.slint:2443
-msgid "{}, исполнитель"
-msgstr "{}, artist"
-
-#: ui/screens.slint:2628
-msgid "{}, альбом, {}"
-msgstr "{}, album, {}"
-
-#: ui/screens.slint:263
+#: ui/menus.slint:269
 msgid "Обновить обложку и текст"
 msgstr "Update cover and lyrics"
 
-#: ui/screens.slint:274
+#: ui/menus.slint:280
 msgid "Изменить теги…"
 msgstr "Edit tags…"
 
-#: ui/screens.slint:2860
-msgid "Треки, исполнители, альбомы"
-msgstr "Tracks, artists, albums"
-
-#: ui/screens.slint:2933
-msgid "Всё"
-msgstr "All"
-
-#: ui/screens.slint:296
+#: ui/menus.slint:291
 msgid "Убрать из истории"
 msgstr "Remove from history"
 
-#: ui/screens.slint:3009
-msgid "Повторить"
-msgstr "Retry"
-
-#: ui/screens.slint:3024
-msgid "Введите название трека, исполнителя или альбома."
-msgstr "Enter a track, artist or album name."
-
-#: ui/screens.slint:3036
-msgid "Введите не меньше 2 символов."
-msgstr "Enter at least 2 characters."
-
-#: ui/screens.slint:3048
-msgid "По запросу «{}» ничего не найдено."
-msgstr "No results for “{}”."
-
-#: ui/screens.slint:308
+#: ui/menus.slint:303
 msgid "Радио по треку"
 msgstr "Track radio"
 
-#: ui/screens.slint:3245
-msgid "вкл"
-msgstr "on"
-
-#: ui/screens.slint:3245
-msgid "выкл"
-msgstr "off"
-
-#: ui/screens.slint:3264
-msgid "Размытие"
-msgstr "Blur"
-
-#: ui/screens.slint:3270
-msgid "Размытая обложка играющего трека за частями окна. Нажмите на часть, чтобы включить или выключить."
-msgstr "Blurred cover of the playing track behind parts of the window. Click a part to turn it on or off."
-
-#: ui/screens.slint:3291
-msgid "Левая панель"
-msgstr "Left panel"
-
-#: ui/screens.slint:3300
-msgid "Центр"
-msgstr "Center"
-
-#: ui/screens.slint:3309
-msgid "Правая панель"
-msgstr "Right panel"
-
-#: ui/screens.slint:3318
-msgid "Нижняя панель"
-msgstr "Bottom bar"
-
-#: ui/screens.slint:3331
-msgid "Прозрачность"
-msgstr "Transparency"
-
-#: ui/screens.slint:3350
-msgid "плотнее"
-msgstr "denser"
-
-#: ui/screens.slint:3355
-msgid "прозрачнее"
-msgstr "clearer"
-
-#: ui/screens.slint:3362
-msgid "Тон"
-msgstr "Tone"
-
-#: ui/screens.slint:3374
-msgid "темнее"
-msgstr "darker"
-
-#: ui/screens.slint:3379
-msgid "светлее"
-msgstr "lighter"
-
-#: ui/screens.slint:3389
-#: ui/screens.slint:4737
-#: app-slint/src/lyrics.rs:92
-msgid "Сбросить"
-msgstr "Reset"
-
-#: ui/screens.slint:3763
-msgid "ZeroDB прочитает открытые плейлисты канала. Вход и пароль не нужны. «Понравившиеся» и закрытые плейлисты видны только при входе через браузер."
-msgstr "ZeroDB will read the channel's public playlists. No login or password needed. Liked videos and private playlists are only visible when you sign in through a browser."
-
-#: ui/screens.slint:3764
-msgid "ZeroDB прочитает открытые лайки и плейлисты профиля. Вход и пароль не нужны: адаптер не получает доступ к вашему аккаунту."
-msgstr "ZeroDB reads the profile's public likes and playlists. No sign-in or password is needed: the adapter does not get access to your account."
-
-#: ui/screens.slint:3770
-#: ui/screens.slint:3789
-msgid "Канал YouTube (ссылка или @имя)"
-msgstr "YouTube channel (link or @handle)"
-
-#: ui/screens.slint:3770
-#: ui/screens.slint:3789
-msgid "Профиль SoundCloud (ссылка или имя)"
-msgstr "SoundCloud profile (link or name)"
-
-#: ui/screens.slint:3805
-msgid "Через браузер…"
-msgstr "Via browser…"
-
-#: ui/screens.slint:3820
-#: ui/screens.slint:4308
-#: ui/screens.slint:4787
-msgid "Подключить"
-msgstr "Connect"
-
-#: ui/screens.slint:3855
-#: ui/screens.slint:4602
-msgid "Устройство вывода"
-msgstr "Output device"
-
-#: ui/screens.slint:3951
-msgid "Аккаунты"
-msgstr "Accounts"
-
-#: ui/screens.slint:3952
-msgid "Фонотека"
-msgstr "Library"
-
-#: ui/screens.slint:3953
-msgid "Оформление"
-msgstr "Appearance"
-
-#: ui/screens.slint:3954
-msgid "Звук"
-msgstr "Sound"
-
-#: ui/screens.slint:3955
-msgid "Интернет"
-msgstr "Internet"
-
-#: ui/screens.slint:3955
-msgid "Подключения"
-msgstr "Connections"
-
-#: ui/screens.slint:3956
-msgid "Источники"
-msgstr "Sources"
-
-#: ui/screens.slint:3957
-#: ui/screens.slint:5036
-#: app-slint/src/main.rs:429
-msgid "Адаптеры"
-msgstr "Adapters"
-
-#: ui/screens.slint:3958
-msgid "Данные"
-msgstr "Data"
-
-#: ui/screens.slint:3958
-msgid "Хранилище"
-msgstr "Storage"
-
-#: ui/screens.slint:3961
-#: ui/screens.slint:4161
-msgid "О программе"
-msgstr "About"
-
-#: ui/screens.slint:4229
-msgid "Вход не выполнен"
-msgstr "Not signed in"
-
-#: ui/screens.slint:4237
-msgid "Войдите, чтобы плейлисты и избранное были на всех ваших устройствах."
-msgstr "Sign in to have your playlists and favorites on all your devices."
-
-#: ui/screens.slint:4245
-msgid "Открыть аккаунт"
-msgstr "Open account"
-
-#: ui/screens.slint:4254
-msgid "Аккаунты сервисов"
-msgstr "Service accounts"
-
-#: ui/screens.slint:4257
-msgid "Здесь появятся аккаунты сервисов, когда вы установите адаптер, который умеет входить в аккаунт."
-msgstr "Service accounts will appear here once you install an adapter that can sign in to accounts."
-
-#: ui/screens.slint:4258
-msgid "Вход выполняет и хранит адаптер — ZeroDB не видит ваш пароль и данные входа."
-msgstr "The adapter handles and stores sign-in — ZeroDB does not see your password or login data."
-
-#: ui/screens.slint:4286
-msgid "Войдите в открывшемся окне браузера или адаптера. Ждём до 5 минут."
-msgstr "Sign in in the browser or adapter window that opens. Waiting up to 5 minutes."
-
-#: ui/screens.slint:4308
-msgid "Войти снова"
-msgstr "Sign in again"
-
-#: ui/screens.slint:4308
-#: ui/screens.slint:4823
-msgid "Отключить"
-msgstr "Disconnect"
-
-#: ui/screens.slint:4343
-msgid "Папки"
-msgstr "Folders"
-
-#: ui/screens.slint:4345
-msgid "Папки, в которых приложение ищет музыку."
-msgstr "Folders the app scans for music."
-
-#: ui/screens.slint:4388
-msgid "Папки не добавлены."
-msgstr "No folders added."
-
-#: ui/screens.slint:4404
-msgid "Пересканировать"
-msgstr "Rescan"
-
-#: ui/screens.slint:441
-#: ui/screens.slint:1224
-#: ui/tools.slint:149
-msgid "Исполнитель"
-msgstr "Artist"
-
-#: ui/screens.slint:4420
-msgid "Следить за папками"
-msgstr "Watch folders"
-
-#: ui/screens.slint:4421
-msgid "Новые и удалённые файлы попадают в фонотеку сами, без пересканирования"
-msgstr "New and deleted files are added to the library automatically, without rescanning"
-
-#: ui/screens.slint:4428
-#: ui/tools.slint:417
-msgid "Проверка фонотеки"
-msgstr "Library check"
-
-#: ui/screens.slint:4429
-msgid "Дубликаты песен и файлы, которые не удалось прочитать"
-msgstr "Duplicate songs and files that could not be read"
-
-#: ui/screens.slint:4440
-msgid "Резервная копия"
-msgstr "Backup"
-
-#: ui/screens.slint:4442
-msgid "Избранное, плейлисты, история, оценки и настройки"
-msgstr "Favorites, playlists, history, ratings and settings"
-
-#: ui/screens.slint:4444
-msgid "Одним файлом. При восстановлении данные дополняются, ничего не стирается"
-msgstr "In a single file. Restoring merges data and erases nothing"
-
-#: ui/screens.slint:4446
-msgid "Сохранить…"
-msgstr "Save…"
-
-#: ui/screens.slint:4451
-msgid "Восстановить…"
-msgstr "Restore…"
-
-#: ui/screens.slint:4492
-msgid "Язык"
-msgstr "Language"
-
-#: ui/screens.slint:4493
-msgid "Language"
-msgstr "Язык"
-
-#: ui/screens.slint:4521
-msgid "Уменьшить движение"
-msgstr "Reduce motion"
-
-#: ui/screens.slint:4522
-msgid "Отключает анимации панелей и наведения."
-msgstr "Turns off panel and hover animations."
-
-#: ui/screens.slint:4535
-msgid "Выравнивание громкости по тегам"
-msgstr "Volume leveling by tags"
-
-#: ui/screens.slint:4542
-#: ui/screens.slint:4632
-msgid "Выкл"
-msgstr "Off"
-
-#: ui/screens.slint:4551
-msgid "По треку"
-msgstr "By track"
-
-#: ui/screens.slint:4560
-msgid "По альбому"
-msgstr "By album"
-
-#: ui/screens.slint:4572
-msgid "Предусилитель"
-msgstr "Preamp"
-
-#: ui/screens.slint:4573
-msgid "Поправка к уровню из тега, от −12 до +12 дБ"
-msgstr "Adjustment to the tag level, from −12 to +12 dB"
-
-#: ui/screens.slint:459
-msgid "Источник"
-msgstr "Source"
-
-#: ui/screens.slint:4603
-msgid "Куда идёт звук; если устройство отключат, играет системное"
-msgstr "Where sound goes; if the device is disconnected, the system default plays"
-
-#: ui/screens.slint:4615
-msgid "Кроссфейд"
-msgstr "Crossfade"
-
-#: ui/screens.slint:4616
-msgid "Плавный переход между треками (кроме треков одного альбома)"
-msgstr "Smooth transition between tracks (except tracks from the same album)"
-
-#: ui/screens.slint:4632
-msgid "{} с"
-msgstr "{} s"
-
-#: ui/screens.slint:4643
-msgid "Эквалайзер"
-msgstr "Equalizer"
-
-#: ui/screens.slint:4644
-msgid "10 полос, пресет «{}»"
-msgstr "10 bands, preset “{}”"
-
-#: ui/screens.slint:4644
-msgid "10 полос, свои настройки"
-msgstr "10 bands, custom settings"
-
-#: ui/screens.slint:4699
-#: ui/screens.slint:4705
-msgid "Преамп"
-msgstr "Preamp"
-
-#: ui/screens.slint:4725
-msgid "{} Гц"
-msgstr "{} Hz"
-
-#: ui/screens.slint:4752
-msgid "Загружать обложки и тексты из интернета"
-msgstr "Download covers and lyrics from the internet"
-
-#: ui/screens.slint:4753
-msgid "Названия треков отправляются в MusicBrainz, Cover Art Archive, Deezer, iTunes и LRCLIB"
-msgstr "Track titles are sent to MusicBrainz, Cover Art Archive, Deezer, iTunes and LRCLIB"
-
-#: ui/screens.slint:4760
-msgid "Показывать в Discord, что играет"
-msgstr "Show what's playing in Discord"
-
-#: ui/screens.slint:4761
-msgid "Статус «Слушает»: название трека и исполнитель. Работает, если Discord запущен на этом компьютере"
-msgstr "“Listening” status: track title and artist. Works when Discord is running on this computer"
-
-#: ui/screens.slint:4773
-msgid "Скробблинг: прослушанные треки отправляются в ваш профиль ListenBrainz. Токен — на listenbrainz.org/settings"
-msgstr "Scrobbling: played tracks are sent to your ListenBrainz profile. Get the token at listenbrainz.org/settings"
-
-#: ui/screens.slint:4784
-msgid "Токен ListenBrainz (не показывается)"
-msgstr "ListenBrainz token (hidden)"
-
-#: ui/screens.slint:4812
-msgid "Отправлять прослушивания"
-msgstr "Submit listens"
-
-#: ui/screens.slint:4835
-msgid "Сетевые библиотеки подключаются здесь. Пароли хранятся в Диспетчере учётных данных Windows, а не в базе."
-msgstr "Network libraries are connected here. Passwords are stored in Windows Credential Manager, not in the database."
-
-#: ui/screens.slint:4873
-msgid "Адрес: https://music.example.org"
-msgstr "Address: https://music.example.org"
-
-#: ui/screens.slint:4882
-msgid "Логин"
-msgstr "Username"
-
-#: ui/screens.slint:4887
-msgid "Пароль (не показывается)"
-msgstr "Password (hidden)"
-
-#: ui/screens.slint:4937
-msgid "Получить ключ: developer.jamendo.com"
-msgstr "Get a key: developer.jamendo.com"
-
-#: ui/screens.slint:4961
-msgid "Client ID (пусто — отключено)"
-msgstr "Client ID (empty = disabled)"
-
-#: ui/screens.slint:4991
-#: ui/screens.slint:5020
-msgid "Скачивание только для треков с открытой лицензией"
-msgstr "Downloads only for tracks with an open license"
-
-#: ui/screens.slint:5038
-msgid "Сторонние программы, через которые можно искать и слушать музыку из других сервисов (например, YouTube, SoundCloud или Deezer). Адаптер вы ставите сами — ZeroDB их не поставляет."
-msgstr "Third-party tools that let you search for and play music from other services (for example YouTube, SoundCloud or Deezer). You install adapters yourself — ZeroDB does not ship them."
-
-#: ui/screens.slint:5101
-msgid "Установить адаптер…"
-msgstr "Install adapter…"
-
-#: ui/screens.slint:5121
-msgid "Временный: {} МБ · закреплено офлайн: {} МБ · лимит: {} ГБ"
-msgstr "Temporary: {} MB · pinned offline: {} MB · limit: {} GB"
-
-#: ui/screens.slint:5148
-msgid "Лимит временного кеша"
-msgstr "Temporary cache limit"
-
-#: ui/screens.slint:5149
-msgid "Старые временные файлы удаляются, закреплённые остаются"
-msgstr "Old temporary files are deleted; pinned ones are kept"
-
-#: ui/screens.slint:5160
-msgid "1 ГБ"
-msgstr "1 GB"
-
-#: ui/screens.slint:5166
-msgid "2 ГБ"
-msgstr "2 GB"
-
-#: ui/screens.slint:5172
-msgid "5 ГБ"
-msgstr "5 GB"
-
-#: ui/screens.slint:5178
-msgid "10 ГБ"
-msgstr "10 GB"
-
-#: ui/screens.slint:5186
-msgid "Путь к кешу"
-msgstr "Cache path"
-
-#: ui/screens.slint:5187
-msgid "Папка аудиокеша внутри данных приложения"
-msgstr "Audio cache folder inside the app data"
-
-#: ui/screens.slint:5199
-msgid "Сохранено офлайн"
-msgstr "Saved offline"
-
-#: ui/screens.slint:5200
-msgid "Копии, закреплённые вручную; их не удаляет очистка кеша"
-msgstr "Copies pinned manually; cache cleanup does not remove them"
-
-#: ui/screens.slint:5202
-#: app-slint/src/presenter/tools.rs:75
-msgid "{} МБ"
-msgstr "{} MB"
-
-#: ui/screens.slint:5209
-#: ui/screens.slint:5215
-msgid "Очистить временный кеш"
-msgstr "Clear temporary cache"
-
-#: ui/screens.slint:5210
-msgid "Освобождает место, файлы скачаются заново при необходимости"
-msgstr "Frees up space; files will be downloaded again when needed"
-
-#: ui/screens.slint:5210
-msgid "Удалить временные файлы? Закреплённые копии останутся."
-msgstr "Delete temporary files? Pinned copies will be kept."
-
-#: ui/screens.slint:5260
-msgid "Версия {}"
-msgstr "Version {}"
-
-#: ui/screens.slint:5265
-msgid "Музыкальный плеер для Windows"
-msgstr "Music player for Windows"
-
-#: ui/screens.slint:5271
-msgid "Обновления"
-msgstr "Updates"
-
-#: ui/screens.slint:5273
-msgid "Проверять обновления при запуске"
-msgstr "Check for updates on startup"
-
-#: ui/screens.slint:5274
-msgid "Раз за запуск ZeroDB спрашивает GitHub, вышла ли новая версия"
-msgstr "ZeroDB asks GitHub once per launch whether a new version is out"
-
-#: ui/screens.slint:5283
-msgid "Загрузка версии {} · {}%"
-msgstr "Downloading version {} · {}%"
-
-#: ui/screens.slint:5284
-msgid "Установленная версия"
-msgstr "Installed version"
-
-#: ui/screens.slint:5297
-msgid "Обновить до {}"
-msgstr "Update to {}"
-
-#: ui/screens.slint:5297
-#: ui/shell.slint:255
-msgid "Проверить обновления"
-msgstr "Check for updates"
-
-#: ui/screens.slint:5315
-msgid "Ссылки"
-msgstr "Links"
-
-#: ui/screens.slint:5317
-msgid "Исходный код"
-msgstr "Source code"
-
-#: ui/screens.slint:5327
-msgid "История изменений"
-msgstr "Changelog"
-
-#: ui/screens.slint:5328
-msgid "Что менялось в каждой версии"
-msgstr "What changed in each version"
-
-#: ui/screens.slint:5337
-msgid "Сообщить о проблеме"
-msgstr "Report a problem"
-
-#: ui/screens.slint:5338
-msgid "Ошибки и пожелания — в задачах на GitHub"
-msgstr "Bugs and suggestions go to GitHub issues"
-
-#: ui/screens.slint:5347
-msgid "Политика конфиденциальности"
-msgstr "Privacy Policy"
-
-#: ui/screens.slint:5348
-msgid "Какие данные хранятся и как их удалить"
-msgstr "What data is stored and how to delete it"
-
-#: ui/screens.slint:5357
-msgid "Условия использования"
-msgstr "Terms of Service"
-
-#: ui/screens.slint:5358
-msgid "Лицензия GPL-3.0 и правила облака ZeroDB"
-msgstr "GPL-3.0 license and ZeroDB cloud rules"
-
-#: ui/screens.slint:5376
-msgid "Установить сторонний адаптер?"
-msgstr "Install third-party adapter?"
-
-#: ui/screens.slint:5377
-msgid "Адаптер — стороннее ПО. Он получает доступ к сети и файлам от вашего имени; соблюдение условий сервиса — ваша ответственность.\n\nZeroDB ограничивает адаптеру память и завершает его при выходе, но не изолирует от ваших файлов и сети. Ставьте только адаптеры, которым доверяете."
-msgstr "An adapter is third-party software. It gets access to the network and files on your behalf; complying with the service's terms is your responsibility.\n\nZeroDB limits the adapter's memory and closes it on exit, but does not isolate it from your files and network. Install only adapters you trust."
-
-#: ui/screens.slint:5391
-msgid "Подключить {} через адаптер?"
-msgstr "Connect {} via adapter?"
-
-#: ui/screens.slint:5392
-msgid "Скачивание и прослушивание через сторонний адаптер нарушает условия {}. Сервис может заблокировать аккаунт.\n\nЛучше подключить отдельный аккаунт, а не основной. Вход выполняет и хранит адаптер — ZeroDB не видит данные входа."
-msgstr "Downloading and playing through a third-party adapter violates the terms of {}. The service may block the account.\n\nIt is better to connect a separate account rather than your main one. The adapter handles and stores sign-in — ZeroDB does not see login data."
-
-#: ui/screens.slint:5395
-msgid "Понимаю риски"
-msgstr "I understand the risks"
-
-#: ui/screens.slint:5407
-msgid "Подключить {}"
-msgstr "Connect {}"
-
-#: ui/screens.slint:5429
-msgid "В фонотеке пока пусто"
-msgstr "Library is empty"
-
-#: ui/screens.slint:5430
-msgid "Добавьте папку с музыкой: приложение найдёт треки и альбомы и покажет их здесь. Поддерживаются MP3, FLAC, OGG и WAV."
-msgstr "Add a music folder: the app will find tracks and albums and show them here. MP3, FLAC, OGG and WAV are supported."
-
-#: ui/screens.slint:545
-#: ui/screens.slint:1711
-#: ui/screens.slint:2079
-msgid "Треки"
-msgstr "Tracks"
-
-#: ui/screens.slint:551
-msgid "Поиск по фонотеке"
-msgstr "Search library"
-
-#: ui/screens.slint:5642
-msgid "Загрузка текста…"
-msgstr "Loading lyrics…"
-
-#: ui/screens.slint:5642
-msgid "Инструментальная композиция"
-msgstr "Instrumental track"
-
-#: ui/screens.slint:5642
-msgid "Текст не найден"
-msgstr "Lyrics not found"
-
-#: ui/screens.slint:5661
-msgid "−0,5 с"
-msgstr "−0.5 s"
-
-#: ui/screens.slint:5665
-msgid "+0,5 с"
-msgstr "+0.5 s"
-
-#: ui/screens.slint:5686
-msgid "Ещё: текст песни"
-msgstr "More: lyrics"
-
-#: ui/screens.slint:588
-msgid "Порядок: {}"
-msgstr "Order: {}"
-
-#: ui/screens.slint:6048
-#: ui/screens.slint:6507
-#: ui/shell.slint:1355
-msgid "Сейчас играет"
-msgstr "Now playing"
-
-#: ui/screens.slint:6063
-#: ui/shell.slint:1336
-#: ui/shell.slint:1453
-msgid "Очередь"
-msgstr "Queue"
-
-#: ui/screens.slint:6073
-msgid "Показать текст песни"
-msgstr "Show lyrics"
-
-#: ui/screens.slint:6073
-msgid "Скрыть текст песни"
-msgstr "Hide lyrics"
-
-#: ui/screens.slint:6083
-msgid "Меню"
-msgstr "Menu"
-
-#: ui/screens.slint:6307
-#: ui/shell.slint:1161
-#: ui/shell.slint:1419
+#: ui/menus.slint:422
+#: ui/playlist.slint:374
+#: ui/settings.slint:2113
+msgid "Название"
+msgstr "Title"
+
+#: ui/menus.slint:460
+#: ui/playlist.slint:401
+msgid "Время"
+msgstr "Time"
+
+#: ui/mix.slint:339
+msgid "МИКС"
+msgstr "MIX"
+
+#: ui/mix.slint:425
+#: ui/mix.slint:436
+msgid "Сохранить как плейлист"
+msgstr "Save as playlist"
+
+#: ui/mix.slint:425
+#: ui/mix.slint:436
+msgid "Сохранён в плейлисты"
+msgstr "Saved to playlists"
+
+#: ui/mix.slint:456
+msgid "Собираю микс…"
+msgstr "Putting the mix together…"
+
+#: ui/mix.slint:457
+msgid "Микс не открылся. Вернитесь на «Главную» и попробуйте ещё раз."
+msgstr "The mix didn’t open. Go back to Home and try again."
+
+#: ui/mix.slint:458
+msgid "В этом миксе пока нет треков"
+msgstr "This mix has no tracks yet"
+
+#: ui/now.slint:103
+#: ui/rows.slint:308
+#: ui/search.slint:153
+msgid "Офлайн"
+msgstr "Offline"
+
+#: ui/now.slint:287
+#: ui/shell.slint:722
+#: ui/shell.slint:1003
 msgid "Предыдущий трек"
 msgstr "Previous track"
 
-#: ui/screens.slint:6327
-#: ui/shell.slint:1176
-#: ui/shell.slint:1434
+#: ui/now.slint:310
+#: ui/shell.slint:740
+#: ui/shell.slint:1021
 msgid "Следующий трек"
 msgstr "Next track"
 
-#: ui/screens.slint:6341
-#: ui/shell.slint:1187
+#: ui/now.slint:324
+#: ui/shell.slint:751
 msgid "Повтор"
 msgstr "Repeat"
 
-#: ui/screens.slint:6362
+#: ui/now.slint:335
+#: ui/now.slint:965
+msgid "Показать текст песни"
+msgstr "Show lyrics"
+
+#: ui/now.slint:335
+#: ui/now.slint:965
+msgid "Скрыть текст песни"
+msgstr "Hide lyrics"
+
+#: ui/now.slint:346
+#: ui/now.slint:949
 msgid "Выйти из полноэкранного режима"
 msgstr "Exit full screen"
 
-#: ui/screens.slint:6362
+#: ui/now.slint:346
+#: ui/now.slint:949
 msgid "Полноэкранный режим"
 msgstr "Full screen"
 
-#: ui/screens.slint:6523
-msgid "Открыть «Сейчас играет»"
-msgstr "Open Now playing"
+#: ui/now.slint:689
+#: ui/shell.slint:276
+msgid "Сейчас играет"
+msgstr "Now playing"
 
-#: ui/screens.slint:6534
-msgid "Скрыть панель"
-msgstr "Hide panel"
+#: ui/onboarding.slint:142
+msgid "Добро пожаловать в ZeroDB"
+msgstr "Welcome to ZeroDB"
 
-#: ui/screens.slint:6676
-msgid "Об исполнителе"
-msgstr "About the artist"
+#: ui/onboarding.slint:151
+msgid "Настроим плеер за минуту. Всё это потом можно поменять в настройках (Ctrl+,)."
+msgstr "Let's set up the player in a minute. You can change all of this later in Settings (Ctrl+,)."
 
-#: ui/screens.slint:6719
-msgid "Текст песни"
-msgstr "Lyrics"
+#: ui/onboarding.slint:158
+#: ui/settings.slint:1618
+msgid "Язык интерфейса"
+msgstr "Interface language"
 
-#: ui/screens.slint:6757
-msgid "Далее в очереди"
-msgstr "Next in queue"
+#: ui/onboarding.slint:167
+#: ui/onboarding.slint:214
+#: ui/settings.slint:1601
+msgid "Как в системе"
+msgstr "System default"
 
-#: ui/screens.slint:6765
-msgid "Вся очередь"
-msgstr "Full queue"
+#: ui/onboarding.slint:173
+#: ui/settings.slint:1628
+msgid "Русский"
+msgstr "Русский"
 
-#: ui/screens.slint:749
-msgid "Альбомы и релизы"
-msgstr "Albums and releases"
+#: ui/onboarding.slint:187
+#: ui/settings.slint:1578
+msgid "Тема"
+msgstr "Theme"
 
-#: ui/screens.slint:816
-msgid "Избранное пусто"
-msgstr "Favorites is empty"
+#: ui/onboarding.slint:196
+#: ui/settings.slint:1583
+msgid "Светлая"
+msgstr "Light"
 
-#: ui/screens.slint:817
-msgid "Здесь появятся треки и альбомы, отмеченные сердечком"
-msgstr "Tracks and albums you heart will appear here"
+#: ui/onboarding.slint:205
+#: ui/settings.slint:1592
+msgid "Тёмная"
+msgstr "Dark"
 
-#: ui/screens.slint:987
-#: ui/screens.slint:1716
-#: ui/shell.slint:400
-msgid "История"
-msgstr "History"
+#: ui/onboarding.slint:243
+msgid "Где ваша музыка?"
+msgstr "Where is your music?"
 
-#: ui/screens.slint:988
-#: ui/stats.slint:301
-#: ui/stats.slint:346
-msgid "{n} прослушивание"
-msgid_plural "{n} прослушиваний"
-msgstr[0] "{n} play"
-msgstr[1] "{n} plays"
+#: ui/onboarding.slint:253
+msgid "Укажите папки, где лежат ваши песни. Приложение найдёт в них всё и будет следить за изменениями."
+msgstr "Choose the folders with your songs. The app will find everything in them and watch for changes."
 
-#: ui/shell.slint:1089
-msgid "{} · взять другую копию"
-msgstr "{} · pick another copy"
+#: ui/onboarding.slint:290
+#: ui/settings.slint:1471
+msgid "Удалить папку"
+msgstr "Remove folder"
 
-#: ui/shell.slint:1127
-msgid "Отменить ожидание"
-msgstr "Cancel waiting"
+#: ui/onboarding.slint:297
+msgid "Можно пропустить: слушать музыку можно и из интернета."
+msgstr "You can skip this: music can also be streamed from the internet."
 
-#: ui/shell.slint:1289
-msgid "Скорость воспроизведения: "
-msgstr "Playback speed: "
+#: ui/onboarding.slint:305
+#: ui/settings.slint:1490
+msgid "Добавить папку"
+msgstr "Add folder"
 
-#: ui/shell.slint:1311
-msgid "Таймер сна"
-msgstr "Sleep timer"
+#: ui/onboarding.slint:330
+msgid "Подгружать обложки, тексты и сведения из интернета"
+msgstr "Load covers, lyrics and info from the internet"
 
-#: ui/shell.slint:1311
-msgid "Таймер сна: "
-msgstr "Sleep timer: "
+#: ui/onboarding.slint:337
+msgid "Обложки, тексты песен и сведения об исполнителях. Без этого всё работает и без сети."
+msgstr "Covers, song lyrics and artist info. Everything works offline without it."
 
-#: ui/shell.slint:1329
-#: ui/shell.slint:1446
-msgid "Мини-плеер"
-msgstr "Mini player"
+#: ui/onboarding.slint:381
+msgid "Аккаунт необязателен. С ним плейлисты, избранное и история одинаковы на всех ваших устройствах."
+msgstr "An account is optional. With it, playlists, favorites and history are the same on all your devices."
 
-#: ui/shell.slint:1627
-msgid "Развернуть окно"
-msgstr "Maximize window"
+#: ui/onboarding.slint:431
+msgid "Пропустить настройку"
+msgstr "Skip setup"
 
-#: ui/shell.slint:1638
+#: ui/onboarding.slint:443
+msgid "Далее"
+msgstr "Next"
+
+#: ui/onboarding.slint:443
+msgid "Начать слушать"
+msgstr "Start listening"
+
+#: ui/pl_grid.slint:212
+#: ui/playlist.slint:843
+msgid "Проверить: {}"
+msgstr "Review: {}"
+
+#: ui/pl_grid.slint:26
+msgid "Создать"
+msgstr "Create"
+
+#: ui/pl_grid.slint:32
+#: ui/pl_grid.slint:428
+msgid "Импортировать из файла…"
+msgstr "Import from file…"
+
+#: ui/pl_grid.slint:343
+msgid "{n} плейлист"
+msgid_plural "{n} плейлистов"
+msgstr[0] "{n} playlist"
+msgstr[1] "{n} playlists"
+
+#: ui/pl_grid.slint:37
+#: ui/pl_grid.slint:433
+msgid "Из YouTube, Spotify, SoundCloud…"
+msgstr "From YouTube, Spotify, SoundCloud…"
+
+#: ui/pl_grid.slint:400
+msgid "Плейлистов пока нет"
+msgstr "No playlists yet"
+
+#: ui/pl_grid.slint:411
+msgid "Соберите подборку из треков фонотеки или импортируйте готовый плейлист из файла M3U, XSPF или CSV."
+msgstr "Build a selection from your library tracks or import a ready-made playlist from an M3U, XSPF or CSV file."
+
+#: ui/pl_grid.slint:422
+msgid "Создать плейлист"
+msgstr "Create playlist"
+
+#: ui/playlist.slint:1059
+msgid "Убрано из плейлиста: {}"
+msgstr "Removed from playlist: {}"
+
+#: ui/playlist.slint:1060
+msgid "Отменить"
+msgstr "Undo"
+
+#: ui/playlist.slint:1075
+msgid "В плейлисте пока нет треков. Добавьте их из фонотеки через меню «…» у трека."
+msgstr "This playlist has no tracks yet. Add them from the library via the “…” menu on a track."
+
+#: ui/playlist.slint:1086
+msgid "Загружаю треки… большие плейлисты — до двух минут."
+msgstr "Loading tracks… large playlists take up to two minutes."
+
+#: ui/playlist.slint:1105
+msgid "Переименовать"
+msgstr "Rename"
+
+#: ui/playlist.slint:1117
+msgid "Отчёт импорта"
+msgstr "Import report"
+
+#: ui/playlist.slint:1128
+msgid "Экспорт в M3U…"
+msgstr "Export to M3U…"
+
+#: ui/playlist.slint:1140
+#: ui/playlist.slint:1310
+#: ui/settings.slint:2155
+msgid "Удалить"
+msgstr "Delete"
+
+#: ui/playlist.slint:1179
+msgid "Добавить в очередь"
+msgstr "Add to queue"
+
+#: ui/playlist.slint:1206
+msgid "Выше"
+msgstr "Move up"
+
+#: ui/playlist.slint:1217
+msgid "Ниже"
+msgstr "Move down"
+
+#: ui/playlist.slint:1229
+msgid "Убрать из плейлиста"
+msgstr "Remove from playlist"
+
+#: ui/playlist.slint:1288
+msgid "Удалить плейлист «{}»?"
+msgstr "Delete playlist “{}”?"
+
+#: ui/playlist.slint:1296
+msgid "Сами треки останутся в фонотеке."
+msgstr "The tracks themselves will stay in the library."
+
+#: ui/playlist.slint:1397
+#: ui/search.slint:193
+msgid "Добавить в плейлист"
+msgstr "Add to playlist"
+
+#: ui/playlist.slint:1492
+msgid "Новый плейлист"
+msgstr "New playlist"
+
+#: ui/playlist.slint:1497
+msgid "Новый плейлист…"
+msgstr "New playlist…"
+
+#: ui/playlist.slint:286
+#: app-slint/src/presenter.rs:3366
+msgid "Можно скачать"
+msgstr "Available to download"
+
+#: ui/playlist.slint:295
+msgid "Скачан"
+msgstr "Downloaded"
+
+#: ui/playlist.slint:305
+#: app-slint/src/presenter/playlists.rs:1148
+msgid "Только метаданные"
+msgstr "Metadata only"
+
+#: ui/playlist.slint:333
+msgid "Действия со строкой"
+msgstr "Row actions"
+
+#: ui/playlist.slint:392
+msgid "Доступность"
+msgstr "Availability"
+
+#: ui/playlist.slint:700
+msgid "Назад к плейлистам"
+msgstr "Back to playlists"
+
+#: ui/playlist.slint:742
+msgid "ПЛЕЙЛИСТ"
+msgstr "PLAYLIST"
+
+#: ui/playlist.slint:833
+msgid "Загружаю треки…"
+msgstr "Loading tracks…"
+
+#: ui/playlist.slint:834
+msgid "не в фонотеке"
+msgstr "not in library"
+
+#: ui/playlist.slint:885
+msgid "Добавить в фонотеку"
+msgstr "Add to library"
+
+#: ui/playlist.slint:894
+msgid "Скачать всё"
+msgstr "Download all"
+
+#: ui/playlist.slint:894
+#: ui/playlist.slint:920
+msgid "Стоп · {} из {}"
+msgstr "Stop · {} of {}"
+
+#: ui/playlist.slint:900
+#: ui/playlist.slint:907
+msgid "Скачать все треки плейлиста для офлайн-прослушивания"
+msgstr "Download all playlist tracks for offline listening"
+
+#: ui/playlist.slint:915
+#: ui/playlist.slint:926
+msgid "Обновить информацию о треках: обложки, тексты, исполнители"
+msgstr "Update track info: covers, lyrics, artists"
+
+#: ui/playlist.slint:926
+msgid "Остановить обновление информации"
+msgstr "Stop info update"
+
+#: ui/playlist.slint:941
+msgid "Действия с плейлистом"
+msgstr "Playlist actions"
+
+#: ui/popups.slint:173
+#: ui/shell.slint:179
+#: ui/tray.slint:423
+msgid "Включить звук"
+msgstr "Unmute"
+
+#: ui/popups.slint:173
+#: ui/shell.slint:179
+#: ui/tray.slint:423
+msgid "Выключить звук"
+msgstr "Mute"
+
+#: ui/profile.slint:345
+msgid "Выйти на этом устройстве"
+msgstr "Sign out on this device"
+
+#: ui/profile.slint:429
+msgid "Изменить имя"
+msgstr "Edit name"
+
+#: ui/profile.slint:551
+msgid "Минуты музыки"
+msgstr "Minutes of music"
+
+#: ui/profile.slint:551
+msgid "Часы музыки"
+msgstr "Hours of music"
+
+#: ui/profile.slint:555
+msgid "Прослушивания"
+msgstr "Plays"
+
+#: ui/profile.slint:559
+#: app-slint/src/presenter/adapters.rs:215
+msgid "Лайки"
+msgstr "Likes"
+
+#: ui/profile.slint:583
+#: ui/profile.slint:597
+#: ui/stats.slint:167
+msgid "Последние 7 дней"
+msgstr "Last 7 days"
+
+#: ui/profile.slint:646
+msgid "Любимые исполнители"
+msgstr "Favorite artists"
+
+#: ui/profile.slint:672
+msgid "Любимые песни"
+msgstr "Favorite songs"
+
+#: ui/profile.slint:733
+msgid "Выйти из аккаунта на этом устройстве?"
+msgstr "Sign out of your account on this device?"
+
+#: ui/profile.slint:749
+msgctxt "Аккаунт"
+msgid "Выйти"
+msgstr "Sign out"
+
+#: ui/room.slint:109
+msgid "Вставить"
+msgstr "Paste"
+
+#: ui/room.slint:124
+msgid "Создать комнату"
+msgstr "Create a room"
+
+#: ui/room.slint:140
+msgid "Копировать ссылку"
+msgstr "Copy link"
+
+#: ui/room.slint:140
+msgid "Скопировано"
+msgstr "Copied"
+
+#: ui/room.slint:152
+msgid "Уйти"
+msgstr "Leave"
+
+#: ui/room.slint:160
+#: ui/room.slint:169
+msgid "Гости управляют музыкой"
+msgstr "Guests control the music"
+
+#: ui/room.slint:209
+msgid "Ведущий"
+msgstr "Host"
+
+#: ui/room.slint:209
+msgid "Вы"
+msgstr "You"
+
+#: ui/room.slint:209
+msgid "Вы ведёте"
+msgstr "You’re the host"
+
+#: ui/room.slint:32
+msgid "Друзья услышат то же самое в то же время. Нужен вход в ZeroDB у каждого."
+msgstr "Friends hear the same thing at the same time. Everyone needs to be signed in to ZeroDB."
+
+#: ui/room.slint:33
+msgid "Подключаемся к комнате…"
+msgstr "Connecting to the room…"
+
+#: ui/room.slint:34
+msgid "Пришлите друзьям ссылку или код"
+msgstr "Send your friends the link or the code"
+
+#: ui/room.slint:35
+msgid "Музыкой управляет ведущий"
+msgstr "The host controls the music"
+
+#: ui/room.slint:73
+msgid "Комната {}"
+msgstr "Room {}"
+
+#: ui/room.slint:73
+msgid "Слушать вместе"
+msgstr "Listen together"
+
+#: ui/room.slint:99
+msgid "Код или ссылка"
+msgstr "Code or link"
+
+#: ui/rows.slint:1010
+msgid " · офлайн"
+msgstr " · offline"
+
+#: ui/rows.slint:1040
+msgid "Убрать из очереди"
+msgstr "Remove from queue"
+
+#: ui/rows.slint:262
+msgid "Оценка {} из 5"
+msgstr "Rating {} of 5"
+
+#: ui/rows.slint:324
+#: ui/search.slint:180
+#: ui/shell.slint:670
+msgid "В избранное"
+msgstr "Add to favorites"
+
+#: ui/search.slint:1029
+msgid "Введите название трека, исполнителя или альбома."
+msgstr "Enter a track, artist or album name."
+
+#: ui/search.slint:1038
+msgid "Введите не меньше 2 символов."
+msgstr "Enter at least 2 characters."
+
+#: ui/search.slint:1047
+msgid "По запросу «{}» ничего не найдено."
+msgstr "No results for “{}”."
+
+#: ui/search.slint:163
+msgid "Копии ({})"
+msgstr "Copies ({})"
+
+#: ui/search.slint:278
+msgid "Лицензия не указана"
+msgstr "License not specified"
+
+#: ui/search.slint:299
+msgid "Скачать"
+msgstr "Download"
+
+#: ui/search.slint:303
+msgid "В офлайн"
+msgstr "Download for offline"
+
+#: ui/search.slint:307
+msgid "Убрать офлайн"
+msgstr "Remove offline copy"
+
+#: ui/search.slint:312
+#: ui/settings.slint:777
+#: ui/settings.slint:878
+msgid "В плейлист"
+msgstr "Add to playlist"
+
+#: ui/search.slint:324
+msgid "Открыть источник"
+msgstr "Open source"
+
+#: ui/search.slint:354
+msgid "{}, исполнитель"
+msgstr "{}, artist"
+
+#: ui/search.slint:551
+msgid "{}, альбом, {}"
+msgstr "{}, album, {}"
+
+#: ui/search.slint:856
+msgid "Треки, исполнители, альбомы"
+msgstr "Tracks, artists, albums"
+
+#: ui/search.slint:939
+msgid "Всё"
+msgstr "All"
+
+#: ui/search_field.slint:267
+msgid "Очистить поиск"
+msgstr "Clear search"
+
+#: ui/search_field.slint:410
+msgid "История поиска"
+msgstr "Search history"
+
+#: ui/search_field.slint:462
+msgid "Удалить из истории"
+msgstr "Remove from history"
+
+#: ui/settings.slint:1009
+msgid "Аккаунты"
+msgstr "Accounts"
+
+#: ui/settings.slint:1010
+msgid "Фонотека"
+msgstr "Library"
+
+#: ui/settings.slint:1011
+msgid "Оформление"
+msgstr "Appearance"
+
+#: ui/settings.slint:1012
+msgid "Звук"
+msgstr "Sound"
+
+#: ui/settings.slint:1013
+msgid "Интернет"
+msgstr "Internet"
+
+#: ui/settings.slint:1013
+msgid "Подключения"
+msgstr "Connections"
+
+#: ui/settings.slint:1014
+msgid "Источники"
+msgstr "Sources"
+
+#: ui/settings.slint:1015
+#: ui/settings.slint:2252
+#: app-slint/src/main.rs:554
+msgid "Адаптеры"
+msgstr "Adapters"
+
+#: ui/settings.slint:1016
+msgid "Данные"
+msgstr "Data"
+
+#: ui/settings.slint:1016
+msgid "Хранилище"
+msgstr "Storage"
+
+#: ui/settings.slint:1019
+#: ui/settings.slint:1241
+msgid "О программе"
+msgstr "About"
+
+#: ui/settings.slint:102
+msgid "плотнее"
+msgstr "denser"
+
+#: ui/settings.slint:107
+msgid "прозрачнее"
+msgstr "clearer"
+
+#: ui/settings.slint:118
+msgid "Тон"
+msgstr "Tone"
+
+#: ui/settings.slint:130
+msgid "темнее"
+msgstr "darker"
+
+#: ui/settings.slint:1314
+msgid "Вход не выполнен"
+msgstr "Not signed in"
+
+#: ui/settings.slint:1322
+msgid "Войдите, чтобы плейлисты и избранное были на всех ваших устройствах."
+msgstr "Sign in to have your playlists and favorites on all your devices."
+
+#: ui/settings.slint:1332
+msgid "Открыть аккаунт"
+msgstr "Open account"
+
+#: ui/settings.slint:1344
+msgid "Аккаунты сервисов"
+msgstr "Service accounts"
+
+#: ui/settings.slint:1348
+msgid "Здесь появятся аккаунты сервисов, когда вы установите адаптер, который умеет входить в аккаунт."
+msgstr "Service accounts will appear here once you install an adapter that can sign in to accounts."
+
+#: ui/settings.slint:1349
+msgid "Вход выполняет и хранит адаптер — ZeroDB не видит ваш пароль и данные входа."
+msgstr "The adapter handles and stores sign-in — ZeroDB does not see your password or login data."
+
+#: ui/settings.slint:135
+msgid "светлее"
+msgstr "lighter"
+
+#: ui/settings.slint:1370
+msgid "Войдите в открывшемся окне браузера или адаптера. Ждём до 5 минут."
+msgstr "Sign in in the browser or adapter window that opens. Waiting up to 5 minutes."
+
+#: ui/settings.slint:1394
+msgid "Войти снова"
+msgstr "Sign in again"
+
+#: ui/settings.slint:1394
+#: ui/settings.slint:2073
+msgid "Отключить"
+msgstr "Disconnect"
+
+#: ui/settings.slint:1440
+msgid "Папки"
+msgstr "Folders"
+
+#: ui/settings.slint:1442
+msgid "Папки, в которых приложение ищет музыку."
+msgstr "Folders the app scans for music."
+
+#: ui/settings.slint:1484
+msgid "Папки не добавлены."
+msgstr "No folders added."
+
+#: ui/settings.slint:1498
+msgid "Пересканировать"
+msgstr "Rescan"
+
+#: ui/settings.slint:1510
+msgid "Следить за папками"
+msgstr "Watch folders"
+
+#: ui/settings.slint:1511
+msgid "Новые и удалённые файлы попадают в фонотеку сами, без пересканирования"
+msgstr "New and deleted files are added to the library automatically, without rescanning"
+
+#: ui/settings.slint:1518
+#: ui/tools.slint:452
+msgid "Проверка фонотеки"
+msgstr "Library check"
+
+#: ui/settings.slint:1519
+msgid "Дубликаты песен и файлы, которые не удалось прочитать"
+msgstr "Duplicate songs and files that could not be read"
+
+#: ui/settings.slint:1536
+msgid "Добавлять треки в начало плейлиста"
+msgstr "Add tracks to the top of a playlist"
+
+#: ui/settings.slint:1538
+msgid "Новые треки встают первыми"
+msgstr "New tracks go first"
+
+#: ui/settings.slint:1539
+msgid "Новые треки встают в конец, как обычно"
+msgstr "New tracks go to the end, as usual"
+
+#: ui/settings.slint:1552
+msgid "Резервная копия"
+msgstr "Backup"
+
+#: ui/settings.slint:1555
+msgid "Избранное, плейлисты, история, оценки и настройки"
+msgstr "Favorites, playlists, history, ratings and settings"
+
+#: ui/settings.slint:1557
+msgid "Одним файлом. При восстановлении данные дополняются, ничего не стирается"
+msgstr "In a single file. Restoring merges data and erases nothing"
+
+#: ui/settings.slint:1560
+msgid "Сохранить…"
+msgstr "Save…"
+
+#: ui/settings.slint:1565
+msgid "Восстановить…"
+msgstr "Restore…"
+
+#: ui/settings.slint:1615
+msgid "Язык"
+msgstr "Language"
+
+#: ui/settings.slint:1619
+msgid "Language"
+msgstr "Язык"
+
+#: ui/settings.slint:1641
+msgid "Анимации"
+msgstr "Animations"
+
+#: ui/settings.slint:1644
+msgid "Уменьшить движение"
+msgstr "Reduce motion"
+
+#: ui/settings.slint:1645
+msgid "Отключает анимации панелей и наведения."
+msgstr "Turns off panel and hover animations."
+
+#: ui/settings.slint:1653
+msgid "Скорость появления настроек"
+msgstr "Settings opening speed"
+
+#: ui/settings.slint:1654
+msgid "Окно настроек вытекает из верхнего края окна."
+msgstr "The settings window flows out of the top edge of the window."
+
+#: ui/settings.slint:1702
+msgid "Производительность"
+msgstr "Performance"
+
+#: ui/settings.slint:1705
+msgid "Отрисовка"
+msgstr "Rendering"
+
+#: ui/settings.slint:1707
+msgid "Видеокарта не запустилась — окно рисует процессор."
+msgstr "The graphics card failed to start — the window is drawn by the CPU."
+
+#: ui/settings.slint:1709
+msgid "Применится после перезапуска."
+msgstr "Takes effect after a restart."
+
+#: ui/settings.slint:1710
+msgid "Видеокарта — ровная частота кадров на любом размере окна, но больше памяти."
+msgstr "Graphics card: steady frame rate at any window size, but more memory."
+
+#: ui/settings.slint:1715
+msgid "Перезапустить"
+msgstr "Restart"
+
+#: ui/settings.slint:1720
+msgid "Видеокарта"
+msgstr "Graphics card"
+
+#: ui/settings.slint:1720
+msgid "Процессор"
+msgstr "CPU"
+
+#: ui/settings.slint:1730
+msgid "Частота кадров как у основного монитора"
+msgstr "Frame rate matches the primary monitor"
+
+#: ui/settings.slint:1732
+msgid "Берётся частота из настроек Windows: сейчас {} Гц. Плавнее, но нагрузка выше."
+msgstr "Uses the refresh rate set in Windows: now {} Hz. Smoother, but heavier."
+
+#: ui/settings.slint:1733
+msgid "Берётся частота из настроек Windows. Плавнее, но нагрузка выше."
+msgstr "Uses the refresh rate set in Windows. Smoother, but heavier."
+
+#: ui/settings.slint:1740
+#: ui/settings.slint:1750
+msgid "Частота кадров анимаций"
+msgstr "Animation frame rate"
+
+#: ui/settings.slint:1741
+msgid "Предел от 30 до 240 кадров/с. Меньше — ровнее и легче для процессора; выше частоты монитора не поднимается."
+msgstr "Limit from 30 to 240 fps. Lower is steadier and lighter on the CPU; never exceeds the monitor refresh rate."
+
+#: ui/settings.slint:1765
+msgid "{} кадров/с"
+msgstr "{} fps"
+
+#: ui/settings.slint:1783
+msgid "Выравнивание громкости по тегам"
+msgstr "Volume leveling by tags"
+
+#: ui/settings.slint:1791
+#: ui/settings.slint:1861
+msgid "Выкл"
+msgstr "Off"
+
+#: ui/settings.slint:1791
+msgid "По альбому"
+msgstr "By album"
+
+#: ui/settings.slint:1791
+msgid "По треку"
+msgstr "By track"
+
+#: ui/settings.slint:1802
+msgid "Предусилитель"
+msgstr "Preamp"
+
+#: ui/settings.slint:1803
+msgid "Поправка к уровню из тега, от −12 до +12 дБ"
+msgstr "Adjustment to the tag level, from −12 to +12 dB"
+
+#: ui/settings.slint:1832
+msgid "Куда идёт звук; если устройство отключат, играет системное"
+msgstr "Where sound goes; if the device is disconnected, the system default plays"
+
+#: ui/settings.slint:1844
+msgid "Кроссфейд"
+msgstr "Crossfade"
+
+#: ui/settings.slint:1845
+msgid "Плавный переход между треками (кроме треков одного альбома)"
+msgstr "Smooth transition between tracks (except tracks from the same album)"
+
+#: ui/settings.slint:1861
+msgid "{} с"
+msgstr "{} s"
+
+#: ui/settings.slint:1871
+#: ui/settings.slint:1875
+msgid "Продолжать с места остановки"
+msgstr "Resume where you left off"
+
+#: ui/settings.slint:1872
+msgid "Трек, который не дослушали, начнётся там, где его остановили"
+msgstr "An unfinished track starts from where you stopped it"
+
+#: ui/settings.slint:1890
+msgid "Эквалайзер"
+msgstr "Equalizer"
+
+#: ui/settings.slint:1891
+msgid "10 полос, пресет «{}»"
+msgstr "10 bands, preset “{}”"
+
+#: ui/settings.slint:1891
+msgid "10 полос, свои настройки"
+msgstr "10 bands, custom settings"
+
+#: ui/settings.slint:1945
+#: ui/settings.slint:1951
+msgid "Преамп"
+msgstr "Preamp"
+
+#: ui/settings.slint:1971
+msgid "{} Гц"
+msgstr "{} Hz"
+
+#: ui/settings.slint:2000
+msgid "Загружать обложки и тексты из интернета"
+msgstr "Download covers and lyrics from the internet"
+
+#: ui/settings.slint:2001
+msgid "Названия треков отправляются в MusicBrainz, Cover Art Archive, Deezer, iTunes и LRCLIB"
+msgstr "Track titles are sent to MusicBrainz, Cover Art Archive, Deezer, iTunes and LRCLIB"
+
+#: ui/settings.slint:2009
+msgid "Показывать в Discord, что играет"
+msgstr "Show what's playing in Discord"
+
+#: ui/settings.slint:2010
+msgid "Статус «Слушает»: название трека и исполнитель. Работает, если Discord запущен на этом компьютере"
+msgstr "“Listening” status: track title and artist. Works when Discord is running on this computer"
+
+#: ui/settings.slint:2025
+msgid "Скробблинг: прослушанные треки отправляются в ваш профиль ListenBrainz. Токен — на listenbrainz.org/settings"
+msgstr "Scrobbling: played tracks are sent to your ListenBrainz profile. Get the token at listenbrainz.org/settings"
+
+#: ui/settings.slint:2034
+msgid "Токен ListenBrainz (не показывается)"
+msgstr "ListenBrainz token (hidden)"
+
+#: ui/settings.slint:2062
+msgid "Отправлять прослушивания"
+msgstr "Submit listens"
+
+#: ui/settings.slint:2087
+msgid "Сетевые библиотеки подключаются здесь. Пароли хранятся в Диспетчере учётных данных Windows, а не в базе."
+msgstr "Network libraries are connected here. Passwords are stored in Windows Credential Manager, not in the database."
+
+#: ui/settings.slint:2118
+msgid "Адрес: https://music.example.org"
+msgstr "Address: https://music.example.org"
+
+#: ui/settings.slint:2127
+msgid "Логин"
+msgstr "Username"
+
+#: ui/settings.slint:2132
+msgid "Пароль (не показывается)"
+msgstr "Password (hidden)"
+
+#: ui/settings.slint:2185
+msgid "Получить ключ: developer.jamendo.com"
+msgstr "Get a key: developer.jamendo.com"
+
+#: ui/settings.slint:2212
+msgid "Client ID (пусто — отключено)"
+msgstr "Client ID (empty = disabled)"
+
+#: ui/settings.slint:2228
+#: ui/settings.slint:2237
+msgid "Скачивание только для треков с открытой лицензией"
+msgstr "Downloads only for tracks with an open license"
+
+#: ui/settings.slint:2255
+msgid "Сторонние программы, через которые можно искать и слушать музыку из других сервисов (например, YouTube, SoundCloud или Deezer). Адаптер вы ставите сами — ZeroDB их не поставляет."
+msgstr "Third-party tools that let you search for and play music from other services (for example YouTube, SoundCloud or Deezer). You install adapters yourself — ZeroDB does not ship them."
+
+#: ui/settings.slint:2324
+msgid "Установить адаптер…"
+msgstr "Install adapter…"
+
+#: ui/settings.slint:2342
+msgid "Временный: {} МБ · закреплено офлайн: {} МБ · лимит: {} ГБ"
+msgstr "Temporary: {} MB · pinned offline: {} MB · limit: {} GB"
+
+#: ui/settings.slint:2369
+msgid "Лимит временного кеша"
+msgstr "Temporary cache limit"
+
+#: ui/settings.slint:2370
+msgid "Старые временные файлы удаляются, закреплённые остаются"
+msgstr "Old temporary files are deleted; pinned ones are kept"
+
+#: ui/settings.slint:2376
+msgid "1 ГБ"
+msgstr "1 GB"
+
+#: ui/settings.slint:2376
+msgid "10 ГБ"
+msgstr "10 GB"
+
+#: ui/settings.slint:2376
+msgid "2 ГБ"
+msgstr "2 GB"
+
+#: ui/settings.slint:2376
+msgid "5 ГБ"
+msgstr "5 GB"
+
+#: ui/settings.slint:2390
+msgid "Путь к кешу"
+msgstr "Cache path"
+
+#: ui/settings.slint:2391
+msgid "Папка аудиокеша внутри данных приложения"
+msgstr "Audio cache folder inside the app data"
+
+#: ui/settings.slint:2403
+msgid "Сохранено офлайн"
+msgstr "Saved offline"
+
+#: ui/settings.slint:2404
+msgid "Копии, закреплённые вручную; их не удаляет очистка кеша"
+msgstr "Copies pinned manually; cache cleanup does not remove them"
+
+#: ui/settings.slint:2406
+#: app-slint/src/presenter/tools.rs:79
+msgid "{} МБ"
+msgstr "{} MB"
+
+#: ui/settings.slint:2413
+#: ui/settings.slint:2420
+msgid "Очистить временный кеш"
+msgstr "Clear temporary cache"
+
+#: ui/settings.slint:2414
+msgid "Освобождает место, файлы скачаются заново при необходимости"
+msgstr "Frees up space; files will be downloaded again when needed"
+
+#: ui/settings.slint:2414
+msgid "Удалить временные файлы? Закреплённые копии останутся."
+msgstr "Delete temporary files? Pinned copies will be kept."
+
+#: ui/settings.slint:2467
+msgid "Версия {}"
+msgstr "Version {}"
+
+#: ui/settings.slint:2472
+msgid "Музыкальный плеер для Windows"
+msgstr "Music player for Windows"
+
+#: ui/settings.slint:2481
+msgid "Обновления"
+msgstr "Updates"
+
+#: ui/settings.slint:2484
+msgid "Проверять обновления при запуске"
+msgstr "Check for updates on startup"
+
+#: ui/settings.slint:2485
+msgid "Раз за запуск ZeroDB спрашивает GitHub, вышла ли новая версия"
+msgstr "ZeroDB asks GitHub once per launch whether a new version is out"
+
+#: ui/settings.slint:2494
+msgid "Загрузка версии {} · {}%"
+msgstr "Downloading version {} · {}%"
+
+#: ui/settings.slint:2495
+msgid "Установленная версия"
+msgstr "Installed version"
+
+#: ui/settings.slint:2509
+msgid "Обновить до {}"
+msgstr "Update to {}"
+
+#: ui/settings.slint:2509
+msgid "Проверить обновления"
+msgstr "Check for updates"
+
+#: ui/settings.slint:2529
+msgid "Ссылки"
+msgstr "Links"
+
+#: ui/settings.slint:2532
+msgid "Исходный код"
+msgstr "Source code"
+
+#: ui/settings.slint:2542
+msgid "История изменений"
+msgstr "Changelog"
+
+#: ui/settings.slint:2543
+msgid "Что менялось в каждой версии"
+msgstr "What changed in each version"
+
+#: ui/settings.slint:2552
+msgid "Сообщить о проблеме"
+msgstr "Report a problem"
+
+#: ui/settings.slint:2553
+msgid "Ошибки и пожелания — в задачах на GitHub"
+msgstr "Bugs and suggestions go to GitHub issues"
+
+#: ui/settings.slint:2562
+msgid "Политика конфиденциальности"
+msgstr "Privacy Policy"
+
+#: ui/settings.slint:2563
+msgid "Какие данные хранятся и как их удалить"
+msgstr "What data is stored and how to delete it"
+
+#: ui/settings.slint:2572
+msgid "Условия использования"
+msgstr "Terms of Service"
+
+#: ui/settings.slint:2573
+msgid "Лицензия GPL-3.0 и правила облака ZeroDB"
+msgstr "GPL-3.0 license and ZeroDB cloud rules"
+
+#: ui/settings.slint:2594
+msgid "Установить сторонний адаптер?"
+msgstr "Install third-party adapter?"
+
+#: ui/settings.slint:2595
+msgid "Адаптер — стороннее ПО. Он получает доступ к сети и файлам от вашего имени; соблюдение условий сервиса — ваша ответственность.\n\nZeroDB ограничивает адаптеру память и завершает его при выходе, но не изолирует от ваших файлов и сети. Ставьте только адаптеры, которым доверяете."
+msgstr "An adapter is third-party software. It gets access to the network and files on your behalf; complying with the service's terms is your responsibility.\n\nZeroDB limits the adapter's memory and closes it on exit, but does not isolate it from your files and network. Install only adapters you trust."
+
+#: ui/settings.slint:2609
+msgid "Подключить {} через адаптер?"
+msgstr "Connect {} via adapter?"
+
+#: ui/settings.slint:2610
+msgid "Скачивание и прослушивание через сторонний адаптер нарушает условия {}. Сервис может заблокировать аккаунт.\n\nЛучше подключить отдельный аккаунт, а не основной. Вход выполняет и хранит адаптер — ZeroDB не видит данные входа."
+msgstr "Downloading and playing through a third-party adapter violates the terms of {}. The service may block the account.\n\nIt is better to connect a separate account rather than your main one. The adapter handles and stores sign-in — ZeroDB does not see login data."
+
+#: ui/settings.slint:2613
+msgid "Понимаю риски"
+msgstr "I understand the risks"
+
+#: ui/settings.slint:2625
+msgid "Подключить {}"
+msgstr "Connect {}"
+
+#: ui/settings.slint:542
+msgid "ZeroDB прочитает открытые плейлисты канала. Вход и пароль не нужны. «Понравившиеся» и закрытые плейлисты видны только при входе через браузер."
+msgstr "ZeroDB will read the channel's public playlists. No login or password needed. Liked videos and private playlists are only visible when you sign in through a browser."
+
+#: ui/settings.slint:543
+msgid "ZeroDB прочитает открытые лайки и плейлисты профиля. Вход и пароль не нужны: адаптер не получает доступ к вашему аккаунту."
+msgstr "ZeroDB reads the profile's public likes and playlists. No sign-in or password is needed: the adapter does not get access to your account."
+
+#: ui/settings.slint:549
+#: ui/settings.slint:568
+msgid "Канал YouTube (ссылка или @имя)"
+msgstr "YouTube channel (link or @handle)"
+
+#: ui/settings.slint:549
+#: ui/settings.slint:568
+msgid "Профиль SoundCloud (ссылка или имя)"
+msgstr "SoundCloud profile (link or name)"
+
+#: ui/settings.slint:584
+msgid "Через браузер…"
+msgstr "Via browser…"
+
+#: ui/settings.slint:599
+#: ui/settings.slint:1394
+#: ui/settings.slint:2037
+msgid "Подключить"
+msgstr "Connect"
+
+#: ui/settings.slint:62
+#: ui/settings.slint:77
+msgid "Обложка на фоне"
+msgstr "Cover in the background"
+
+#: ui/settings.slint:68
+msgid "Размытая обложка играющего трека за страницей"
+msgstr "Blurred cover of the playing track behind the page"
+
+#: ui/settings.slint:708
+msgid "Анимации выключены: включено «Уменьшить движение»."
+msgstr "Animations are off: “Reduce motion” is on."
+
+#: ui/settings.slint:720
+#: ui/settings.slint:1662
+msgid "Обычная"
+msgstr "Normal"
+
+#: ui/settings.slint:747
+msgid "Скорость анимации меню"
+msgstr "Menu animation speed"
+
+#: ui/settings.slint:748
+msgid "Как быстро кнопка превращается в меню. Справа — пример."
+msgstr "How fast a button turns into its menu. Example on the right."
+
+#: ui/settings.slint:762
+msgid "Показать анимацию меню"
+msgstr "Show the menu animation"
+
+#: ui/settings.slint:777
+#: ui/settings.slint:878
+#: ui/tools.slint:343
+msgid "В очередь"
+msgstr "Add to queue"
+
+#: ui/settings.slint:796
+msgid "Скорость анимации меню выбора"
+msgstr "Selection menu animation speed"
+
+#: ui/settings.slint:797
+msgid "Как быстро список вытекает из поля: сейчас это выбор устройства вывода. Справа — пример."
+msgstr "How fast the list flows out of its field: for now, the output device picker. Example on the right."
+
+#: ui/settings.slint:811
+msgid "Показать анимацию меню выбора"
+msgstr "Show the selection menu animation"
+
+#: ui/settings.slint:813
+#: ui/settings.slint:822
+#: ui/settings.slint:824
+msgid "Наушники"
+msgstr "Headphones"
+
+#: ui/settings.slint:822
+msgid "Колонки"
+msgstr "Speakers"
+
+#: ui/settings.slint:822
+msgid "Телевизор"
+msgstr "TV"
+
+#: ui/settings.slint:846
+msgid "Скорость анимации меню «…»"
+msgstr "“…” menu animation speed"
+
+#: ui/settings.slint:847
+msgid "Меню вырастает из кнопки «…» и пружинит на месте. Справа — пример."
+msgstr "The menu grows out of the “…” button and springs into place. Example on the right."
+
+#: ui/settings.slint:861
+msgid "Показать анимацию меню «…»"
+msgstr "Show the “…” menu animation"
+
+#: ui/settings.slint:90
+msgid "Прозрачность"
+msgstr "Transparency"
+
+#: ui/settings.slint:916
+#: ui/settings.slint:1831
+msgid "Устройство вывода"
+msgstr "Output device"
+
+#: ui/shell.slint:1279
 msgid "Не поверх окон"
 msgstr "Not always on top"
 
-#: ui/shell.slint:1638
+#: ui/shell.slint:1279
 msgid "Поверх окон"
 msgstr "Always on top"
 
-#: ui/shell.slint:1762
+#: ui/shell.slint:1446
 msgid "{} в очереди"
 msgstr "{} in queue"
 
-#: ui/shell.slint:1769
+#: ui/shell.slint:1457
 msgid "Очистить"
 msgstr "Clear"
 
-#: ui/shell.slint:1781
-msgid "Закрыть очередь"
-msgstr "Close queue"
-
-#: ui/shell.slint:1827
+#: ui/shell.slint:1518
+#: app-slint/src/presenter.rs:1076
 msgid "Очередь пуста"
 msgstr "Queue is empty"
 
-#: ui/shell.slint:330
-msgid "ФОНОТЕКА"
-msgstr "LIBRARY"
+#: ui/shell.slint:168
+msgid "Громкость"
+msgstr "Volume"
 
-#: ui/shell.slint:412
-#: ui/stats.slint:39
-msgid "Статистика"
-msgstr "Statistics"
-
-#: ui/shell.slint:424
-msgid "ЗАКРЕПЛЁННОЕ"
-msgstr "PINNED"
-
-#: ui/shell.slint:506
-msgid "НЕДАВНИЕ"
-msgstr "RECENT"
-
-#: ui/shell.slint:649
-msgid "Пауза"
-msgstr "Pause"
-
-#: ui/shell.slint:801
+#: ui/shell.slint:224
 msgid "Громкость, проценты"
 msgstr "Volume percentage"
 
-#: ui/smart.slint:109
-#: ui/smart.slint:188
-#: ui/theme.slint:280
+#: ui/shell.slint:264
+msgid "Устройства и комнаты"
+msgstr "Devices and rooms"
+
+#: ui/shell.slint:634
+msgid "{} · взять другую копию"
+msgstr "{} · pick another copy"
+
+#: ui/shell.slint:677
+msgid "Отменить ожидание"
+msgstr "Cancel waiting"
+
+#: ui/smart.slint:113
+#: ui/smart.slint:193
+#: ui/theme.slint:359
 msgid "{n} трек"
 msgid_plural "{n} треков"
 msgstr[0] "{n} track"
 msgstr[1] "{n} tracks"
 
-#: ui/smart.slint:134
+#: ui/smart.slint:139
 msgid "Умные плейлисты"
 msgstr "Smart playlists"
 
-#: ui/smart.slint:142
+#: ui/smart.slint:147
 msgid "треки подбираются по правилам и обновляются при каждом открытии"
 msgstr "tracks are picked by rules and refreshed each time it opens"
 
-#: ui/smart.slint:150
+#: ui/smart.slint:155
 msgid "Создать умный плейлист"
 msgstr "Create smart playlist"
 
-#: ui/smart.slint:231
+#: ui/smart.slint:236
 msgid "Изменить"
 msgstr "Edit"
 
-#: ui/smart.slint:246
+#: ui/smart.slint:251
 msgid "Удалить плейлист? Правила пропадут."
 msgstr "Delete playlist? Its rules will be lost."
 
-#: ui/smart.slint:276
+#: ui/smart.slint:285
 msgid "Пока нет треков, подходящих под правила"
 msgstr "No tracks match the rules yet"
 
-#: ui/smart.slint:349
+#: ui/smart.slint:366
 msgid "Треки подбираются заново при каждом открытии плейлиста."
 msgstr "Tracks are picked again each time the playlist opens."
 
-#: ui/smart.slint:364
-#: app-slint/src/presenter/playlists.rs:973
+#: ui/smart.slint:381
+#: app-slint/src/presenter/playlists.rs:1161
 msgid "Совпадение"
 msgstr "Match"
 
-#: ui/smart.slint:370
+#: ui/smart.slint:387
 msgid "Все правила"
 msgstr "All rules"
 
-#: ui/smart.slint:377
+#: ui/smart.slint:394
 msgid "Любое правило"
 msgstr "Any rule"
 
-#: ui/smart.slint:386
+#: ui/smart.slint:403
 msgid "Правила"
 msgstr "Rules"
 
-#: ui/smart.slint:428
+#: ui/smart.slint:470
 msgid "Значение правила"
 msgstr "Rule value"
 
-#: ui/smart.slint:434
-msgid "до"
-msgstr "to"
-
-#: ui/smart.slint:456
+#: ui/smart.slint:498
 msgid "Конец диапазона"
 msgstr "Range end"
 
-#: ui/smart.slint:462
+#: ui/smart.slint:504
 msgid "Убрать правило"
 msgstr "Remove rule"
 
-#: ui/smart.slint:469
+#: ui/smart.slint:517
 msgid "+ Правило"
 msgstr "+ Rule"
 
-#: ui/smart.slint:492
+#: ui/smart.slint:546
 msgid "Порядок"
 msgstr "Order"
 
-#: ui/smart.slint:509
+#: ui/smart.slint:563
 msgid "Ограничение"
 msgstr "Limit"
 
-#: ui/smart.slint:510
+#: ui/smart.slint:564
 msgid "без ограничения"
 msgstr "no limit"
 
-#: ui/stats.slint:128
+#: ui/stats.slint:100
+msgid "Время прослушивания"
+msgstr "Listening time"
+
+#: ui/stats.slint:135
 msgid "Прослушиваний"
 msgstr "Plays"
 
-#: ui/stats.slint:160
-msgid "Последние 7 дней"
-msgstr "Last 7 days"
-
-#: ui/stats.slint:232
+#: ui/stats.slint:239
 msgid "Топ треков"
 msgstr "Top tracks"
 
-#: ui/stats.slint:246
+#: ui/stats.slint:253
 msgid "Топ исполнителей"
 msgstr "Top artists"
 
-#: ui/stats.slint:40
+#: ui/stats.slint:312
+#: ui/stats.slint:361
+#: app-slint/src/presenter/history.rs:423
+msgid "{n} прослушивание"
+msgid_plural "{n} прослушиваний"
+msgstr[0] "{n} play"
+msgstr[1] "{n} plays"
+
+#: ui/stats.slint:41
 msgid "Прослушивания от 30 секунд"
 msgstr "Plays of 30 seconds or more"
 
-#: ui/stats.slint:51
-msgid "Всё время"
-msgstr "All time"
-
-#: ui/stats.slint:51
-#: ui/tools.slint:154
+#: ui/stats.slint:52
+#: ui/tools.slint:194
 #: app-slint/src/presenter/smart.rs:56
 msgid "Год"
 msgstr "Year"
 
-#: ui/stats.slint:51
+#: ui/stats.slint:52
 msgid "Месяц"
 msgstr "Month"
 
-#: ui/stats.slint:51
+#: ui/stats.slint:52
 msgid "Неделя"
 msgstr "Week"
 
-#: ui/stats.slint:65
+#: ui/stats.slint:71
 msgid "Пока нечего показать — послушайте что-нибудь"
 msgstr "Nothing to show yet — listen to something"
 
-#: ui/stats.slint:66
+#: ui/stats.slint:72
 msgid "В статистику попадают прослушивания от 30 секунд"
 msgstr "Plays of 30 seconds or more count toward statistics"
 
-#: ui/stats.slint:93
-msgid "Время прослушивания"
-msgstr "Listening time"
-
-#: ui/theme.slint:284
-#: app-slint/src/presenter.rs:2994
+#: ui/theme.slint:363
+#: app-slint/src/presenter.rs:3586
 msgid "{n} альбом"
 msgid_plural "{n} альбомов"
 msgstr[0] "{n} album"
 msgstr[1] "{n} albums"
 
-#: ui/theme.slint:288
+#: ui/theme.slint:367
 msgid "{n} исполнитель"
 msgid_plural "{n} исполнителей"
 msgstr[0] "{n} artist"
 msgstr[1] "{n} artists"
 
-#: ui/tools.slint:125
+#: ui/tools.slint:165
 msgid "Не менять"
 msgstr "Leave unchanged"
 
-#: ui/tools.slint:133
+#: ui/tools.slint:173
 msgid "Теги трека"
 msgstr "Track tags"
 
-#: ui/tools.slint:133
+#: ui/tools.slint:173
 msgid "Теги: {n} трек"
 msgid_plural "Теги: {n} треков"
 msgstr[0] "Tags: {n} track"
 msgstr[1] "Tags: {n} tracks"
 
-#: ui/tools.slint:141
+#: ui/tools.slint:181
 msgid "Поля, которые совпадают у всех треков, заполнены. Пустое поле не меняется."
 msgstr "Fields that match across all tracks are filled in. An empty field is left unchanged."
 
-#: ui/tools.slint:142
+#: ui/tools.slint:182
 msgid "Изменения записываются в сам файл."
 msgstr "Changes are written to the file itself."
 
-#: ui/tools.slint:151
+#: ui/tools.slint:191
 msgid "Исполнитель альбома"
 msgstr "Album artist"
 
-#: ui/tools.slint:155
+#: ui/tools.slint:195
 msgid "Номер"
 msgstr "Number"
 
-#: ui/tools.slint:157
+#: ui/tools.slint:197
 msgid "Жанр"
 msgstr "Genre"
 
-#: ui/tools.slint:163
+#: ui/tools.slint:203
 msgid "Обложка"
 msgstr "Cover"
 
-#: ui/tools.slint:169
+#: ui/tools.slint:209
 msgid "Выбрать картинку…"
 msgstr "Choose image…"
 
-#: ui/tools.slint:169
+#: ui/tools.slint:209
 msgid "Другая картинка…"
 msgstr "Different image…"
 
-#: ui/tools.slint:176
+#: ui/tools.slint:216
 msgid "не меняется"
 msgstr "unchanged"
 
-#: ui/tools.slint:200
-#: app-slint/src/presenter/tools.rs:335
+#: ui/tools.slint:235
+#: app-slint/src/presenter/tools.rs:365
 msgid "Сохраняем…"
 msgstr "Saving…"
 
-#: ui/tools.slint:221
+#: ui/tools.slint:256
 msgid "Свой текст песни"
 msgstr "Custom lyrics"
 
-#: ui/tools.slint:228
+#: ui/tools.slint:263
 msgid "Строки с метками времени вида [01:23.45] станут синхронными. Остальной текст показывается как есть."
 msgstr "Lines with timestamps like [01:23.45] become synced. Other text is shown as is."
 
-#: ui/tools.slint:238
+#: ui/tools.slint:273
 msgid "Вставьте текст песни"
 msgstr "Paste lyrics"
 
-#: ui/tools.slint:285
+#: ui/tools.slint:320
 msgid "Можно сразу послушать или добавить папки в фонотеку — тогда за ними будет следить ZeroDB."
 msgstr "You can listen right away or add folders to the library — ZeroDB will then watch them."
 
-#: ui/tools.slint:286
+#: ui/tools.slint:321
 msgid "Файлы вне фонотеки играют без добавления в неё."
 msgstr "Files outside the library play without being added to it."
 
-#: ui/tools.slint:302
+#: ui/tools.slint:337
 msgid "В фонотеку"
 msgstr "Add to library"
 
-#: ui/tools.slint:308
-msgid "В очередь"
-msgstr "Add to queue"
-
-#: ui/tools.slint:344
+#: ui/tools.slint:379
 msgid "Добавить в «Избранное»?"
 msgstr "Add to Favorites?"
 
-#: ui/tools.slint:363
+#: ui/tools.slint:398
 msgid "Не надо"
 msgstr "No thanks"
 
-#: ui/tools.slint:369
+#: ui/tools.slint:404
 msgid "Добавить"
 msgstr "Add"
 
-#: ui/tools.slint:418
-#: app-slint/src/presenter.rs:1582
+#: ui/tools.slint:453
+#: app-slint/src/presenter.rs:1927
 msgid "Проверяем…"
 msgstr "Checking…"
 
-#: ui/tools.slint:424
+#: ui/tools.slint:459
 msgid "Проверить заново"
 msgstr "Check again"
 
-#: ui/tools.slint:438
+#: ui/tools.slint:477
 msgid "Дубликатов и нечитаемых файлов не найдено."
 msgstr "No duplicates or unreadable files found."
 
-#: ui/tools.slint:520
+#: ui/tools.slint:572
 msgid "Показать в папке"
 msgstr "Show in folder"
 
-#: ui/tools.slint:530
-#: ui/tools.slint:550
+#: ui/tools.slint:582
+#: ui/tools.slint:602
 msgid "В корзину"
 msgstr "Move to Recycle Bin"
 
-#: ui/tools.slint:539
+#: ui/tools.slint:591
 msgid "Отправить файл в корзину?"
 msgstr "Move file to Recycle Bin?"
 
-#: ui/tray.slint:196
+#: ui/tray.slint:198
 msgid "Ещё"
 msgstr "More"
 
-#: ui/tray.slint:222
+#: ui/tray.slint:224
 msgid "Перемешивание включено"
 msgstr "Shuffle on"
 
-#: ui/tray.slint:265
+#: ui/tray.slint:267
 msgid "Повтор всего"
 msgstr "Repeat all"
 
-#: ui/tray.slint:265
+#: ui/tray.slint:267
 msgid "Повтор выключен"
 msgstr "Repeat off"
 
-#: ui/tray.slint:265
+#: ui/tray.slint:267
 msgid "Повтор трека"
 msgstr "Repeat one"
 
-#: ui/tray.slint:46
-msgid "ZeroDB — плеер"
-msgstr "ZeroDB — player"
-
-#: ui/tray.slint:461
+#: ui/tray.slint:463
 msgid "Открыть ZeroDB"
 msgstr "Open ZeroDB"
 
-#: ui/tray.slint:469
+#: ui/tray.slint:471
 msgid "Выкл. звук"
 msgstr "Mute"
+
+#: ui/tray.slint:479
+msgid "Выйти"
+msgstr "Quit"
+
+#: ui/tray.slint:48
+msgid "ZeroDB — плеер"
+msgstr "ZeroDB — player"
+
+#: ui/wave.slint:121
+msgid "Включить «Мою волну»"
+msgstr "Play My wave"
+
+#: ui/wave.slint:121
+msgid "Подбираю музыку…"
+msgstr "Finding music…"
+
+#: ui/wave.slint:359
+#: ui/wave.slint:386
+#: ui/wave.slint:572
+msgid "Моя волна"
+msgstr "My wave"
+
+#: ui/wave.slint:405
+msgid "Настроить"
+msgstr "Tune"
+
+#: ui/wave.slint:417
+msgid "Настроить «Мою волну»"
+msgstr "Tune My wave"
+
+#: ui/wave.slint:595
+msgid "Занятие"
+msgstr "Activity"
+
+#: ui/wave.slint:604
+msgid "Знакомство"
+msgstr "Familiarity"
+
+#: ui/wave.slint:614
+msgid "Настроение"
+msgstr "Mood"
+
+#: ui/wave.slint:627
+msgid "Дизлайки забыты"
+msgstr "Dislikes forgotten"
+
+#: ui/wave.slint:627
+msgid "Забыть дизлайки ({})"
+msgstr "Forget dislikes ({})"
+
+#: ui/wave.slint:636
+msgid "Включить волну"
+msgstr "Play the wave"
+
+#: ui/wave.slint:74
+msgid "Не нравится"
+msgstr "Dislike"

@@ -35,7 +35,6 @@ pub(super) enum ImportMsg {
 }
 
 pub(super) struct MatchedImport {
-    name: String,
     parsed: ParsedPlaylist,
     keys: Vec<String>,
     results: Vec<LineMatch>,
@@ -45,6 +44,16 @@ pub(super) struct MatchedImport {
 pub(super) struct ImportJob {
     id: ImportJobId,
     cancel: Arc<AtomicBool>,
+    /// Просмотр, в который встанут строки файла (создаётся после разбора).
+    playlist: Option<PlaylistId>,
+}
+
+/// Идущая загрузка плейлиста сервиса в просмотр.
+pub(super) struct AdapterLoad {
+    adapter_id: String,
+    service: String,
+    id_or_url: String,
+    playlist: PlaylistId,
 }
 
 /// Состояние плейлистов в ядре.
@@ -63,6 +72,10 @@ pub(super) struct PlaylistState {
     pub(super) download: Option<PlaylistDownload>,
     /// Плейлист, из которого собрана текущая очередь (сбрасывается при любой другой смене очереди).
     pub(super) context: Option<PlaylistContext>,
+    /// Открытый просмотр, ещё не добавленный в фонотеку (один: новый заменяет прежний).
+    preview: Option<PlaylistId>,
+    /// Загрузки плейлистов сервисов в просмотры.
+    adapter_loads: Vec<AdapterLoad>,
 }
 
 /// Очередь собрана из плейлиста: вхождение очереди → элемент плейлиста.
@@ -80,9 +93,13 @@ fn resume_key(id: PlaylistId) -> String {
 pub(super) struct PlaylistDownload {
     pub(super) playlist_id: PlaylistId,
     pub(super) waiting: HashSet<CandidateId>,
+    /// Загрузки, начатые не «Скачать всё» (или нужные и без него): его отмена их не прерывает.
+    pub(super) foreign: HashSet<CandidateId>,
     pub(super) total: u32,
     pub(super) done: u32,
     pub(super) failed: u32,
+    /// Идёт постановка в «Скачать всё»: прогресс не публикуется до конца цикла (`download_all`).
+    pub(super) filling: bool,
 }
 
 /// Обновление метаданных плейлиста: в работе одновременно до `REFRESH_IN_FLIGHT` записей;
@@ -216,6 +233,9 @@ impl Core {
             P::CancelImport { job_id } => {
                 if let Some(job) = self.playlists.job.take_if(|j| j.id == job_id) {
                     job.cancel.store(true, Ordering::Relaxed);
+                    if let Some(p) = job.playlist {
+                        self.discard_preview(p);
+                    }
                     self.emit_playlist(PlaylistEvent::ImportFailed { job_id, message: tr("Импорт отменён") });
                 }
             }
@@ -232,6 +252,104 @@ impl Core {
             P::RefreshMetadata { playlist_id } => self.start_playlist_refresh(playlist_id),
             P::DownloadAll { playlist_id } => self.download_all(playlist_id),
             P::AddToFavorites { playlist_id } => self.add_playlist_to_favorites(playlist_id),
+            P::KeepPreview { playlist_id } => self.keep_preview(playlist_id),
+            P::DiscardPreview { playlist_id } => self.discard_preview(playlist_id),
+        }
+    }
+
+    // ------------------------------------------------------------------ просмотр
+
+    /// Новый просмотр (прежний, если не добавлен, удаляется). UI получает `PreviewOpened`.
+    fn open_preview(&mut self, name: &str, format: Option<PlaylistImportFormat>) -> Option<PlaylistId> {
+        if let Some(old) = self.playlists.preview {
+            self.discard_preview(old);
+        }
+        match self.db.create_preview_playlist(&clean_name(name), PlaylistKind::Imported, format) {
+            Ok(id) => {
+                self.playlists.preview = Some(id);
+                self.emit_playlist(PlaylistEvent::PreviewOpened { playlist_id: id });
+                Some(id)
+            }
+            Err(e) => {
+                self.error(trf("Плейлист не открыт: {}", &[&e]));
+                None
+            }
+        }
+    }
+
+    /// Просмотр для плейлиста сервиса; треки придут в `finish_adapter_import`.
+    pub(super) fn open_adapter_preview(&mut self, adapter_id: &str, service: &str, id_or_url: &str, title: &str) -> Option<PlaylistId> {
+        let name = if title.trim().is_empty() { format!("Из {}", self.adapters.service_title(adapter_id, service)) } else { title.to_owned() };
+        let id = self.open_preview(&name, None)?;
+        self.playlists.adapter_loads.push(AdapterLoad {
+            adapter_id: adapter_id.to_owned(),
+            service: service.to_owned(),
+            id_or_url: id_or_url.to_owned(),
+            playlist: id,
+        });
+        Some(id)
+    }
+
+    /// Плейлист, ждущий ответа сервиса (запрос снимается); `None` — просмотр уже закрыли.
+    pub(super) fn take_adapter_load(&mut self, adapter_id: &str, service: &str, id_or_url: &str) -> Option<PlaylistId> {
+        let at = self
+            .playlists
+            .adapter_loads
+            .iter()
+            .position(|l| l.adapter_id == adapter_id && l.service == service && l.id_or_url == id_or_url)?;
+        Some(self.playlists.adapter_loads.remove(at).playlist)
+    }
+
+    /// «Добавить в фонотеку».
+    fn keep_preview(&mut self, id: PlaylistId) {
+        match self.db.keep_preview_playlist(id) {
+            Ok(true) => {
+                if self.playlists.preview == Some(id) {
+                    self.playlists.preview = None;
+                }
+                self.emit_playlist(PlaylistEvent::Created { playlist_id: id });
+                self.playlist_changed(id);
+            }
+            Ok(false) => {}
+            Err(e) => self.error(trf("Плейлист не добавлен: {}", &[&e])),
+        }
+    }
+
+    /// Ушли с просмотра: удалить его и отменить его загрузку. Добавленный плейлист не трогается.
+    pub(super) fn discard_preview(&mut self, id: PlaylistId) {
+        if self.playlists.preview == Some(id) {
+            self.playlists.preview = None;
+        }
+        let adapters = &mut self.adapters;
+        self.playlists.adapter_loads.retain(|l| {
+            if l.playlist == id {
+                adapters.cancel_playlist(&l.adapter_id, &l.service, &l.id_or_url);
+            }
+            l.playlist != id
+        });
+        if let Some(job) = self.playlists.job.take_if(|j| j.playlist == Some(id)) {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+        match self.db.delete_preview_playlist(id) {
+            Ok(true) => {
+                if self.playlists.open == Some(id) {
+                    self.playlists.open = None;
+                }
+                if self.playlists.context.as_ref().is_some_and(|c| c.playlist_id == id) {
+                    self.playlists.context = None;
+                }
+            }
+            Ok(false) => {}
+            Err(e) => log::warn!("просмотр плейлиста не удалён: {e}"),
+        }
+    }
+
+    /// Просмотры, оставшиеся с прошлого запуска (программу закрыли, не уйдя с них).
+    pub(super) fn drop_stale_previews(&mut self) {
+        for id in self.db.preview_playlist_ids().unwrap_or_default() {
+            if let Err(e) = self.db.delete_preview_playlist(id) {
+                log::warn!("старый просмотр плейлиста не удалён: {e}");
+            }
         }
     }
 
@@ -269,7 +387,13 @@ impl Core {
         // Повторное нажатие во время загрузки — отмена.
         if let Some(d) = self.playlists.download.take() {
             for c in &d.waiting {
-                self.bulk_pending.remove(c);
+                if let Some(cancel) = self.bulk_pending.remove(c) {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+                // Трек запущен отдельно или его ждёт плеер: загрузка остаётся.
+                if d.foreign.contains(c) || self.pending.is_some_and(|p| p.candidate_id == *c) {
+                    continue;
+                }
                 if let Some(id) = self.downloads.transfer_for(*c)
                     && self.downloads.row(*c).is_some_and(|r| is_in_flight(r.phase))
                 {
@@ -293,8 +417,17 @@ impl Core {
             Err(e) => return self.error(trf("Плейлист не прочитан: {}", &[&e])),
         };
         let (mut queued, mut already) = (0u32, 0u32);
-        let mut waiting = HashSet::new();
         let mut downloaded = Vec::new();
+        // Состояние существует до цикла: синхронная замена копии (`substitute`) меняет `waiting` сразу.
+        self.playlists.download = Some(PlaylistDownload {
+            playlist_id,
+            waiting: HashSet::new(),
+            foreign: HashSet::new(),
+            total: 0,
+            done: 0,
+            failed: 0,
+            filling: true,
+        });
         for t in &tracks {
             let Some(candidate) = t.candidate_id else { continue };
             if t.badge == AvailabilityBadge::MetadataOnly {
@@ -310,40 +443,63 @@ impl Core {
                 downloaded.push(candidate);
                 continue;
             }
-            if waiting.contains(&candidate) {
+            if self.playlist_download_wants(candidate) {
                 continue;
             }
             if self.downloads.row(candidate).is_some_and(|r| is_in_flight(r.phase)) {
                 queued += 1;
-                waiting.insert(candidate);
+                self.playlist_download_add(candidate);
+                if let Some(d) = self.playlists.download.as_mut() {
+                    d.foreign.insert(candidate);
+                }
                 continue;
             }
             // Ссылку спрашивает фоновый поток: адаптер может отвечать минутами на трек.
+            // Копию ставим в ожидание до запроса: если замена подставится синхронно, она заменит её в `waiting`.
+            self.playlist_download_add(candidate);
             if self.queue_pinned_download(candidate, t.recording_id) {
                 queued += 1;
-                waiting.insert(candidate);
+            } else {
+                self.playlist_download_remove(candidate);
             }
         }
         self.emit_playlist(PlaylistEvent::DownloadAllQueued { playlist_id, queued, already });
+        let Some(d) = self.playlists.download.as_mut() else { return };
+        d.filling = false;
+        d.total = queued;
         // Загрузка могла закончиться прямо здесь (подменённый резолвер в тестах).
-        let finished: Vec<CandidateId> = waiting.iter().copied().filter(|c| self.downloads.is_cached(*c)).collect();
+        let finished: Vec<CandidateId> = d.waiting.iter().copied().filter(|c| self.downloads.is_cached(*c)).collect();
         for c in &finished {
-            waiting.remove(c);
+            d.waiting.remove(c);
+            d.done += 1;
         }
         downloaded.extend(finished);
-        let done = queued - waiting.len() as u32;
-        let running = !waiting.is_empty();
-        self.emit_playlist(PlaylistEvent::DownloadProgress {
+        let running = !d.waiting.is_empty();
+        let event = PlaylistEvent::DownloadProgress {
             playlist_id,
-            done,
-            failed: 0,
+            done: d.done,
+            failed: d.failed,
             total: queued,
             running,
             downloaded,
-        });
-        if running {
-            self.playlists.download =
-                Some(PlaylistDownload { playlist_id, waiting, total: queued, done, failed: 0 });
+        };
+        if !running {
+            self.playlists.download = None;
+        }
+        self.emit_playlist(event);
+    }
+
+    /// Добавить копию в ожидание «Скачать всё».
+    fn playlist_download_add(&mut self, candidate: CandidateId) {
+        if let Some(d) = self.playlists.download.as_mut() {
+            d.waiting.insert(candidate);
+        }
+    }
+
+    /// Убрать копию из ожидания «Скачать всё» (постановка не удалась).
+    fn playlist_download_remove(&mut self, candidate: CandidateId) {
+        if let Some(d) = self.playlists.download.as_mut() {
+            d.waiting.remove(&candidate);
         }
     }
 
@@ -364,7 +520,7 @@ impl Core {
                 d.failed += 1;
             }
         }
-        if d.done == before {
+        if d.done == before || d.filling {
             return;
         }
         let running = !d.waiting.is_empty();
@@ -573,7 +729,12 @@ impl Core {
         if items.is_empty() {
             return;
         }
-        if let Err(e) = self.db.add_playlist_items(id, &items) {
+        let added = if self.ui_prefs.playlist_add_top {
+            self.db.add_playlist_items_front(id, &items)
+        } else {
+            self.db.add_playlist_items(id, &items)
+        };
+        if let Err(e) = added {
             self.error(trf("Треки не добавлены в плейлист: {}", &[&e]));
         }
     }
@@ -661,7 +822,7 @@ impl Core {
         self.playlists.next_job += 1;
         let job = ImportJobId(self.playlists.next_job);
         let cancel = Arc::new(AtomicBool::new(false));
-        self.playlists.job = Some(ImportJob { id: job, cancel: cancel.clone() });
+        self.playlists.job = Some(ImportJob { id: job, cancel: cancel.clone(), playlist: None });
         let tx = self.self_tx.clone();
         let spawned = thread::Builder::new().name("playlist-parse".into()).spawn(move || {
             let msg = match playlist_io::parse_file(std::path::Path::new(&path)) {
@@ -708,9 +869,10 @@ impl Core {
                 }
             }
             ImportMsg::Matched { job, data } => {
-                if self.is_current_job(job) {
-                    self.playlists.job = None;
-                    self.finish_import(job, *data);
+                if self.is_current_job(job)
+                    && let Some(playlist) = self.playlists.job.take().and_then(|j| j.playlist)
+                {
+                    self.finish_import(job, playlist, *data);
                 }
             }
         }
@@ -719,6 +881,14 @@ impl Core {
     fn begin_matching(&mut self, job: ImportJobId, path: String, name: Option<String>, parsed: ParsedPlaylist) {
         let total = parsed.lines.len() as u32;
         let name = clean_name(name.as_deref().or(parsed.name.as_deref()).unwrap_or(""));
+        // экран плейлиста открывается сразу, строки встанут после сопоставления
+        let Some(playlist) = self.open_preview(&name, Some(parsed.format)) else {
+            self.playlists.job = None;
+            return self.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message: tr("Плейлист не открыт") });
+        };
+        if let Some(j) = self.playlists.job.as_mut() {
+            j.playlist = Some(playlist);
+        }
         self.emit_playlist(PlaylistEvent::ImportStarted { job_id: job, path, total });
         let keys: Vec<String> = parsed.lines.iter().map(playlist_io::source_key).collect();
         let snapshot = (|| -> storage::Result<_> {
@@ -748,7 +918,7 @@ impl Core {
             let Some(results) = match_all(&index, &parsed.lines, &keys, &existing, &cancel, &mut on_progress) else {
                 return;
             };
-            let data = Box::new(MatchedImport { name, parsed, keys, results });
+            let data = Box::new(MatchedImport { parsed, keys, results });
             let _ = tx.send(Msg::Import(ImportMsg::Matched { job, data }));
         });
         if let Err(e) = spawned {
@@ -757,14 +927,11 @@ impl Core {
         }
     }
 
-    fn finish_import(&mut self, job: ImportJobId, data: MatchedImport) {
-        let MatchedImport { name, parsed, keys, results } = data;
-        let fail = |core: &Self, e: storage::StorageError| {
+    fn finish_import(&mut self, job: ImportJobId, playlist_id: PlaylistId, data: MatchedImport) {
+        let MatchedImport { parsed, keys, results } = data;
+        let fail = |core: &mut Self, e: storage::StorageError| {
+            core.discard_preview(playlist_id);
             core.emit_playlist(PlaylistEvent::ImportFailed { job_id: job, message: trf("Плейлист не сохранён: {}", &[&e]) });
-        };
-        let playlist_id = match self.db.create_playlist(&name, PlaylistKind::Imported, Some(parsed.format)) {
-            Ok(id) => id,
-            Err(e) => return fail(self, e),
         };
         // Одинаковые строки файла (один ключ) делят одну запись «только метаданные».
         let mut placeholders: HashMap<&str, RecordingId> = HashMap::new();
@@ -806,12 +973,11 @@ impl Core {
             });
         }
         if let Err(e) = self.db.add_playlist_items(playlist_id, &items) {
-            let _ = self.db.delete_playlist(playlist_id);
             return fail(self, e);
         }
         let report = self.import_report_with_skipped(playlist_id, parsed.skipped);
-        self.send_playlists();
-        self.emit_playlist(PlaylistEvent::Created { playlist_id });
+        // просмотр: в фонотеку попадёт по «Добавить в фонотеку»
+        self.playlist_changed(playlist_id);
         match report {
             Some(report) => self.emit_playlist(PlaylistEvent::ImportFinished { job_id: job, report }),
             None => self.emit_playlist(PlaylistEvent::ImportFailed {
@@ -841,7 +1007,8 @@ impl Core {
 
     fn import_report_with_skipped(&self, id: PlaylistId, skipped: u32) -> Option<ImportReport> {
         let playlist = self.db.playlist_row(id).ok().flatten()?;
-        let format = playlist.import_format?;
+        // У ручного плейлиста файла не было: отчёт нужен ему, чтобы выбрать копию для строки («Найти»).
+        let format = playlist.import_format.unwrap_or(PlaylistImportFormat::Csv);
         let records = self.db.playlist_item_records(id).ok()?;
         let tracks: HashMap<PlaylistItemId, PlaylistTrackRow> =
             self.db.playlist_tracks(id).ok()?.into_iter().map(|t| (t.item_id, t)).collect();
@@ -892,19 +1059,24 @@ impl Core {
 
     // ------------------------------------------------------------------ решения пользователя
 
-    /// Строка импорта и её ключ; `None` (с сообщением) — строка не из импорта.
-    fn imported_item(&self, item_id: PlaylistItemId) -> Option<(storage::PlaylistItemRecord, String)> {
-        let record = match self.db.playlist_item(item_id) {
-            Ok(Some(r)) => r,
+    /// Строка плейлиста; `None` (с сообщением) — её уже нет.
+    fn item_record(&self, item_id: PlaylistItemId) -> Option<storage::PlaylistItemRecord> {
+        match self.db.playlist_item(item_id) {
+            Ok(Some(r)) => Some(r),
             Ok(None) => {
                 self.error(tr("Строка плейлиста не найдена"));
-                return None;
+                None
             }
             Err(e) => {
                 self.error(trf("Строка плейлиста не прочитана: {}", &[&e]));
-                return None;
+                None
             }
-        };
+        }
+    }
+
+    /// Строка импорта и её ключ; `None` (с сообщением) — строка не из импорта.
+    fn imported_item(&self, item_id: PlaylistItemId) -> Option<(storage::PlaylistItemRecord, String)> {
+        let record = self.item_record(item_id)?;
         let Some(key) = record.source_key.clone() else {
             self.error(tr("Строка добавлена вручную: сопоставлять нечего"));
             return None;
@@ -972,11 +1144,13 @@ impl Core {
     }
 
     fn choose_match(&mut self, item_id: PlaylistItemId, recording: RecordingId, candidate: Option<CandidateId>) {
-        let Some((_, key)) = self.imported_item(item_id) else { return };
+        let Some(record) = self.item_record(item_id) else { return };
         let Some((recording_id, candidate_id)) = self.promote_for_queue(recording, candidate) else { return };
         if let Err(e) = self.db.set_playlist_item_recording(item_id, recording_id, candidate_id) {
             return self.error(trf("Решение не сохранено: {}", &[&e]));
         }
+        // Строка не из файла (добавлена вручную, пришла с телефона): сопоставление запоминать не для чего.
+        let Some(key) = record.source_key else { return self.emit_report_row(item_id) };
         let mapping =
             TrackMapping { source_key: key, recording_id, confidence: 1.0, method: MatchMethod::Manual, verified_by_user: true };
         if self.save_user_mapping(mapping) {
@@ -986,18 +1160,24 @@ impl Core {
 
     /// Варианты для строки: обычный единый поиск по «исполнитель название», выдача уходит в `MatchOptions`.
     fn find_matches(&mut self, item_id: PlaylistItemId) {
-        let Some((record, _)) = self.imported_item(item_id) else { return };
-        let line = raw_to_line(record.raw_import_ref.as_deref());
+        let Some(record) = self.item_record(item_id) else { return };
+        let (title, artist) = if record.source_key.is_some() {
+            let line = raw_to_line(record.raw_import_ref.as_deref());
+            (line.title, line.artist)
+        } else {
+            let meta = self.db.recording_meta(record.recording_id).ok().flatten();
+            meta.map(|m| (m.title, m.artist)).unwrap_or_default()
+        };
         // Без «(Radio Edit)», «[Live]» и т.п.: поиск фонотеки требует все слова запроса, а другая
         // версия трека — как раз то, что пользователь ищет здесь.
-        let query = format!("{} {}", first_artist(&line.artist), base_title(&line.title)).trim().to_string();
+        let query = format!("{} {}", first_artist(&artist), base_title(&title)).trim().to_string();
         if query.is_empty() {
             return self.emit_playlist(PlaylistEvent::MatchOptions { item_id, rows: Vec::new(), done: true });
         }
         self.playlists.next_search += 1;
         let request_id = SearchRequestId(MATCH_SEARCH_BASE + self.playlists.next_search);
         self.playlists.match_search = Some((request_id, item_id));
-        let events = self.remote.start_search(&self.db, request_id, &query, None, false);
+        let events = self.remote.start_match_search(&self.db, request_id, &query);
         self.emit_all(events);
     }
 
@@ -1016,12 +1196,35 @@ impl Core {
     }
 }
 
+/// Строка не из файла (добавлена вручную, пришла синхронизацией): описание берётся из самой записи,
+/// без копии она «не найдена», с копией — выбрана пользователем (доступна «Другая копия»).
+fn manual_report_row(record: &storage::PlaylistItemRecord, track: &PlaylistTrackRow) -> Option<ImportReportRow> {
+    let line = ImportedTrackLine {
+        line_no: record.position + 1,
+        title: track.title.clone(),
+        artist: track.artist.clone(),
+        album: track.album.clone(),
+        duration_ms: track.duration_ms,
+        isrc: None,
+        path: None,
+        url: None,
+    };
+    let (status, method, confidence, matched) = if track.candidate_id.is_some() {
+        (MatchStatus::Confirmed, MatchMethod::Manual, 1.0, Some(track.clone()))
+    } else {
+        (MatchStatus::NotFound, MatchMethod::None, 0.0, None)
+    };
+    Some(ImportReportRow { item_id: record.item_id, line, status, method, confidence, matched })
+}
+
 fn report_row(
     record: &storage::PlaylistItemRecord,
     mappings: &HashMap<String, TrackMapping>,
     tracks: &HashMap<PlaylistItemId, PlaylistTrackRow>,
 ) -> Option<ImportReportRow> {
-    let key = record.source_key.as_ref()?;
+    let Some(key) = record.source_key.as_ref() else {
+        return manual_report_row(record, tracks.get(&record.item_id)?);
+    };
     let line = raw_to_line(record.raw_import_ref.as_deref());
     let (status, method, confidence) = match mappings.get(key) {
         // Строка связана не с той записью, на которую указывает сопоставление (например, выбрана

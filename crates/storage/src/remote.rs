@@ -2,6 +2,8 @@
 //! Временные записи поиска живут в памяти ядра (`crates/core/src/remote_search.rs`); в БД они
 //! попадают только при «продвижении» — постановке в очередь, в избранное или загрузке.
 
+use std::collections::HashMap;
+
 use core_model::{CandidateId, RecordingId};
 use rusqlite::{OptionalExtension, params};
 
@@ -138,12 +140,64 @@ impl Db {
             .optional()?)
     }
 
+    /// Кандидаты по списку id одной пачкой (строки очереди). Отсутствующих в ответе нет.
+    pub fn candidate_rows_by_ids(&self, ids: &[CandidateId]) -> Result<HashMap<CandidateId, CandidateRow>> {
+        let mut out = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(crate::ID_CHUNK) {
+            // Только целые числа: подстановка в `IN (...)` безопасна.
+            let list = chunk.iter().map(|c| c.0.to_string()).collect::<Vec<_>>().join(",");
+            let sql = format!("{CANDIDATE_SELECT} WHERE c.id IN ({list})");
+            let mut stmt = self.conn.prepare(&sql)?;
+            for row in stmt.query_map([], row_to_candidate)? {
+                let row = row?;
+                out.insert(row.candidate_id, row);
+            }
+        }
+        Ok(out)
+    }
+
     /// Все кандидаты записи, по возрастанию id.
     pub fn candidate_rows_for_recording(&self, id: RecordingId) -> Result<Vec<CandidateRow>> {
         let sql = format!("{CANDIDATE_SELECT} WHERE c.recording_id = ?1 ORDER BY c.id");
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![id.0], row_to_candidate)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+}
+
+/// Название источника и можно ли скачивать — для копии, о которой известны только провайдер и id
+/// (синхронизация с телефона, резервная копия). Слушать такую копию можно всегда: окончательно решает
+/// сам источник, когда отдаёт адрес. Скачивание — как у того же источника в поиске: SoundCloud только
+/// слушают, у Audius и Internet Archive оно зависит от лицензии, а её здесь нет.
+/// Те же значения — в миграции 14.
+pub(crate) fn provider_defaults(provider_id: &str) -> (&str, bool) {
+    match provider_id {
+        "jamendo" => ("Jamendo", true),
+        "audius" => ("Audius", false),
+        "internet_archive" => ("Internet Archive", false),
+        _ if provider_id.starts_with("adapter:") => match provider_id.rsplit('/').next().unwrap_or_default() {
+            "youtube" => ("YouTube", true),
+            "ytmusic" => ("YouTube Music", true),
+            "soundcloud" => ("SoundCloud", false),
+            "deezer" => ("Deezer", true),
+            "spotify" => ("Spotify", true),
+            _ => (provider_id, true),
+        },
+        _ => (provider_id, true),
+    }
+}
+
+/// Страница трека, если её адрес однозначно следует из id.
+pub(crate) fn track_page(provider_id: &str, external_id: &str) -> Option<String> {
+    if !provider_id.starts_with("adapter:") {
+        return None;
+    }
+    match provider_id.rsplit('/').next()? {
+        "youtube" => Some(format!("https://www.youtube.com/watch?v={external_id}")),
+        "ytmusic" => Some(format!("https://music.youtube.com/watch?v={external_id}")),
+        "soundcloud" if external_id.starts_with("https://soundcloud.com/") => Some(external_id.to_owned()),
+        "deezer" => Some(format!("https://www.deezer.com/track/{external_id}")),
+        _ => None,
     }
 }
 

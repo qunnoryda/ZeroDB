@@ -3,7 +3,7 @@
 
 #![allow(dead_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -174,6 +174,19 @@ pub fn png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
         .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
         .unwrap();
     buf
+}
+
+/// Собирает и возвращает путь к заглушке адаптера (бинарники зависимостей cargo test сам не собирает).
+pub fn stub_path() -> PathBuf {
+    let status = std::process::Command::new(env!("CARGO"))
+        .args(["build", "-q", "-p", "adapter-host", "--bin", "adapter-stub"])
+        .status()
+        .expect("cargo не запустился");
+    assert!(status.success(), "заглушка не собралась");
+    // Заглушка лежит в target/debug, а сам тест глубже — где именно, зависит от версии cargo.
+    let name = if cfg!(windows) { "adapter-stub.exe" } else { "adapter-stub" };
+    let exe = std::env::current_exe().unwrap();
+    exe.ancestors().map(|dir| dir.join(name)).find(|p| p.is_file()).expect("заглушка не найдена рядом с тестом")
 }
 
 pub fn wait_for(rx: &Receiver<CoreEvent>, mut pred: impl FnMut(&CoreEvent) -> bool) -> CoreEvent {

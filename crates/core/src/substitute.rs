@@ -69,6 +69,11 @@ fn version_marks(s: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// Есть ли `needle` в `hay` целыми словами: «ed» не находится в «need you».
+fn contains_words(hay: &str, needle: &str) -> bool {
+    format!(" {hay} ").contains(&format!(" {needle} "))
+}
+
 /// Совпадение исполнителя: одно имя содержит другое или у них есть общее слово (от 3 букв).
 fn artist_score(want: &str, got: &str, got_title: &str) -> Option<u32> {
     let (w, g) = (simplify(want), simplify(got));
@@ -78,7 +83,7 @@ fn artist_score(want: &str, got: &str, got_title: &str) -> Option<u32> {
     if w == g {
         return Some(3);
     }
-    if !g.is_empty() && (g.contains(&w) || w.contains(&g)) {
+    if !g.is_empty() && (contains_words(&g, &w) || contains_words(&w, &g)) {
         return Some(2);
     }
     let shared = w.split(' ').filter(|x| x.chars().count() >= 3).any(|x| g.split(' ').any(|y| y == x));
@@ -86,7 +91,7 @@ fn artist_score(want: &str, got: &str, got_title: &str) -> Option<u32> {
         return Some(1);
     }
     // Загрузки на YouTube: исполнитель бывает только в названии («Artist - Title»).
-    if simplify(got_title).contains(&w) {
+    if contains_words(&simplify(got_title), &w) {
         return Some(1);
     }
     None
@@ -99,7 +104,12 @@ pub fn match_score(want_title: &str, want_artist: &str, want_ms: Option<u64>, t:
     }
     // Другие версии («slowed», «remix», …) подходят, только если такая же пометка есть у исходного трека.
     let want_marks = version_marks(want_title);
-    if version_marks(&t.title).iter().any(|m| !want_marks.contains(m)) {
+    let got_marks = version_marks(&t.title);
+    if got_marks.iter().any(|m| !want_marks.contains(m)) {
+        return None;
+    }
+    // И наоборот: вместо «slowed» не берём обычную версию. «Edit» («Radio Edit») источники часто опускают.
+    if want_marks.iter().any(|m| *m != "edit" && !got_marks.contains(m)) {
         return None;
     }
     let (w, g) = (simplify(want_title), simplify(&t.title));
@@ -144,7 +154,7 @@ pub fn find_substitute(sources: &[ActiveSource], title: &str, artist: &str, dura
     let query = if artist.trim().is_empty() { title.to_owned() } else { format!("{artist} {title}") };
     let mut best: Option<(u32, Substitute)> = None;
     for s in sources {
-        let Ok(found) = search_with_timeout(s.source.clone(), &query, SEARCH_TIMEOUT, &s.name) else { continue };
+        let Ok(found) = search_with_timeout(s.source.clone(), &query, SEARCH_TIMEOUT, &s.name, Default::default()) else { continue };
         let Some(i) = best_match(title, artist, duration_ms, &found) else { continue };
         let score = match_score(title, artist, duration_ms, &found[i]).unwrap_or(0);
         if best.as_ref().is_none_or(|(b, _)| score > *b) {
@@ -188,6 +198,20 @@ mod tests {
         assert_eq!(best_match("Night Drive", "Example Artist", Some(94_500), &found), Some(1));
         // у исходного «slowed» — подходит только «slowed»
         assert_eq!(best_match("Night Drive (slowed)", "Example Artist", Some(101_000), &found), Some(0));
+    }
+
+    #[test]
+    fn marked_version_is_not_replaced_by_original() {
+        let found = [track("Night Drive", "Example Artist", None, true)];
+        assert_eq!(best_match("Night Drive (slowed)", "Example Artist", None, &found), None);
+        assert_eq!(best_match("Night Drive (Radio Edit)", "Example Artist", None, &found), Some(0));
+    }
+
+    #[test]
+    fn short_artist_matches_whole_words_only() {
+        assert_eq!(best_match("Need You", "Ed", None, &[track("Need You", "Someone", None, true)]), None);
+        assert_eq!(best_match("Song", "Jo", None, &[track("Song", "Elton John", None, true)]), None);
+        assert_eq!(best_match("Song", "Jo", None, &[track("Song", "Jo & Band", None, true)]), Some(0));
     }
 
     #[test]

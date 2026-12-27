@@ -61,6 +61,17 @@ fn handle(method: &str, params: &Value) -> RpcResult {
             if service == "soundcloud" && !connected() {
                 return Err((-32001, "Нужен вход в аккаунт".to_owned()));
             }
+            // «slow <мс> …» — ответ с задержкой; дожившие до ответа запросы пишутся в журнал.
+            if let Some(ms) = query.strip_prefix("slow ").and_then(|q| q.split(' ').next()).and_then(|v| v.parse().ok()) {
+                thread::sleep(Duration::from_millis(ms));
+            }
+            if let Some(log) = env::var_os("ADAPTER_STUB_SEARCH_DONE_LOG") {
+                use std::io::Write;
+                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log) {
+                    // Одной записью: журнал общий у нескольких процессов, и по частям строки слипались бы.
+                    let _ = f.write_all(format!("{query}\n").as_bytes());
+                }
+            }
             Ok(json!({"tracks": stub_tracks(query)}))
         }
         "adapter.collections" => {
@@ -87,7 +98,26 @@ fn handle(method: &str, params: &Value) -> RpcResult {
         "adapter.resolve" => {
             let id = params.get("id").and_then(Value::as_str).unwrap_or("");
             if !matches!(id, "t1" | "t2" | "t3") {
-                return Err((-32002, "Не найдено".to_owned()));
+                // `refused` — сервис отказал в треке, остальное — «не найдено»
+                let code = if id == "refused" { -32003 } else { -32002 };
+                return Err((code, "Не найдено".to_owned()));
+            }
+            // Журнал запросов (каждый — строка с id) и задержка ответа: тесты повторных запросов.
+            if let Some(log) = env::var_os("ADAPTER_STUB_RESOLVE_LOG") {
+                use std::io::Write;
+                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log) {
+                    let _ = f.write_all(format!("{id}\n").as_bytes());
+                }
+            }
+            if let Some(ms) = env::var("ADAPTER_STUB_RESOLVE_SLEEP_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+                thread::sleep(Duration::from_millis(ms));
+            }
+            // Журнал дожитых до ответа запросов: прерванный процесс сюда не напишет.
+            if let Some(log) = env::var_os("ADAPTER_STUB_RESOLVE_DONE_LOG") {
+                use std::io::Write;
+                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log) {
+                    let _ = f.write_all(format!("{id}\n").as_bytes());
+                }
             }
             let template = env::var("ADAPTER_STUB_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:9/{id}.mp3".to_owned());

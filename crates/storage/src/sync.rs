@@ -8,7 +8,7 @@
 //! Если запись с сервера пришлось создать, она получает тот же `uid`; если нашлась своя запись
 //! с другим `uid` — связь хранится в `sync_recording_alias`.
 
-use core_model::{PlaylistKind, RecordingId};
+use core_model::{CandidateId, PlaylistKind, RecordingId};
 use rusqlite::{OptionalExtension, params};
 
 use crate::{Db, Result, TrackRef, now_ms};
@@ -226,15 +226,74 @@ impl Db {
         Ok(id.map(RecordingId))
     }
 
+    /// Своя запись трека, который играет на другом устройстве: по `uid`, сетевой копии или ISRC. Ничего не создаёт.
+    pub fn find_shared_recording(
+        &self,
+        uid: Option<&str>,
+        copy: Option<(&str, &str)>,
+        isrc: Option<&str>,
+    ) -> Result<Option<RecordingId>> {
+        if let Some(uid) = uid
+            && let Some(id) = self.sync_find_recording(uid)?
+        {
+            return Ok(Some(id));
+        }
+        if let Some((provider, external)) = copy {
+            let id: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT recording_id FROM audio_candidates WHERE provider_id = ?1 AND external_id = ?2",
+                    params![provider, external],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = id {
+                return Ok(Some(RecordingId(id)));
+            }
+        }
+        match isrc.filter(|s| !s.is_empty()) {
+            Some(isrc) => Ok(self.recordings_by_isrc(isrc)?.first().map(|m| m.recording_id)),
+            None => Ok(None),
+        }
+    }
+
+    /// Записи со своим файлом (из папок фонотеки или открытым из Проводника) и тем же названием и исполнителем,
+    /// самые близкие по длительности — первыми. Разница больше `slack_ms` — другая версия.
+    pub fn recordings_with_file(&self, title: &str, artist: &str, duration_ms: Option<u64>, slack_ms: u64) -> Result<Vec<RecordingId>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT r.id, r.duration_ms FROM recordings r
+             JOIN audio_candidates c ON c.recording_id = r.id
+             JOIN local_files lf ON lf.candidate_id = c.id
+             WHERE r.title_norm = ?1 AND r.artist_norm = ?2",
+        )?;
+        let rows = stmt.query_map(params![crate::normalize(title), crate::normalize(artist)], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
+        })?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (id, own) = row?;
+            let diff = match (duration_ms, own.and_then(|d| u64::try_from(d).ok())) {
+                (Some(a), Some(b)) => a.abs_diff(b),
+                _ => slack_ms,
+            };
+            if diff <= slack_ms {
+                found.push((diff, id));
+            }
+        }
+        found.sort_unstable();
+        Ok(found.into_iter().map(|(_, id)| RecordingId(id)).collect())
+    }
+
     /// Запись с сервера: найти свою (по uid, связи или описанию трека) или создать.
     /// Оценка переносится, если пришедшая версия новее своей.
     pub fn sync_apply_recording(&mut self, uid: &str, track: &TrackRef, rating: u8, updated_at: i64) -> Result<RecordingId> {
         let rating = i64::from(rating.min(5));
         if let Some(id) = self.sync_find_recording(uid)? {
+            // По `id`, не по uid: запись может быть своей (найдена через алиас), у неё другой uid.
             self.conn.execute(
                 "UPDATE recordings SET rating = ?2, updated_at = ?3
-                 WHERE id = ?1 AND uid = ?4 AND updated_at < ?3 AND rating <> ?2",
-                params![id.0, rating, updated_at, uid],
+                 WHERE id = ?1 AND updated_at < ?3 AND rating <> ?2",
+                params![id.0, rating, updated_at],
             )?;
             return Ok(id);
         }
@@ -256,6 +315,12 @@ impl Db {
             self.conn.execute(
                 "INSERT OR REPLACE INTO sync_recording_alias (uid, recording_id) VALUES (?1, ?2)",
                 params![uid, id.0],
+            )?;
+            // Своя запись уже существовала: оценка переносится, если пришедшая версия новее.
+            self.conn.execute(
+                "UPDATE recordings SET rating = ?2, updated_at = ?3
+                 WHERE id = ?1 AND updated_at < ?3 AND rating <> ?2",
+                params![id.0, rating, updated_at],
             )?;
         }
         Ok(id)
@@ -427,6 +492,10 @@ impl Db {
             if uid >= other.as_str() {
                 return Ok(ApplyOutcome::Skipped);
             }
+            // Меньший uid мог быть удалён здесь позже: тогда он не возвращается в избранное.
+            if self.deleted_here_later("favorites", uid, updated_at)? {
+                return Ok(ApplyOutcome::Skipped);
+            }
             self.conn.execute(
                 "UPDATE favorites SET uid = ?2, updated_at = ?3 WHERE recording_id = ?1",
                 params![recording.0, uid, updated_at],
@@ -483,7 +552,7 @@ impl Db {
     }
 }
 
-/// Синхронизируемые настройки (то же перечисление — в триггерах миграции 11). Привязанные к
+/// Синхронизируемые настройки (то же перечисление — в триггерах миграции 15). Привязанные к
 /// устройству (громкость, устройство вывода, папки, кеш, язык) сюда не входят.
 pub const SYNCED_SETTINGS: &[&str] = &[
     "ui.theme",
@@ -497,7 +566,22 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "playback.crossfade_ms",
     "metadata.online",
     "lyrics.transliterate",
+    "wave.settings",
+    "wave.forgiven",
+    "wave.forgotten",
 ];
+
+/// Семейства ключей общего состояния волны и миксов (ADR 0005): по строке на реакцию и части документов.
+pub const SYNCED_PREFIXES: &[&str] = &["wave.r.", "wave.next.", "mix.set.", "mix.part."];
+
+/// Общее состояние волны и миксов: это не настройки экрана, перечитывать ради него весь интерфейс не нужно.
+pub fn is_shared_state(key: &str) -> bool {
+    key.starts_with("wave.") || key.starts_with("mix.")
+}
+
+pub fn is_synced_setting(key: &str) -> bool {
+    SYNCED_SETTINGS.contains(&key) || SYNCED_PREFIXES.iter().any(|p| key.starts_with(p))
+}
 
 /// Настройка для отправки.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -530,13 +614,13 @@ impl Db {
         Ok(rows
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
-            .filter(|s| SYNCED_SETTINGS.contains(&s.key.as_str()))
+            .filter(|s| is_synced_setting(&s.key))
             .collect())
     }
 
     /// Настройка с сервера: только из списка синхронизируемых и только если новее своей.
     pub fn sync_apply_setting(&mut self, key: &str, value: &str, updated_at: i64) -> Result<ApplyOutcome> {
-        if !SYNCED_SETTINGS.contains(&key) {
+        if !is_synced_setting(key) {
             return Ok(ApplyOutcome::Skipped);
         }
         let local: Option<i64> = self
@@ -611,12 +695,17 @@ impl Db {
         Ok(ApplyOutcome::Changed)
     }
 
-    /// Записи «только метаданные», пришедшие синхронизацией, без единой копии: для них ищется копия
-    /// в сетевых источниках. Не чаще раза в `retry_ms` на запись.
+    /// Записи без единой копии, для которых ищется копия в сетевых источниках: пришедшие синхронизацией
+    /// и те, что стоят в избранном или добавлены в плейлист, а их файл на этом компьютере уже удалён
+    /// (такую запись добавляют и с телефона). Строки импорта из файла не берём: у них свой отчёт.
+    /// Не чаще раза в `retry_ms` на запись. Источник записи после обогащения имеет вид `tags=…;cover=…`.
     pub fn sync_recordings_needing_copy(&self, now_ms: i64, retry_ms: i64, limit: usize) -> Result<Vec<RecordingId>> {
         let mut stmt = self.conn.prepare(
             "SELECT r.id FROM recordings r
-             WHERE r.metadata_origin = 'import:sync'
+             WHERE (r.metadata_origin = 'import:sync' OR r.metadata_origin LIKE 'tags=import:sync%'
+                    OR EXISTS (SELECT 1 FROM playlist_items p WHERE p.recording_id = r.id AND p.source_key IS NULL)
+                    OR (r.metadata_origin NOT LIKE 'import:%' AND r.metadata_origin NOT LIKE 'tags=import:%'
+                        AND EXISTS (SELECT 1 FROM favorites f WHERE f.recording_id = r.id)))
                AND NOT EXISTS (SELECT 1 FROM audio_candidates c WHERE c.recording_id = r.id)
                AND NOT EXISTS (SELECT 1 FROM sync_copy_attempts a WHERE a.recording_id = r.id AND a.tried_at > ?1)
              ORDER BY EXISTS (SELECT 1 FROM favorites f WHERE f.recording_id = r.id) DESC, r.id
@@ -626,6 +715,20 @@ impl Db {
             Ok(RecordingId(r.get(0)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Найденная копия уже принадлежит другой записи (тот же трек сохранён раньше): строки плейлистов,
+    /// оставшиеся без копии, переходят на неё. Возвращает число изменённых строк.
+    pub fn relink_playlist_items(&mut self, from: RecordingId, to: RecordingId, candidate: CandidateId) -> Result<usize> {
+        let ids: Vec<i64> = {
+            let mut stmt = self.conn.prepare("SELECT id FROM playlist_items WHERE recording_id = ?1 AND source_key IS NULL")?;
+            let rows = stmt.query_map(params![from.0], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for id in &ids {
+            self.set_playlist_item_recording(core_model::PlaylistItemId(*id), to, Some(candidate))?;
+        }
+        Ok(ids.len())
     }
 
     pub fn sync_mark_copy_tried(&self, id: RecordingId, at: i64) -> Result<()> {

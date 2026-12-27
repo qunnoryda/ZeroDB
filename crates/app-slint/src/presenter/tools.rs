@@ -1,6 +1,7 @@
 //! Фонотека 1.4: порядок списка «Треки», оценки, редактор тегов, проверка фонотеки,
 //! резервная копия, перетаскивание файлов и открытие из Проводника.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -29,6 +30,8 @@ pub(super) struct ToolsState {
     external: Vec<String>,
     external_timer: Timer,
     problems_model: Rc<VecModel<ProblemRowData>>,
+    /// Файлы, для которых сейчас идёт перенос в корзину (повторные клики игнорируем).
+    trashing: HashSet<String>,
 }
 
 impl ToolsState {
@@ -43,6 +46,7 @@ impl ToolsState {
             external: Vec::new(),
             external_timer: Timer::default(),
             problems_model: Rc::new(VecModel::default()),
+            trashing: HashSet::new(),
         };
         let labels: Vec<SharedString> = sort_labels().into_iter().map(SharedString::from).collect();
         ui.set_track_sort_items(ModelRc::new(VecModel::from(labels)));
@@ -312,18 +316,44 @@ impl Presenter {
     }
 
     pub fn problem_reveal(&self, path: String) {
-        let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();
+        let mut cmd = std::process::Command::new("explorer");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // explorer разбирает командную строку сам: путь с пробелами берём в кавычки, но не весь аргумент
+            cmd.raw_arg(explorer_select_arg(&path));
+        }
+        #[cfg(not(windows))]
+        cmd.arg(explorer_select_arg(&path));
+        let _ = cmd.spawn();
     }
 
     pub fn problem_trash(&mut self, path: String) {
-        match crate::shell::move_to_recycle_bin(&path) {
-            Ok(()) => {
-                self.core.send(UiCommand::Library(LibraryCommand::ForgetFiles { paths: vec![path] }));
-            }
-            Err(e) => {
-                if let Some(ui) = self.ui() {
-                    ui.set_error_text(trf("Не удалось удалить файл: {}", &[&e]).into());
-                }
+        // Повторный запрос по тому же файлу игнорируем, пока перенос в корзину не завершится.
+        if !self.tools.trashing.insert(path.clone()) {
+            return;
+        }
+        let spawned = crate::shell::move_to_recycle_bin_async(path.clone(), |path, result| {
+            let _ = slint::invoke_from_event_loop(move || {
+                with_presenter(move |p| {
+                    p.tools.trashing.remove(&path);
+                    match result {
+                        Ok(()) => {
+                            p.core.send(UiCommand::Library(LibraryCommand::ForgetFiles { paths: vec![path] }));
+                        }
+                        Err(e) => {
+                            if let Some(ui) = p.ui() {
+                                ui.set_error_text(trf("Не удалось удалить файл: {}", &[&e]).into());
+                            }
+                        }
+                    }
+                });
+            });
+        });
+        if let Err(e) = spawned {
+            self.tools.trashing.remove(&path);
+            if let Some(ui) = self.ui() {
+                ui.set_error_text(trf("Не удалось удалить файл: {}", &[&e]).into());
             }
         }
     }
@@ -347,7 +377,12 @@ impl Presenter {
     // ------------------------------------------------------------------ открыть снаружи
 
     /// Пути из командной строки или от второго запуска (Проводник → «Открыть с помощью»).
-    pub fn open_external(&mut self, paths: Vec<String>) {
+    /// Ссылка на комнату `zerodb://room/…` приходит тем же путём.
+    pub fn open_external(&mut self, args: Vec<String>) {
+        let (links, paths): (Vec<_>, Vec<_>) = args.into_iter().partition(|a| super::room::is_room_link(a));
+        if let Some(link) = links.into_iter().next() {
+            self.join_room(link);
+        }
         if paths.is_empty() {
             return;
         }
@@ -411,9 +446,19 @@ impl Presenter {
     }
 }
 
+/// Аргумент `explorer /select,"путь"`: флаг без кавычек, путь — в кавычках целиком (пробелы и запятые в пути).
+fn explorer_select_arg(path: &str) -> String {
+    format!("/select,\"{path}\"")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_select_keeps_flag_outside_quotes() {
+        assert_eq!(explorer_select_arg(r"C:\My Music\a, b.mp3"), r#"/select,"C:\My Music\a, b.mp3""#);
+    }
 
     #[test]
     fn russian_plurals() {

@@ -35,6 +35,7 @@
 use core_model::i18n::{tr, trf};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -56,6 +57,9 @@ pub const SEARCH_LIMIT: usize = 50;
 pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(8);
 /// Internet Archive отвечает медленнее (карточка на каждую запись); ему дается больший срок.
 pub const IA_SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
+/// Сервисы адаптера: каждый поиск запускает yt-dlp, SoundCloud обычно отвечает 4–7 с, под нагрузкой дольше.
+/// Чуть больше предела самого адаптера, чтобы дошла настоящая причина ошибки, а не наш таймаут.
+pub const ADAPTER_SEARCH_TIMEOUT: Duration = Duration::from_secs(adapter_host::TIMEOUT_SEARCH.as_secs() + 2);
 /// Сколько локальных записей попадает в выдачу.
 const LOCAL_LIMIT: u32 = 200;
 /// Предел временных записей в памяти.
@@ -73,17 +77,25 @@ pub struct ResolveJob {
     source: Arc<dyn Source>,
     provider_id: ProviderId,
     for_download: bool,
+    cancel: Arc<AtomicBool>,
 }
 
 impl ResolveJob {
+    /// Флаг отмены: после установки идущий запрос прерывается, ещё не начатый — не запускается.
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
+
     /// Сетевой вызов источника (может быть долгим: адаптер сам качает файл).
     pub fn run(self) -> anyhow::Result<(DownloadSpec, ProviderId)> {
-        let spec = if self.for_download {
-            self.source.resolve_download(&self.track)
-        } else {
-            self.source.resolve_stream(&self.track)
+        // Ждал очереди и отменён: обычные источники сами флаг не смотрят.
+        if self.cancel.load(Ordering::SeqCst) {
+            bail!("запрос отменён");
         }
-        .map_err(|e| anyhow!("{e}"))?;
+        let spec = self
+            .source
+            .resolve_cancellable(&self.track, self.for_download, &self.cancel)
+            .map_err(|e| anyhow!("{e}"))?;
         Ok((spec, self.provider_id))
     }
 }
@@ -142,14 +154,27 @@ struct Session {
     pending: Vec<ProviderId>,
     /// Группы этой выдачи (локальные и временные), в порядке появления.
     groups: Vec<i64>,
+    query: String,
+    /// Отмена сетевых запросов этой выдачи.
+    cancel: Arc<AtomicBool>,
 }
+
+impl Session {
+    fn new(request_id: SearchRequestId, query: &str) -> Self {
+        Self { request_id, pending: Vec::new(), groups: Vec::new(), query: query.to_owned(), cancel: Arc::default() }
+    }
+}
+
+/// Независимые выдачи: экран поиска и «Найти» в отчёте импорта. Новый поиск прерывает только свою.
+const MAIN: usize = 0;
+const MATCHES: usize = 1;
 
 /// Состояние поиска и временных записей. Живёт в потоке ядра.
 pub struct RemoteSearch {
     post: Arc<dyn Fn(RemoteOutcome) + Send + Sync>,
     timeout: Duration,
     sources: Vec<ActiveSource>,
-    session: Option<Session>,
+    sessions: [Option<Session>; 2],
     /// Все известные группы: локальные текущей выдачи и временные (по id).
     groups: BTreeMap<i64, Group>,
     /// Временный кандидат → id группы, в которой он лежит.
@@ -182,7 +207,7 @@ impl RemoteSearch {
             post: Arc::from(post),
             timeout,
             sources: Vec::new(),
-            session: None,
+            sessions: [None, None],
             groups: BTreeMap::new(),
             cand_owner: BTreeMap::new(),
             alias_rec: HashMap::new(),
@@ -226,9 +251,13 @@ impl RemoteSearch {
         let mut rows = Vec::with_capacity(tracks.len());
         for track in tracks {
             // Отдельная «выдача» на трек: треки одного списка не склеиваются в одну запись.
-            let mut session = Session { request_id: SearchRequestId(0), pending: Vec::new(), groups: Vec::new() };
+            let mut session = Session::new(SearchRequestId(0), "");
             let url = track.cover_url.clone();
-            let (mut got, _) = self.absorb(db, &mut session, vec![track], provider_id, provider_name);
+            let (mut got, fetch) = self.absorb(db, &mut session, vec![track], provider_id, provider_name);
+            // Здесь обложки не качаются: снимаем отметку «уже качается», иначе её потом не скачает никто.
+            for u in fetch {
+                self.cover_inflight.remove(&u);
+            }
             if let Some(mut row) = got.pop() {
                 if row.cover_key.is_none() {
                     row.cover_key = url.and_then(|u| self.cover_cache.get(&u).cloned());
@@ -260,7 +289,7 @@ impl RemoteSearch {
                 fetch.push(url);
             }
         }
-        let request_id = self.session.as_ref().map_or(SearchRequestId(0), |s| s.request_id);
+        let request_id = self.sessions[MAIN].as_ref().map_or(SearchRequestId(0), |s| s.request_id);
         self.spawn_covers(request_id, provider_id, provider_name, fetch);
     }
 
@@ -310,9 +339,43 @@ impl RemoteSearch {
 
     /// `CancelSearch`: результаты этой выдачи больше не принимаются.
     pub fn cancel(&mut self, request_id: SearchRequestId) {
-        if self.session.as_ref().is_some_and(|s| s.request_id == request_id) {
-            self.session = None;
+        if let Some(slot) = self.slot_of(request_id) {
+            self.stop_search(slot);
         }
+    }
+
+    fn slot_of(&self, request_id: SearchRequestId) -> Option<usize> {
+        self.sessions.iter().position(|s| s.as_ref().is_some_and(|s| s.request_id == request_id))
+    }
+
+    /// Забывает выдачу и прерывает её запросы: иначе при наборе текста копились бы процессы yt-dlp.
+    fn stop_search(&mut self, slot: usize) {
+        if let Some(session) = self.sessions[slot].take() {
+            session.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Поиск вариантов для строки отчёта импорта: все источники, основной поиск не прерывается.
+    pub fn start_match_search(&mut self, db: &Db, request_id: SearchRequestId, query: &str) -> Vec<CoreEvent> {
+        self.start_in(MATCHES, db, request_id, query, None, false)
+    }
+
+    /// Повтор одного источника в той же выдаче («не ответил — повторить»).
+    pub fn retry_source(&mut self, request_id: SearchRequestId, provider_id: ProviderId) -> Vec<CoreEvent> {
+        let Some(slot) = self.slot_of(request_id) else { return Vec::new() };
+        let active = self.sources.iter().find(|s| s.provider_id == provider_id).cloned();
+        let Some(session) = self.sessions[slot].as_mut() else { return Vec::new() };
+        if session.pending.contains(&provider_id) {
+            return Vec::new();
+        }
+        // Источник тем временем выключили: закрываем ожидание пустой пачкой.
+        let Some(active) = active else {
+            return vec![batch(request_id, provider_id, Vec::new(), session.pending.clone(), None)];
+        };
+        session.pending.push(provider_id);
+        let (query, cancel) = (session.query.clone(), session.cancel.clone());
+        self.spawn_remote(request_id, active, query, cancel);
+        Vec::new()
     }
 
     /// `StartSearch`: возвращает события локальной выдачи и запускает удалённые запросы.
@@ -324,10 +387,24 @@ impl RemoteSearch {
         provider_filter: Option<ProviderId>,
         local_only: bool,
     ) -> Vec<CoreEvent> {
-        self.session = None;
+        self.start_in(MAIN, db, request_id, query, provider_filter, local_only)
+    }
+
+    fn start_in(
+        &mut self,
+        slot: usize,
+        db: &Db,
+        request_id: SearchRequestId,
+        query: &str,
+        provider_filter: Option<ProviderId>,
+        local_only: bool,
+    ) -> Vec<CoreEvent> {
+        self.stop_search(slot);
         // Локальные группы прошлой выдачи уже не нужны; временные живут до вытеснения.
-        self.groups.retain(|id, _| *id < 0);
-        self.cand_owner.retain(|_, owner| *owner < 0);
+        // Группы другой выдачи остаются: её строки ещё на экране.
+        let kept: HashSet<i64> = self.sessions.iter().flatten().flat_map(|s| s.groups.iter().copied()).collect();
+        self.groups.retain(|id, _| *id < 0 || kept.contains(id));
+        self.cand_owner.retain(|_, owner| *owner < 0 || kept.contains(owner));
 
         let filter = provider_filter.as_ref();
         let include_local = filter.is_none_or(|p| *p == ProviderId::LocalLibrary);
@@ -341,11 +418,8 @@ impl RemoteSearch {
                 .cloned()
                 .collect()
         };
-        let mut session = Session {
-            request_id,
-            pending: remote.iter().map(|s| s.provider_id.clone()).collect(),
-            groups: Vec::new(),
-        };
+        let mut session = Session::new(request_id, query);
+        session.pending = remote.iter().map(|s| s.provider_id.clone()).collect();
 
         let mut events = Vec::new();
         if include_local {
@@ -364,9 +438,9 @@ impl RemoteSearch {
         }
 
         for active in &remote {
-            self.spawn_remote(request_id, active.clone(), query.to_owned());
+            self.spawn_remote(request_id, active.clone(), query.to_owned(), session.cancel.clone());
         }
-        self.session = Some(session);
+        self.sessions[slot] = Some(session);
         events
     }
 
@@ -375,17 +449,13 @@ impl RemoteSearch {
         if !outcome.covers.is_empty() {
             return self.on_covers(outcome);
         }
-        let Some(mut session) = self.session.take() else { return Vec::new() };
-        let position = session.pending.iter().position(|p| *p == outcome.provider_id);
-        match position {
-            Some(pos) if session.request_id == outcome.request_id => {
-                session.pending.remove(pos);
-            }
-            _ => {
-                self.session = Some(session);
-                return Vec::new();
-            }
-        }
+        let Some(slot) = self.slot_of(outcome.request_id) else { return Vec::new() };
+        let Some(mut session) = self.sessions[slot].take() else { return Vec::new() };
+        let Some(pos) = session.pending.iter().position(|p| *p == outcome.provider_id) else {
+            self.sessions[slot] = Some(session);
+            return Vec::new();
+        };
+        session.pending.remove(pos);
         let (rows, warning) = match outcome.result {
             Ok(tracks) => {
                 let (rows, fetch) = self.absorb(db, &mut session, tracks, &outcome.provider_id, &outcome.provider_name);
@@ -402,7 +472,7 @@ impl RemoteSearch {
             ),
         };
         let event = batch(outcome.request_id, outcome.provider_id, rows, session.pending.clone(), warning);
-        self.session = Some(session);
+        self.sessions[slot] = Some(session);
         vec![event]
     }
 
@@ -424,32 +494,41 @@ impl RemoteSearch {
                 }
             }
         }
-        let Some(session) = &self.session else { return Vec::new() };
-        // Обложка могла быть заказана прошлым поиском, а нужна текущему: применяем к текущей выдаче.
-        let mut rows = Vec::new();
-        for gid in &session.groups {
-            let Some(group) = self.groups.get_mut(gid) else { continue };
-            if group.cover_key.is_some() {
-                continue;
-            }
-            let found = group
-                .remotes
-                .iter()
-                .filter_map(|r| r.track.cover_url.as_ref())
-                .find_map(|u| self.cover_cache.get(u).cloned());
-            if let Some(key) = found {
-                // сохранённая запись без обложки получает миниатюру и в БД
-                if *gid > 0 {
-                    self.promoted_ready.push((RecordingId(*gid), key.clone()));
+        let mut events = Vec::new();
+        // Обложка могла быть заказана прошлым поиском, а нужна текущему: применяем к открытым выдачам.
+        let mut fresh: HashSet<i64> = HashSet::new();
+        for session in self.sessions.iter().flatten() {
+            let mut rows = Vec::new();
+            for gid in &session.groups {
+                let Some(group) = self.groups.get_mut(gid) else { continue };
+                if group.cover_key.is_some() {
+                    // запись есть в обеих выдачах, обложку только что получила через первую
+                    if fresh.contains(gid) {
+                        rows.push(row_for(group));
+                    }
+                    continue;
                 }
-                group.cover_key = Some(key);
-                rows.push(row_for(group));
+                let found = group
+                    .remotes
+                    .iter()
+                    .filter_map(|r| r.track.cover_url.as_ref())
+                    .find_map(|u| self.cover_cache.get(u).cloned());
+                if let Some(key) = found {
+                    // сохранённая запись без обложки получает миниатюру и в БД
+                    if *gid > 0 {
+                        self.promoted_ready.push((RecordingId(*gid), key.clone()));
+                    }
+                    group.cover_key = Some(key);
+                    fresh.insert(*gid);
+                    rows.push(row_for(group));
+                }
+            }
+            if !rows.is_empty() {
+                let provider = outcome.provider_id.clone();
+                events.push(batch(session.request_id, provider, rows, session.pending.clone(), None));
             }
         }
-        if rows.is_empty() {
-            return Vec::new();
-        }
-        vec![batch(session.request_id, outcome.provider_id, rows, session.pending.clone(), None)]
+        events
     }
 
     /// Качает обложки в фоне (до [`COVER_WORKERS`] потоков) и присылает готовые пачками.
@@ -618,7 +697,7 @@ impl RemoteSearch {
                     self.promoted_wait.entry(url.clone()).or_default().push(persistent);
                     // строка была ниже первых `COVER_ROWS` — миниатюру ещё никто не качал
                     if !self.cover_inflight.contains(&url)
-                        && let Some(request_id) = self.session.as_ref().map(|s| s.request_id)
+                        && let Some(request_id) = self.sessions.iter().flatten().next().map(|s| s.request_id)
                     {
                         self.cover_inflight.insert(url.clone());
                         self.spawn_covers(request_id, &provider.0, &provider.1, vec![url]);
@@ -655,7 +734,8 @@ impl RemoteSearch {
         let remote = self.find_remote(owner, id.0).ok_or_else(|| anyhow!(tr("кандидат не найден")))?;
         let new = new_candidate(remote);
         let promoted = db.promote_remote(Some(RecordingId(owner)), None, std::slice::from_ref(&new))?;
-        let candidate = promoted.candidates[0];
+        // Одного нового кандидата БД обязана вернуть; при пустом ответе — ошибка, а не паника.
+        let candidate = promoted.candidates.first().copied().ok_or_else(|| anyhow!(tr("кандидат не сохранён")))?;
         self.alias_cand.insert(id.0, candidate);
         let event = CoreEvent::RecordingPromoted {
             transient_recording_id: RecordingId(owner),
@@ -709,7 +789,7 @@ impl RemoteSearch {
             .iter()
             .find(|s| s.provider_id == provider_id)
             .ok_or_else(|| anyhow!(tr("источник выключен или не настроен")))?;
-        Ok(ResolveJob { track, source: active.source.clone(), provider_id, for_download })
+        Ok(ResolveJob { track, source: active.source.clone(), provider_id, for_download, cancel: Arc::default() })
     }
 
     // ------------------------------------------------------------------ выдача
@@ -718,8 +798,11 @@ impl RemoteSearch {
     /// можно было к ней присоединить.
     fn local_rows(&mut self, db: &Db, rows: Vec<LibraryTrackRow>, session: &mut Session) -> Vec<SearchRecordingRow> {
         let mut out = Vec::with_capacity(rows.len());
+        // ISRC всех записей одним запросом, а не запросом на строку.
+        let ids: Vec<RecordingId> = rows.iter().map(|t| t.recording_id).collect();
+        let mut metas = db.recording_metas(&ids).unwrap_or_default();
         for t in rows {
-            let isrc = db.recording_meta(t.recording_id).ok().flatten().and_then(|m| m.isrc);
+            let isrc = metas.remove(&t.recording_id).and_then(|m| m.isrc);
             let duration = t.duration_ms.map(u64::from);
             let group = Group {
                 id: t.recording_id.0,
@@ -738,6 +821,12 @@ impl RemoteSearch {
                 remotes: Vec::new(),
                 cached: false,
             };
+            let mut group = group;
+            // Эту запись уже показывает другая выдача: найденные ею копии остаются.
+            if let Some(prev) = self.groups.remove(&group.id) {
+                group.remotes = prev.remotes;
+                group.cached = prev.cached;
+            }
             out.push(row_for(&group));
             session.groups.push(group.id);
             self.groups.insert(group.id, group);
@@ -868,9 +957,18 @@ impl RemoteSearch {
         match self.groups.get_mut(&gid) {
             Some(group) => {
                 if !group.remotes.iter().any(|r| r.persisted == Some(candidate)) {
-                    group.remotes.push(remote);
+                    // Скачанная копия — первой: `row_for` для «офлайн» берёт первую сохранённую.
+                    if cached && !group.cached {
+                        group.remotes.insert(0, remote);
+                    } else {
+                        group.remotes.push(remote);
+                    }
                 }
                 group.cached |= cached;
+                // группу могла создать другая выдача
+                if !session.groups.contains(&gid) {
+                    session.groups.push(gid);
+                }
             }
             None => {
                 let mut group = transient_group(gid, remote);
@@ -925,17 +1023,17 @@ impl RemoteSearch {
         self.alias_cand.get(&id.0).copied()
     }
 
-    fn spawn_remote(&self, request_id: SearchRequestId, active: ActiveSource, query: String) {
+    fn spawn_remote(&self, request_id: SearchRequestId, active: ActiveSource, query: String, cancel: Arc<AtomicBool>) {
         let post = self.post.clone();
         let ActiveSource { provider_id, name, source } = active;
-        let timeout = if provider_id == ProviderId::InternetArchive {
-            self.timeout.max(IA_SEARCH_TIMEOUT)
-        } else {
-            self.timeout
+        let timeout = match provider_id {
+            ProviderId::InternetArchive => self.timeout.max(IA_SEARCH_TIMEOUT),
+            ProviderId::ExternalAdapter { .. } => self.timeout.max(ADAPTER_SEARCH_TIMEOUT),
+            _ => self.timeout,
         };
         let fallback = (provider_id.clone(), name.clone());
         let spawned = thread::Builder::new().name("remote-search".into()).spawn(move || {
-            let result = search_with_timeout(source, &query, timeout, &name);
+            let result = search_with_timeout(source, &query, timeout, &name, cancel);
             post(RemoteOutcome { request_id, provider_id, provider_name: name, result, covers: Vec::new() });
         });
         if let Err(e) = spawned {
@@ -951,17 +1049,19 @@ impl RemoteSearch {
     }
 }
 
-/// Запрос к источнику с таймаутом. Зависший запрос доработает в своём потоке и его ответ будет отброшен.
+/// Запрос к источнику с таймаутом; `cancel` прерывает его раньше (адаптер завершает процесс). Зависший запрос доработает в своём потоке и его ответ будет отброшен.
 pub(crate) fn search_with_timeout(
     source: Arc<dyn Source>,
     query: &str,
     timeout: Duration,
     name: &str,
+    cancel: Arc<AtomicBool>,
 ) -> Result<Vec<RemoteTrack>, ReasonCode> {
     let (tx, rx) = mpsc::channel();
     let query = query.to_owned();
+    let flag = cancel.clone();
     let spawned = thread::Builder::new().name("remote-search-call".into()).spawn(move || {
-        let _ = tx.send(source.search(&query, SEARCH_LIMIT));
+        let _ = tx.send(source.search_cancellable(&query, SEARCH_LIMIT, &flag));
     });
     if spawned.is_err() {
         return Err(ReasonCode::NetworkError);
@@ -970,7 +1070,10 @@ pub(crate) fn search_with_timeout(
         Ok(Ok(tracks)) => Ok(tracks),
         Ok(Err(e)) => {
             let reason = reason_for(&e);
-            log::warn!("источник {name}: поиск не удался ({reason:?})");
+            // прерван новым поиском — не ошибка источника
+            if !cancel.load(Ordering::SeqCst) {
+                log::warn!("источник {name}: поиск не удался ({reason:?}): {e}");
+            }
             Err(reason)
         }
         Err(RecvTimeoutError::Timeout) => {
@@ -982,7 +1085,7 @@ pub(crate) fn search_with_timeout(
 }
 
 /// Скачивает обложку по URL и кладёт миниатюры в хранилище. Ошибки не важны: строка останется с заглушкой.
-fn fetch_cover(http: &Http, store: &CoverStore, url: &str) -> Option<CoverKey> {
+pub(crate) fn fetch_cover(http: &Http, store: &CoverStore, url: &str) -> Option<CoverKey> {
     let bytes = http.get_image(url).ok().flatten()?;
     store.store(&bytes).ok().map(|(key, _accent)| key)
 }
@@ -1294,6 +1397,31 @@ mod tests {
         assert_eq!(penalised_tags("Song - Remastered 2015"), penalised_tags("Song"));
         assert_eq!(version_label("Song (Radio Edit)"), "Radio Edit");
         assert_eq!(version_label("Live and Let Die"), "");
+    }
+
+    /// Обложку трека, записанного не из поиска, ещё никто не качает: отметка «в пути» не остаётся.
+    #[test]
+    fn registered_track_leaves_its_cover_to_be_fetched() {
+        let db = Db::open_in_memory().unwrap();
+        let mut r = RemoteSearch::new(Box::new(|_| {}), Duration::from_secs(1));
+        let track = RemoteTrack {
+            provider: sources::ProviderKind::External,
+            remote_id: "1".into(),
+            title: "Песня".into(),
+            artist: "Группа".into(),
+            album: None,
+            duration_ms: Some(200_000),
+            isrc: None,
+            cover_url: Some("https://example.com/1.jpg".into()),
+            format: None,
+            bitrate_kbps: None,
+            license: Default::default(),
+            actions: sources::Actions { stream: true, download: true, open_source_page: true },
+            page_url: None,
+        };
+        let id = ProviderId::ExternalAdapter { adapter_id: "x/deezer".into() };
+        assert_eq!(r.register_tracks(&db, vec![track], &id, "Deezer", Vec::new()).len(), 1);
+        assert!(r.cover_inflight.is_empty());
     }
 
     #[test]

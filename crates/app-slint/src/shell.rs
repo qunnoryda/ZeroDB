@@ -34,3 +34,18 @@ pub fn move_to_recycle_bin(path: &str) -> Result<(), String> {
 pub fn move_to_recycle_bin(_path: &str) -> Result<(), String> {
     Err(tr("корзина есть только в Windows"))
 }
+
+/// Отправляет файл в корзину в фоновом потоке, чтобы `SHFileOperationW` не вешал UI.
+pub fn move_to_recycle_bin_async(
+    path: String,
+    done: impl FnOnce(String, Result<(), String>) + Send + 'static,
+) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name("recycle-bin".into())
+        .spawn(move || {
+            let result = move_to_recycle_bin(&path);
+            done(path, result);
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}

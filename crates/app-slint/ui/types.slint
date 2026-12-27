@@ -90,6 +90,40 @@ export struct HistoryRowData {
     playing: bool,
 }
 
+// Клетка календаря в отборе истории.
+export struct HistoryDayData {
+    day: int,
+    label: string,         // «26 декабря 2026»
+    in-month: bool,        // день показанного месяца, а не соседнего
+    played: bool,          // в этот день слушали
+    edge: bool,            // первый или последний день отбора
+    inside: bool,          // день попал в отбор
+    today: bool,
+    future: bool,
+}
+
+// Страница «Профиль»: столбик дня (высота 0–1 от самого длинного), исполнитель, песня.
+export struct ProfileDayData {
+    label: string,
+    value: string,
+    ratio: float,
+}
+
+export struct ProfileArtistData {
+    name: string,
+    plays: string,         // «95 раз»
+    cover: image,
+    has-cover: bool,
+}
+
+export struct ProfileTrackData {
+    title: string,
+    artist: string,
+    plays: string,
+    cover: image,
+    has-cover: bool,
+}
+
 // Строка выдачи поиска. kind: 0 — запись, 1 — копия (раскрытая «Копии (N)»), 2 — заголовок раздела.
 export struct SearchItemData {
     kind: int,
@@ -139,17 +173,7 @@ export struct PlaylistTileData {
     review-count: int,       // строки «Проверить» (бейдж «Проверить: N»), 0 — бейджа нет
     cover: image,            // одна обложка (мозаику показывает только экран «Плейлист»)
     has-cover: bool,
-}
-
-// Пункт сайдбара в блоках «Закреплённое» и «Недавние».
-// kind: 0 — плейлист, 1 — альбом фонотеки, 2 — сетевой релиз, 3 — трек.
-export struct SidebarItemData {
-    kind: int,
-    id: int,                 // id плейлиста для kind 0 (подсветка открытого), иначе -1
-    title: string,
-    subtitle: string,        // исполнитель (альбом, релиз, трек); у плейлиста пусто
-    cover: image,            // обложка плейлиста, альбома или трека (24 px в сайдбаре)
-    has-cover: bool,
+    pinned: bool,            // закреплён: стоит первым на экране «Плейлисты»
 }
 
 // Строка плейлиста (экран «Плейлист»).
@@ -202,6 +226,24 @@ export struct AdapterData {
     status: string,        // «Работает», «Проверка…», «Ошибка: …»
     status-kind: int,      // как SourceStatusChip: 2 работает, 3 проверка, 4 ошибка
     services: string,      // «YouTube, SoundCloud»
+}
+
+// Устройство аккаунта в сети (панель «Устройства»).
+export struct DeviceData {
+    name: string,
+    platform: int,         // 0 Windows, 1 Android, 2 другое
+    this: bool,            // это устройство
+    active: bool,          // музыка сейчас на нём
+    id: string,
+    can-move: bool,        // нажатие перенесёт музыку сюда
+    moving: bool,          // музыка сюда переносится
+}
+
+// Участник комнаты «Слушать вместе».
+export struct RoomMemberData {
+    name: string,
+    host: bool,
+    this: bool,
 }
 
 // Аккаунт в сервисе адаптера (Настройки → Аккаунты).

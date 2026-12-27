@@ -179,6 +179,17 @@ impl Source for InternetArchive {
 
     fn resolve_stream(&self, t: &RemoteTrack) -> Result<DownloadSpec> {
         expect_provider(t, PROVIDER)?;
+        // Трек пришёл с другого устройства: лицензия не сохранена — спрашиваем её у архива.
+        if t.actions.stream && t.license.url.is_none() {
+            let identifier = t.remote_id.split_once('/').map(|(i, _)| i).filter(|i| is_valid_identifier(i));
+            let known = match identifier {
+                Some(i) => self.item_tracks(i)?.into_iter().find(|f| f.remote_id == t.remote_id),
+                None => None,
+            };
+            if let Some(known) = known.filter(|k| k.actions.stream && open_license(k)) {
+                return file_spec(&known);
+            }
+        }
         if !t.actions.stream || !open_license(t) {
             return Err(SourceError::NotAllowed(
                 "stream needs a recognised open licence".into(),
@@ -210,13 +221,22 @@ fn file_spec(t: &RemoteTrack) -> Result<DownloadSpec> {
         .split_once('/')
         .filter(|(i, f)| is_valid_identifier(i) && !f.is_empty())
         .ok_or_else(|| SourceError::InvalidArgument("malformed Internet Archive remote_id".into()))?;
+    // `.` и `..` как сегменты пути уводят URL из `/download/<id>/` — такие имена отвергаем.
+    if file.split('/').any(|seg| seg == "." || seg == "..") {
+        return Err(SourceError::InvalidArgument("malformed Internet Archive remote_id".into()));
+    }
     let url = format!(
         "https://archive.org/download/{}/{}",
         encode(identifier),
         encode_path(file)
     );
-    let ext = file
+    // Расширение берём из имени файла, а не из пути: точка в имени каталога не должна попасть в ext.
+    let name = file.rsplit('/').next().unwrap_or(file);
+    let ext = name
         .rsplit_once('.')
+        .filter(|(stem, e)| {
+            !stem.is_empty() && !e.is_empty() && e.len() <= 5 && e.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_else(|| "bin".into());
     Ok(DownloadSpec {
@@ -225,6 +245,7 @@ fn file_spec(t: &RemoteTrack) -> Result<DownloadSpec> {
         ext,
         expected_size: None,
         supports_range: true,
+        layout: Default::default(),
     })
 }
 
@@ -247,7 +268,9 @@ pub fn escape_lucene(s: &str) -> String {
 /// Identifiers are alphanumerics plus `-`, `_` and `.`. Anything else is rejected before it
 /// reaches a URL.
 fn is_valid_identifier(s: &str) -> bool {
+    // Идентификатор из одних точек (`.`, `..`) — это путь, а не имя элемента.
     !s.is_empty()
+        && !s.bytes().all(|b| b == b'.')
         && s.len() <= 200
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -629,6 +652,34 @@ mod tests {
         assert!(!is_valid_identifier("a/b"));
         assert!(!is_valid_identifier("a b"));
         assert!(!is_valid_identifier("x?y=1"));
+        // Раньше `.` и `..` проходили и уводили путь загрузки.
+        assert!(!is_valid_identifier("."));
+        assert!(!is_valid_identifier(".."));
+    }
+
+    #[test]
+    fn download_rejects_dot_segments_and_takes_ext_from_file_name() {
+        let mk = |remote_id: &str| RemoteTrack {
+            provider: PROVIDER,
+            remote_id: remote_id.into(),
+            title: String::new(),
+            artist: String::new(),
+            album: None,
+            duration_ms: None,
+            isrc: None,
+            cover_url: None,
+            format: Some("mp3".into()),
+            bitrate_kbps: None,
+            license: license_from_url("https://creativecommons.org/licenses/by/4.0/"),
+            actions: Actions { stream: true, download: true, open_source_page: true },
+            page_url: None,
+        };
+        let ia = InternetArchive::new();
+        assert!(ia.resolve_download(&mk("..//etc.mp3")).is_err());
+        assert!(ia.resolve_download(&mk("item/../secret.mp3")).is_err());
+        // Точка в имени каталога не должна давать расширение «dir/file».
+        let spec = ia.resolve_download(&mk("item/v1.2/track")).unwrap();
+        assert_eq!(spec.ext, "bin");
     }
 
     #[test]

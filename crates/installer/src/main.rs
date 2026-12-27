@@ -21,6 +21,22 @@ static PLAYER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.bin"));
 static ADAPTER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/adapter.bin"));
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Версия для людей: `2.0.0-preview` → `2.0-preview`, `1.5.0` → `1.5`, `1.4.2` → `1.4.2`
+/// (нулевой третий номер не показываем; хвост пробной версии остаётся).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn display_version(v: &str) -> String {
+    let (core, pre) = match v.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (v, None),
+    };
+    let core = core.strip_suffix(".0").filter(|c| c.contains('.')).unwrap_or(core);
+    match pre {
+        Some(p) => format!("{core}-{p}"),
+        None => core.to_owned(),
+    }
+}
+
+
 #[cfg(windows)]
 fn main() {
     let code = match plan::parse_args(std::env::args().skip(1)) {
@@ -38,6 +54,8 @@ fn run(args: &plan::Args) -> i32 {
     use plan::Mode;
     win::com_init();
     let payloads = steps::Payloads { player: PLAYER, adapter: ADAPTER };
+    // Везде, где версию видит человек (мастер, «Программы и компоненты»): «2.0-preview».
+    let version: &'static str = Box::leak(display_version(VERSION).into_boxed_str());
     let result: Result<(), String> = (|| {
         let lad = win::local_app_data()?;
         let dir = args.dir.clone().unwrap_or_else(|| plan::default_install_dir(&lad));
@@ -45,11 +63,11 @@ fn run(args: &plan::Args) -> i32 {
             (Mode::Install, _) if args.update => {
                 // Плеер, запустивший обновление, к этому моменту обычно уже закрылся; `install`
                 // всё равно закроет оставшиеся процессы из папки установки.
-                steps::update(&dir, &payloads, VERSION).map_err(|e| e.message)?;
+                steps::update(&dir, &payloads, version).map_err(|e| e.message)?;
                 let _ = std::process::Command::new(dir.join(plan::EXE_NAME)).current_dir(&dir).spawn();
                 Ok(())
             }
-            (Mode::Install, false) => gui::run_install(payloads, VERSION, args.dir.clone(), args.integrate),
+            (Mode::Install, false) => gui::run_install(payloads, version, args.dir.clone(), args.integrate),
             (Mode::Install, true) => {
                 let opts = plan::InstallOptions {
                     dir,
@@ -58,7 +76,7 @@ fn run(args: &plan::Args) -> i32 {
                     register: args.integrate,
                     adapters: args.adapters,
                 };
-                steps::install(&opts, &payloads, VERSION, &|_, _| {}).map(|_| ()).map_err(|e| e.message)
+                steps::install(&opts, &payloads, version, &|_, _| {}).map(|_| ()).map_err(|e| e.message)
             }
             (Mode::Uninstall, _) => win::relaunch_from_temp(args, &dir),
             (Mode::UninstallFromTemp, silent) => {

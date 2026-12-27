@@ -40,6 +40,8 @@ pub const KEY_USER_ID: &str = "account.user_id";
 pub const KEY_DISPLAY_NAME: &str = "account.display_name";
 /// Путь аватарки в облаке (бакет `avatars`); пусто — аватарки нет.
 pub const KEY_AVATAR_REMOTE: &str = "account.avatar_remote";
+/// Чем вошли: `google`, `github` или `email`.
+pub const KEY_PROVIDER: &str = "account.provider";
 /// Продлеваем сессию, когда до её конца остаётся меньше стольких секунд.
 const REFRESH_MARGIN_SECS: i64 = 300;
 /// Пауза перед повтором продления после сбоя связи.
@@ -83,9 +85,10 @@ pub enum AccountMsg {
         generation: u64,
         result: Result<(Option<Profile>, Option<Vec<u8>>), AuthError>,
     },
-    /// Аватарка загружена в облако: путь объекта.
+    /// Аватарка загружена в облако: путь объекта. `op` — номер действия с аватаркой, с которым загрузку начали.
     AvatarSaved {
         generation: u64,
+        op: u64,
         result: Result<String, AuthError>,
     },
 }
@@ -142,7 +145,7 @@ pub fn error_text(e: &AuthError) -> String {
 }
 
 /// Случайный идентификатор (32 hex-символа) для имени записи в хранилище секретов.
-fn random_id() -> String {
+pub(crate) fn random_id() -> String {
     let part = || {
         let mut h = RandomState::new().build_hasher();
         h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
@@ -250,6 +253,8 @@ pub struct AccountRuntime {
     client: AuthClient,
     profile: ProfileClient,
     credentials: Arc<dyn CredentialStore>,
+    /// Идентификатор этой установки.
+    device_id: String,
     /// Имя записи с токеном продления в хранилище секретов.
     credential_user: String,
     notify: Arc<dyn Fn(AccountMsg) + Send + Sync>,
@@ -263,6 +268,10 @@ pub struct AccountRuntime {
     session: Option<Session>,
     /// Имя, которое задал пользователь или прислал профиль облака.
     display_name: Option<String>,
+    /// Чем вошли; пусто — ещё неизвестно (вход выполнен прежней версией программы).
+    provider: String,
+    /// Способ входа, который сейчас выполняется: станет `provider`, когда вход удастся.
+    signing_with: &'static str,
     /// Имя из профиля Google/GitHub (из сессии).
     oauth_name: Option<String>,
     /// Путь аватарки в облаке; пусто — нет. Совпадает с `account.avatar_remote`.
@@ -270,6 +279,8 @@ pub struct AccountRuntime {
     /// Аватарка выбрана без связи: отправить в облако при ближайшем входе или продлении.
     avatar_pending: bool,
     avatar_rev: u64,
+    /// Растёт при каждой смене и удалении аватарки: итог загрузки прежнего действия не применяется.
+    avatar_op: u64,
     /// Профиль уже загружен в этом запуске (после входа или первого продления).
     profile_loaded: bool,
     /// Идёт вход, регистрация или отправка письма (кнопки заблокированы).
@@ -314,6 +325,7 @@ impl AccountRuntime {
         let mut email = get(KEY_EMAIL);
         let mut user_id = get(KEY_USER_ID);
         let mut display_name = get(KEY_DISPLAY_NAME);
+        let mut provider = get(KEY_PROVIDER).unwrap_or_default();
         let mut avatar_remote = get(KEY_AVATAR_REMOTE).unwrap_or_default();
         if refresh_token.is_none() && email.is_some() {
             // Почта есть, а токена нет (запись удалили вручную): считаем, что вход не выполнен.
@@ -321,6 +333,8 @@ impl AccountRuntime {
             user_id = None;
             display_name = None;
             avatar_remote.clear();
+            provider.clear();
+            save(db, KEY_PROVIDER, "");
             save(db, KEY_EMAIL, "");
             save(db, KEY_USER_ID, "");
             save(db, KEY_DISPLAY_NAME, "");
@@ -331,6 +345,7 @@ impl AccountRuntime {
             client: AuthClient::new(config),
             profile,
             credentials,
+            device_id: device,
             credential_user,
             notify,
             data_dir,
@@ -339,10 +354,13 @@ impl AccountRuntime {
             refresh_token,
             session: None,
             display_name,
+            provider,
+            signing_with: "",
             oauth_name: None,
             avatar_remote,
             avatar_pending: false,
             avatar_rev: 0,
+            avatar_op: 0,
             profile_loaded: false,
             busy: false,
             refreshing: false,
@@ -367,6 +385,7 @@ impl AccountRuntime {
             avatar,
             avatar_rev: self.avatar_rev,
             waiting_browser: self.waiting_browser,
+            provider: self.provider.clone(),
         }
     }
 
@@ -377,6 +396,11 @@ impl AccountRuntime {
             .clone()
             .or_else(|| self.oauth_name.clone())
             .unwrap_or_else(|| email.split('@').next().unwrap_or(email).to_owned())
+    }
+
+    /// Имя, которое можно показать другим людям: без запасного варианта из почты.
+    pub fn chosen_name(&self) -> Option<&str> {
+        self.display_name.as_deref().or(self.oauth_name.as_deref())
     }
 
     fn avatar_file(&self) -> PathBuf {
@@ -390,6 +414,11 @@ impl AccountRuntime {
     /// Действующий токен доступа (для синхронизации); `None` — нет входа или сессия ещё не продлена.
     pub fn access_token(&self) -> Option<&str> {
         self.session.as_ref().filter(|s| !s.needs_refresh(cloud::now_secs(), 30)).map(|s| s.access_token.as_str())
+    }
+
+    /// Идентификатор этой установки (он же — в канале устройств).
+    pub fn device_id(&self) -> &str {
+        &self.device_id
     }
 
     /// Идентификатор вошедшего пользователя.
@@ -442,6 +471,7 @@ impl AccountRuntime {
                     self.generation += 1;
                     let generation = self.generation;
                     self.busy = true;
+                    self.signing_with = "email";
                     self.set_message(String::new(), false);
                     if !self.spawn("account-signin", move |c| AccountMsg::SignedIn {
                         generation,
@@ -526,6 +556,7 @@ impl AccountRuntime {
         let cancel = Arc::new(AtomicBool::new(false));
         self.busy = true;
         self.waiting_browser = true;
+        self.signing_with = provider.id();
         self.cancel = Some(Arc::clone(&cancel));
         self.set_message(String::new(), false);
         if !self.spawn("account-oauth", move |c| AccountMsg::SignedIn {
@@ -574,6 +605,7 @@ impl AccountRuntime {
             return;
         }
         self.avatar_rev += 1;
+        self.avatar_op += 1;
         let old = self.avatar_remote.clone();
         match (self.access_token().map(str::to_owned), self.user_id.clone()) {
             (Some(token), Some(uid)) => {
@@ -594,8 +626,10 @@ impl AccountRuntime {
     /// Отправка аватарки в фоне; итог придёт через `AvatarSaved`.
     fn spawn_avatar(&mut self, token: String, user_id: String, png: Vec<u8>, old: String) {
         let generation = self.generation;
+        let op = self.avatar_op;
         if !self.spawn_profile("account-avatar", move |p| AccountMsg::AvatarSaved {
             generation,
+            op,
             result: upload_avatar_chain(&p, &token, &user_id, &png, &old),
         }) {
             self.set_message(tr("Не удалось отправить аватарку").to_owned(), true);
@@ -607,6 +641,7 @@ impl AccountRuntime {
         remove_file_quietly(&self.avatar_file());
         self.avatar_pending = false;
         self.avatar_rev += 1;
+        self.avatar_op += 1;
         let old = std::mem::take(&mut self.avatar_remote);
         save(db, KEY_AVATAR_REMOTE, "");
         if let Some(token) = self.access_token().map(str::to_owned) {
@@ -652,12 +687,14 @@ impl AccountRuntime {
         self.email = None;
         self.user_id = None;
         self.display_name = None;
+        self.provider.clear();
         self.oauth_name = None;
         self.avatar_pending = false;
         self.profile_loaded = false;
         self.avatar_rev += 1;
         remove_file_quietly(&self.avatar_file());
         self.avatar_remote.clear();
+        save(db, KEY_PROVIDER, "");
         if let Err(e) = self.credentials.delete(&self.credential_user) {
             log::warn!("аккаунт: токен не удалён из хранилища секретов: {e}");
         }
@@ -681,6 +718,11 @@ impl AccountRuntime {
         if !session.user_id.is_empty() {
             self.user_id = Some(session.user_id.clone());
         }
+        // Способ, которым вошли здесь, известен точно; ответ сервера нужен только для прежних входов.
+        if self.provider.is_empty() {
+            self.provider = session.provider.clone();
+        }
+        save(db, KEY_PROVIDER, &self.provider);
         self.oauth_name = (!session.display_name.is_empty()).then(|| session.display_name.clone());
         self.refresh_token = Some(session.refresh_token.clone());
         self.session = Some(session);
@@ -754,6 +796,7 @@ impl AccountRuntime {
                 self.cancel = None;
                 match result {
                     Ok(session) => {
+                        self.provider = self.signing_with.to_owned();
                         self.set_message(String::new(), false);
                         self.accept(db, session);
                     }
@@ -761,10 +804,11 @@ impl AccountRuntime {
                 }
             }
             AccountMsg::Refreshed { generation, result } => {
-                self.refreshing = false;
+                // Ответ устаревшего поколения не должен сбрасывать флаг текущего продления.
                 if generation != self.generation {
                     return Vec::new();
                 }
+                self.refreshing = false;
                 match result {
                     Ok(session) => self.accept(db, session),
                     Err(e) if e.is_transient() || matches!(e, AuthError::Other(..)) => {
@@ -786,6 +830,7 @@ impl AccountRuntime {
                 self.busy = false;
                 match result {
                     Ok(SignUpOutcome::SignedIn(session)) => {
+                        self.provider = "email".to_owned();
                         self.set_message(String::new(), false);
                         self.accept(db, session);
                     }
@@ -818,11 +863,27 @@ impl AccountRuntime {
                     Err(e) => log::info!("аккаунт: профиль не загружен: {e:?}"),
                 }
             }
-            AccountMsg::AvatarSaved { generation, result } => {
+            AccountMsg::AvatarSaved { generation, op, result } => {
                 if generation != self.generation {
                     return Vec::new();
                 }
                 match result {
+                    Ok(path) if op != self.avatar_op => {
+                        // Аватарку сменили или убрали, пока шла загрузка: локально этот путь не применяем.
+                        // Если файла нет — её убрали, а загрузка уже записала путь в профиль: снимаем его снова.
+                        if !self.avatar_file().is_file()
+                            && let Some(token) = self.access_token().map(str::to_owned)
+                        {
+                            self.fire("account-avatar-cleanup", move |p| {
+                                if let Err(e) = p.upsert(&token, None, Some(None)) {
+                                    log::info!("аккаунт: аватарка не убрана в профиле: {e:?}");
+                                }
+                                if let Err(e) = p.delete_avatar(&token, &path) {
+                                    log::info!("аккаунт: аватарка не удалена из хранилища: {e:?}");
+                                }
+                            });
+                        }
+                    }
                     Ok(path) => {
                         self.avatar_pending = false;
                         save(db, KEY_AVATAR_REMOTE, &path);
@@ -833,7 +894,8 @@ impl AccountRuntime {
                         if matches!(e, AuthError::SessionExpired) {
                             self.force_refresh();
                         }
-                        self.avatar_pending = e.is_transient();
+                        // После продления сессии аватарка отправится заново (`avatar_pending`).
+                        self.avatar_pending = e.is_transient() || matches!(e, AuthError::SessionExpired);
                         self.set_message(error_text(&e), true);
                     }
                 }
@@ -900,6 +962,7 @@ mod tests {
             user_id: "u-1".into(),
             email: "me@mail.ru".into(),
             display_name: String::new(),
+            provider: "google".into(),
         }
     }
 
@@ -907,6 +970,20 @@ mod tests {
     fn sign_in_fake(db: &Db, rt: &mut AccountRuntime, s: Session) {
         let g = rt.generation;
         rt.on_msg(db, AccountMsg::SignedIn { generation: g, result: Ok(s) });
+    }
+
+    #[test]
+    fn avatar_upload_finished_after_removal_is_not_applied() {
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, _rx) = runtime(&db, Arc::default(), dir.path());
+        let g = rt.generation;
+        rt.avatar_remote = "old/a.png".into();
+        // Загрузка начата, затем аватарку убрали: её ответ с прежним номером действия.
+        let op = rt.avatar_op;
+        rt.handle(&db, AccountCommand::RemoveAvatar);
+        rt.on_msg(&db, AccountMsg::AvatarSaved { generation: g, op, result: Ok("new/b.png".into()) });
+        assert!(rt.avatar_remote.is_empty(), "удалённая аватарка не должна вернуться");
     }
 
     #[test]
@@ -935,17 +1012,20 @@ mod tests {
         assert_eq!(st.email.as_deref(), Some("me@mail.ru"));
         assert!(!st.busy && !st.error);
         assert_eq!(rt.access_token(), Some("at"));
+        assert_eq!(st.provider, "email", "вошли паролем, хотя сервер называет Google");
         assert_eq!(creds.get(&rt.credential_user).unwrap().as_deref(), Some("r1"));
         assert_eq!(db.get_setting(KEY_USER_ID).unwrap().as_deref(), Some("u-1"));
 
         // Перезапуск с той же папкой данных: вход восстановлен, токен — из хранилища.
         let (rt2, _rx2) = runtime(&db, creds.clone(), dir.path());
         assert_eq!(rt2.status().email.as_deref(), Some("me@mail.ru"));
+        assert_eq!(rt2.status().provider, "email");
         assert_eq!(rt2.refresh_token.as_deref(), Some("r1"));
         assert_eq!(rt2.access_token(), None);
 
         rt.handle(&db, AccountCommand::SignOut);
         assert_eq!(rt.status().email, None);
+        assert_eq!(rt.status().provider, "");
         assert_eq!(creds.get(&rt.credential_user).unwrap(), None);
         assert_eq!(db.get_setting(KEY_EMAIL).unwrap().as_deref(), Some(""));
     }
@@ -997,6 +1077,36 @@ mod tests {
         assert!(st.error);
         assert_eq!(creds.get(&rt.credential_user).unwrap(), None);
         drop(rx);
+    }
+
+    /// Ответ продления прежнего поколения (до выхода) не сбрасывает продление нового входа.
+    #[test]
+    fn stale_refresh_answer_keeps_current_refresh_flag() {
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, _rx) = runtime(&db, Arc::default(), dir.path());
+        sign_in_fake(&db, &mut rt, session("r1"));
+        let old = rt.generation;
+        rt.handle(&db, AccountCommand::SignOut);
+        sign_in_fake(&db, &mut rt, session("r2"));
+        // Новое продление уже в полёте.
+        rt.refreshing = true;
+        rt.on_msg(&db, AccountMsg::Refreshed { generation: old, result: Ok(session("r3")) });
+        assert!(rt.refreshing);
+    }
+
+    /// Истёкшая сессия при отправке аватарки: аватарка остаётся в очереди до продления.
+    #[test]
+    fn avatar_stays_pending_after_session_expired() {
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rt, _rx) = runtime(&db, Arc::default(), dir.path());
+        sign_in_fake(&db, &mut rt, session("r1"));
+        rt.avatar_pending = true;
+        let g = rt.generation;
+        let op = rt.avatar_op;
+        rt.on_msg(&db, AccountMsg::AvatarSaved { generation: g, op, result: Err(AuthError::SessionExpired) });
+        assert!(rt.avatar_pending);
     }
 
     #[test]

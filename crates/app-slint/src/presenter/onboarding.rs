@@ -42,7 +42,7 @@ pub fn mark_done(path: &Path) {
             std::fs::create_dir_all(dir)?;
         }
         let text = serde_json::to_string(&Flag { version: ONBOARDING_VERSION }).map_err(std::io::Error::other)?;
-        std::fs::write(path, text)
+        crate::atomic_file::write(path, text)
     })();
     if let Err(e) = result {
         log::warn!("onboarding: не удалось сохранить {}: {e}", path.display());

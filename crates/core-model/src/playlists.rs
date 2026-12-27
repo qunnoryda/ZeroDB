@@ -81,6 +81,9 @@ pub struct PlaylistRow {
     /// Для импортированного: сколько строк без копии.
     pub not_found_count: u32,
     pub updated_at_ms: i64,
+    /// Просмотр: открыт по ссылке или из файла, но в фонотеку ещё не добавлен (нет в списке,
+    /// не синхронизируется, удаляется, когда с него уходят).
+    pub preview: bool,
 }
 
 /// Строка плейлиста (экран «Плейлист»).
@@ -272,6 +275,10 @@ pub enum PlaylistCommand {
     /// пропускаются). Порядок как в плейлисте: первая строка — самая новая в «Избранном».
     /// Предлагается после импорта лайков из сервиса. Придёт `AddedToFavorites`.
     AddToFavorites { playlist_id: PlaylistId },
+    /// «Добавить в фонотеку»: просмотр становится обычным плейлистом. Придут `Created` и `List`.
+    KeepPreview { playlist_id: PlaylistId },
+    /// С просмотра ушли, не добавив: он удаляется (и его загрузка, если идёт, отменяется).
+    DiscardPreview { playlist_id: PlaylistId },
 }
 
 #[derive(Clone, Debug)]
@@ -282,6 +289,9 @@ pub enum PlaylistEvent {
     Created { playlist_id: PlaylistId },
     /// Содержимое плейлиста (после `Open` и после изменений открытого плейлиста).
     Detail { playlist: PlaylistRow, items: Vec<PlaylistTrackRow> },
+    /// Создан просмотр (по ссылке или из файла), треки ещё грузятся — UI сразу его открывает.
+    /// Конец загрузки — `AdapterImport` (`Done`/`Failed`) или `ImportFinished`/`ImportFailed`.
+    PreviewOpened { playlist_id: PlaylistId },
     /// Удалён — UI закрывает экран, если он открыт.
     Deleted { playlist_id: PlaylistId },
     ImportStarted { job_id: ImportJobId, path: String, total: u32 },

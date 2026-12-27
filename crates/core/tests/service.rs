@@ -70,7 +70,8 @@ impl PlayerPort for FakePlayer {
         self.log.lock().unwrap().push("stop".into());
         Ok(())
     }
-    fn seek(&mut self, _: u64) -> anyhow::Result<()> {
+    fn seek(&mut self, position_ms: u64) -> anyhow::Result<()> {
+        self.log.lock().unwrap().push(format!("seek {position_ms}"));
         Ok(())
     }
     fn set_volume(&mut self, _: f32) {}
@@ -445,14 +446,14 @@ fn replay_gain_and_ui_prefs_survive_restart() {
     assert_eq!(prefs, UiPrefs::default());
 
     core.send(UiCommand::SetReplayGain { mode: ReplayGainMode::Album, preamp_db: -3.5 });
-    core.send(UiCommand::SetUiPrefs { prefs: UiPrefs { theme: ThemeMode::Dark, reduce_motion: true, discord_presence: false, check_updates: false } });
+    core.send(UiCommand::SetUiPrefs { prefs: UiPrefs { theme: ThemeMode::Dark, reduce_motion: true, quick_menus: true, quick_select: true, quick_sheet: false, quick_dots: true, discord_presence: false, check_updates: false, playlist_add_top: true } });
     core.send(UiCommand::Shutdown);
     join.join().unwrap();
 
     let (mode, preamp, prefs, core, join) = start_and_read_settings(&db_path, &covers);
     assert_eq!(mode, ReplayGainMode::Album);
     assert_eq!(preamp, -3.5);
-    assert_eq!(prefs, UiPrefs { theme: ThemeMode::Dark, reduce_motion: true, discord_presence: false, check_updates: false });
+    assert_eq!(prefs, UiPrefs { theme: ThemeMode::Dark, reduce_motion: true, quick_menus: true, quick_select: true, quick_sheet: false, quick_dots: true, discord_presence: false, check_updates: false, playlist_add_top: true });
     core.send(UiCommand::Shutdown);
     join.join().unwrap();
 }
@@ -550,15 +551,18 @@ fn favorites_order_history_and_clear() {
         unreachable!()
     };
     assert!(rows.is_empty());
-    for rec in [a, c, b] {
+    let mut rows = Vec::new();
+    for (n, rec) in [a, c, b].into_iter().enumerate() {
         core.send(UiCommand::Library(LibraryCommand::SetFavorite { recording_id: rec, favorite: true }));
+        // Время отметки ставит ядро: ждём ответа, иначе под нагрузкой две отметки попадут в одну миллисекунду.
+        let CoreEvent::Library(LibraryEvent::Favorites { rows: now }) =
+            wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::Favorites { rows }) if rows.len() == n + 1))
+        else {
+            unreachable!()
+        };
+        rows = now;
         std::thread::sleep(Duration::from_millis(3));
     }
-    let CoreEvent::Library(LibraryEvent::Favorites { rows }) =
-        wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::Favorites { rows }) if rows.len() == 3))
-    else {
-        unreachable!()
-    };
     let titles: Vec<_> = rows.iter().map(|r| r.title.as_str()).collect();
     assert_eq!(titles, ["b", "c", "a"]);
     assert!(rows.iter().all(|r| r.is_favorite));
@@ -661,7 +665,7 @@ fn artists_list_resent_after_scan_and_artist_detail_opens() {
 
 /// Скорость, кроссфейд и устройство вывода сохраняются; скорость зажимается в пределы.
 #[test]
-fn speed_crossfade_and_device_survive_restart() {
+fn speed_crossfade_device_and_repeat_survive_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("library.db");
     let covers = tmp.path().join("covers");
@@ -677,10 +681,11 @@ fn speed_crossfade_and_device_survive_restart() {
         else {
             unreachable!()
         };
-        (playback.speed, crossfade_ms, output_device, core, join, rx)
+        (playback.speed, playback.repeat_mode, crossfade_ms, output_device, core, join, rx)
     };
 
-    let (speed, xfade, device, core, join, rx) = start();
+    let (speed, repeat, xfade, device, core, join, rx) = start();
+    assert_eq!(repeat, RepeatMode::Off);
     assert_eq!((speed, xfade, device), (1.0, 0, None));
     core.send(UiCommand::SetSpeed { speed: 9.0 });
     let CoreEvent::PlaybackUpdated(p) = wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(_))) else {
@@ -688,13 +693,15 @@ fn speed_crossfade_and_device_survive_restart() {
     };
     assert_eq!(p.speed, 2.0, "скорость зажата");
     core.send(UiCommand::SetSpeed { speed: 1.25 });
+    core.send(UiCommand::SetRepeatMode { mode: RepeatMode::One });
     core.send(UiCommand::SetCrossfade { ms: 60_000 });
     core.send(UiCommand::SetOutputDevice { device: Some("Наушники".into()) });
     wait_for(&rx, |e| matches!(e, CoreEvent::OutputDevices { selected: Some(_), .. }));
     core.send(UiCommand::Shutdown);
     join.join().unwrap();
 
-    let (speed, xfade, device, core, join, _rx) = start();
+    let (speed, repeat, xfade, device, core, join, _rx) = start();
+    assert_eq!(repeat, RepeatMode::One);
     assert_eq!(speed, 1.25);
     assert_eq!(xfade, phono_core::service::CROSSFADE_MAX_MS, "кроссфейд зажат");
     assert_eq!(device.as_deref(), Some("Наушники"));
@@ -738,6 +745,11 @@ fn crossfade_preload_and_sleep_after_track() {
     let sink = core.player_sink();
     sink(PlayerEvent::Playing { seq: 1, position_ms: 0, duration_ms: Some(500) });
     wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.status == PlaybackStatus::Playing));
+    // Следующий трек готовится сразу после события «играет» (уже после рассылки статуса).
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !log.lock().unwrap().iter().any(|c| c == "xfade 4000") && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert!(log.lock().unwrap().iter().any(|c| c == "xfade 4000"), "{:?}", log.lock().unwrap());
 
     core.send(UiCommand::SetSleepTimer { timer: Some(SleepTimerRequest::EndOfTrack) });
@@ -860,4 +872,269 @@ fn backup_roundtrip_restores_favorites_and_playlists() {
     assert!(message.starts_with("Восстановлено"), "{message}");
     core.send(UiCommand::Shutdown);
     join.join().unwrap();
+}
+
+/// Последний `seq`, выданный фейковым плеером (открытия и предзагрузки делят счётчик).
+fn last_seq(log: &Arc<Mutex<Vec<String>>>) -> u64 {
+    log.lock().unwrap().iter().filter(|c| c.starts_with("open") || c.starts_with("preload")).count() as u64
+}
+
+#[test]
+fn resumes_track_from_where_it_was_left() {
+    let tmp = tempfile::tempdir().unwrap();
+    let music = tmp.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    write_wav(&music.join("a.wav"));
+    write_wav(&music.join("b.wav"));
+
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let player = FakePlayer { log: log.clone(), ..Default::default() };
+    let (tx, rx) = mpsc::channel();
+    let config = CoreConfig { db_path: tmp.path().join("library.db"), covers_dir: tmp.path().join("covers") };
+    let (core, join) = spawn_with_source(config, Box::new(player), Box::new(move |e| {
+        let _ = tx.send(e);
+    }), Box::new(NullSource))
+    .unwrap();
+
+    wait_for(&rx, |e| matches!(e, CoreEvent::FullSnapshot { .. }));
+    core.send(UiCommand::Library(LibraryCommand::AddRoot { path: music.to_string_lossy().into_owned() }));
+    wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::ScanProgress { done: true, .. })));
+    let CoreEvent::Library(LibraryEvent::Tracks { rows, .. }) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::Tracks { .. })))
+    else {
+        unreachable!()
+    };
+    let a = rows.iter().find(|r| r.title == "a").unwrap().recording_id;
+    let b = rows.iter().find(|r| r.title == "b").unwrap().recording_id;
+    let sink = core.player_sink();
+    let play = |rid| {
+        core.send(UiCommand::PlayRecording { recording_id: rid, candidate_id: None, enqueue_mode: EnqueueMode::PlayNow });
+        wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.active_recording_id == Some(rid)));
+    };
+
+    // a: послушали 2 минуты и поставили на паузу, затем включили b.
+    play(a);
+    let seq = last_seq(&log);
+    sink(PlayerEvent::Playing { seq, position_ms: 0, duration_ms: Some(600_000) });
+    sink(PlayerEvent::Paused { seq, position_ms: 120_000, no_device: false });
+    wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.status == PlaybackStatus::Paused));
+    play(b);
+    // Снова a, выбранный явно, — с начала: место остановки продолжает только «Играть».
+    play(a);
+    assert_eq!(log.lock().unwrap().iter().filter(|c| c.starts_with("seek")).count(), 0, "{:?}", log.lock().unwrap());
+
+    // a: 2 минуты, «Стоп», затем «Играть» — продолжается с 2:00 (перемотка до запуска).
+    let seq = last_seq(&log);
+    sink(PlayerEvent::Playing { seq, position_ms: 0, duration_ms: Some(600_000) });
+    sink(PlayerEvent::Paused { seq, position_ms: 120_000, no_device: false });
+    wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.status == PlaybackStatus::Paused));
+    core.send(UiCommand::Stop);
+    wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.status == PlaybackStatus::Stopped));
+    core.send(UiCommand::Resume);
+    wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.status == PlaybackStatus::PreparingPending));
+    {
+        let log = log.lock().unwrap();
+        let tail: Vec<_> = log.iter().rev().take_while(|c| !c.starts_with("open")).collect();
+        assert!(tail.iter().any(|c| *c == "seek 120000"), "{log:?}");
+    }
+    // Позже a снова выбран явно — с начала, и старое место забыто.
+    play(b);
+    play(a);
+    let seeks = log.lock().unwrap().iter().filter(|c| c.starts_with("seek")).count();
+    assert_eq!(seeks, 1, "{:?}", log.lock().unwrap());
+
+    core.send(UiCommand::Shutdown);
+    join.join().unwrap();
+}
+
+#[test]
+fn position_without_playing_event_ends_preparing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let music = tmp.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    write_wav(&music.join("a.wav"));
+
+    let player = FakePlayer::default();
+    let (tx, rx) = mpsc::channel();
+    let config = CoreConfig { db_path: tmp.path().join("library.db"), covers_dir: tmp.path().join("covers") };
+    let (core, join) = spawn_with_source(config, Box::new(player), Box::new(move |e| {
+        let _ = tx.send(e);
+    }), Box::new(NullSource))
+    .unwrap();
+
+    wait_for(&rx, |e| matches!(e, CoreEvent::FullSnapshot { .. }));
+    core.send(UiCommand::Library(LibraryCommand::AddRoot { path: music.to_string_lossy().into_owned() }));
+    wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::ScanProgress { done: true, .. })));
+    let CoreEvent::Library(LibraryEvent::Tracks { rows, .. }) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::Tracks { .. })))
+    else {
+        unreachable!()
+    };
+    let a = rows[0].recording_id;
+    core.send(UiCommand::PlayRecording { recording_id: a, candidate_id: None, enqueue_mode: EnqueueMode::PlayNow });
+    wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.status == PlaybackStatus::PreparingPending));
+
+    // Событие «играет» не пришло, но позиция текущего трека идёт: статус — «играет».
+    let sink = core.player_sink();
+    sink(PlayerEvent::Position { seq: 1, position_ms: 1200, duration_ms: Some(500) });
+    wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.status == PlaybackStatus::Playing));
+
+    core.send(UiCommand::Shutdown);
+    join.join().unwrap();
+}
+
+#[test]
+fn next_track_is_preloaded_only_after_playing_event() {
+    let tmp = tempfile::tempdir().unwrap();
+    let music = tmp.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    write_wav(&music.join("a.wav"));
+    write_wav(&music.join("b.wav"));
+
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let player = FakePlayer { log: log.clone(), ..Default::default() };
+    let (tx, rx) = mpsc::channel();
+    let config = CoreConfig { db_path: tmp.path().join("library.db"), covers_dir: tmp.path().join("covers") };
+    let (core, join) = spawn_with_source(config, Box::new(player), Box::new(move |e| {
+        let _ = tx.send(e);
+    }), Box::new(NullSource))
+    .unwrap();
+
+    wait_for(&rx, |e| matches!(e, CoreEvent::FullSnapshot { .. }));
+    core.send(UiCommand::Library(LibraryCommand::AddRoot { path: music.to_string_lossy().into_owned() }));
+    wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::ScanProgress { done: true, .. })));
+    let CoreEvent::Library(LibraryEvent::Tracks { rows, .. }) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::Tracks { .. })))
+    else {
+        unreachable!()
+    };
+    let a = rows.iter().find(|r| r.title == "a").unwrap().recording_id;
+    let b = rows.iter().find(|r| r.title == "b").unwrap().recording_id;
+    core.send(UiCommand::EnqueueRecording { recording_id: b, candidate_id: None, mode: EnqueueMode::AppendEnd });
+    core.send(UiCommand::PlayRecording { recording_id: a, candidate_id: None, enqueue_mode: EnqueueMode::PlayNow });
+    wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.status == PlaybackStatus::PreparingPending));
+
+    // Пока плеер не сказал «играет», ядро не ждёт подготовки следующего трека.
+    let preloads = |log: &Arc<Mutex<Vec<String>>>| log.lock().unwrap().iter().filter(|c| c.starts_with("preload")).count();
+    assert_eq!(preloads(&log), 0, "{:?}", log.lock().unwrap());
+
+    let sink = core.player_sink();
+    sink(PlayerEvent::Playing { seq: 1, position_ms: 0, duration_ms: Some(500) });
+    wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.status == PlaybackStatus::Playing));
+    core.send(UiCommand::Shutdown);
+    join.join().unwrap();
+    assert_eq!(preloads(&log), 1, "{:?}", log.lock().unwrap());
+}
+
+#[test]
+fn bulk_enqueue_keeps_order_and_resets_queue_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let music = tmp.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    for name in ["a", "b", "c", "d"] {
+        write_wav(&music.join(format!("{name}.wav")));
+    }
+    let (tx, rx) = mpsc::channel();
+    let config = CoreConfig { db_path: tmp.path().join("library.db"), covers_dir: tmp.path().join("covers") };
+    let (core, join) = spawn_with_source(config, Box::new(FakePlayer::default()), Box::new(move |e| {
+        let _ = tx.send(e);
+    }), Box::new(NullSource))
+    .unwrap();
+    wait_for(&rx, |e| matches!(e, CoreEvent::FullSnapshot { .. }));
+    core.send(UiCommand::Library(LibraryCommand::AddRoot { path: music.to_string_lossy().into_owned() }));
+    wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::ScanProgress { done: true, .. })));
+    let CoreEvent::Library(LibraryEvent::Tracks { rows, .. }) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::Tracks { .. })))
+    else {
+        unreachable!()
+    };
+    let id = |t: &str| rows.iter().find(|r| r.title == t).unwrap().recording_id;
+
+    core.send(UiCommand::EnqueueRecording { recording_id: id("a"), candidate_id: None, mode: EnqueueMode::AppendEnd });
+    wait_for(&rx, |e| matches!(e, CoreEvent::QueueDelta { .. }));
+    core.send(UiCommand::EnqueueRecordings { recording_ids: vec![id("b"), id("c")], mode: EnqueueMode::AppendEnd });
+    // Пачка — одна пересборка: очереди из двух треков (по одному на команду) быть не должно.
+    let queue = loop {
+        let CoreEvent::QueueDelta { ops, .. } = wait_for(&rx, |e| matches!(e, CoreEvent::QueueDelta { .. })) else { unreachable!() };
+        let [QueueDeltaOp::Reset(queue)] = ops.as_slice() else { panic!("{ops:?}") };
+        assert_ne!(queue.len(), 2, "пачка добавлялась по одному");
+        if queue.len() == 3 {
+            break queue.clone();
+        }
+    };
+    let order: Vec<_> = queue.iter().map(|q| q.recording_id).collect();
+    assert_eq!(order, vec![id("a"), id("b"), id("c")], "одна пересборка — сразу вся пачка");
+
+    // «Следующими»: пачка встаёт после текущего в своём порядке.
+    core.send(UiCommand::PlayQueueEntry { entry_id: queue[0].entry_id, candidate_override: None });
+    core.send(UiCommand::EnqueueRecordings { recording_ids: vec![id("d"), id("b")], mode: EnqueueMode::PlayNext });
+    let CoreEvent::QueueDelta { ops, .. } = wait_for(&rx, |e| matches!(e, CoreEvent::QueueDelta { ops, .. } if matches!(ops.as_slice(), [QueueDeltaOp::Reset(q)] if q.len() == 5)))
+    else {
+        unreachable!()
+    };
+    let [QueueDeltaOp::Reset(queue)] = ops.as_slice() else { unreachable!() };
+    let order: Vec<_> = queue.iter().map(|q| q.recording_id).collect();
+    assert_eq!(order, vec![id("a"), id("d"), id("b"), id("b"), id("c")]);
+
+    core.send(UiCommand::Shutdown);
+    join.join().unwrap();
+}
+
+/// Бесшовный переход (`TrackChanged`) на трек из плейлиста запоминает его элемент, как `start_track`.
+#[test]
+fn gapless_switch_remembers_playlist_item() {
+    let tmp = tempfile::tempdir().unwrap();
+    let music = tmp.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    for name in ["a", "b", "c"] {
+        write_wav(&music.join(format!("{name}.wav")));
+    }
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let player = FakePlayer { log: log.clone(), ..Default::default() };
+    let (tx, rx) = mpsc::channel();
+    let config = CoreConfig { db_path: tmp.path().join("library.db"), covers_dir: tmp.path().join("covers") };
+    let (core, join) = spawn_with_source(config, Box::new(player), Box::new(move |e| {
+        let _ = tx.send(e);
+    }), Box::new(NullSource))
+    .unwrap();
+    wait_for(&rx, |e| matches!(e, CoreEvent::FullSnapshot { .. }));
+    core.send(UiCommand::Library(LibraryCommand::AddRoot { path: music.to_string_lossy().into_owned() }));
+    wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::ScanProgress { done: true, .. })));
+    let CoreEvent::Library(LibraryEvent::Tracks { rows, .. }) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::Tracks { .. })))
+    else {
+        unreachable!()
+    };
+    let rec = |t: &str| rows.iter().find(|r| r.title == t).unwrap().recording_id;
+    let recs = [(rec("a"), None), (rec("b"), None), (rec("c"), None)];
+
+    core.send(UiCommand::Playlist(PlaylistCommand::Create { name: "Бесшовный".into(), recordings: recs.to_vec() }));
+    let CoreEvent::Playlist(PlaylistEvent::Created { playlist_id }) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::Created { .. })))
+    else {
+        unreachable!()
+    };
+    wait_for(&rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::List { .. })));
+    core.send(UiCommand::Playlist(PlaylistCommand::Open { playlist_id }));
+    let CoreEvent::Playlist(PlaylistEvent::Detail { items, .. }) =
+        wait_for(&rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::Detail { .. })))
+    else {
+        unreachable!()
+    };
+    let second = items[1].item_id;
+
+    // Играем с первого трека: engine сам переходит на второй (предзагрузка seq 2) без `open`.
+    core.send(UiCommand::Playlist(PlaylistCommand::Play { playlist_id, start_item: Some(items[0].item_id), shuffle: false }));
+    let sink = core.player_sink();
+    wait_for(&rx, |e| matches!(e, CoreEvent::QueueDelta { .. }));
+    sink(PlayerEvent::Playing { seq: 1, position_ms: 0, duration_ms: Some(500) });
+    wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.status == PlaybackStatus::Playing));
+    sink(PlayerEvent::TrackChanged { seq: 2, duration_ms: Some(500) });
+    wait_for(&rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.active_recording_id == Some(rec("b"))));
+
+    core.send(UiCommand::Shutdown);
+    join.join().unwrap();
+    let key = format!("playlist.resume.{}", playlist_id.0);
+    let saved = Db::open(&tmp.path().join("library.db")).unwrap().get_setting(&key).unwrap();
+    assert_eq!(saved.as_deref(), Some(second.0.to_string().as_str()));
 }

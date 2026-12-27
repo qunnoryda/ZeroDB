@@ -225,8 +225,16 @@ pub fn classify_ref(s: &str) -> Result<Option<Collection>, RpcError> {
 pub fn playlist(id_or_url: &str) -> Result<Value, RpcError> {
     let coll = match classify_ref(id_or_url)? {
         Some(c) => c,
-        None => classify_ref(&expand_short(id_or_url.trim())?)?
-            .ok_or_else(|| RpcError::new(UNKNOWN_SERVICE, NOT_PLAYLIST))?,
+        None => {
+            let trimmed = id_or_url.trim();
+            let url = if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                trimmed.to_owned()
+            } else {
+                format!("https://{trimmed}")
+            };
+            classify_ref(&expand_short(&url)?)?
+                .ok_or_else(|| RpcError::new(UNKNOWN_SERVICE, NOT_PLAYLIST))?
+        }
     };
     let (kind, id) = match &coll {
         Collection::Playlist(id) => ("playlist", id),
@@ -286,6 +294,17 @@ pub fn youtube_query(t: &TrackInfo) -> String {
     } else {
         format!("{} - {}", t.artist, t.title_short)
     }
+}
+
+/// Та же песня: название содержит искомое, исполнитель совпадает или входит в список исполнителей.
+pub fn same_song(t: &TrackInfo, title: &str, artist: &str) -> bool {
+    let (want_title, want_artist) = (norm(&t.title_short), norm(&t.artist));
+    let (title, artist) = (norm(title), norm(artist));
+    !want_title.is_empty()
+        && !want_artist.is_empty()
+        && !artist.is_empty()
+        && has_word(&title, &want_title)
+        && (has_word(&artist, &want_artist) || has_word(&want_artist, &artist))
 }
 
 /// Лучший кандидат из выдачи `ytsearch` (записи `--flat-playlist`): id видео или `None`.

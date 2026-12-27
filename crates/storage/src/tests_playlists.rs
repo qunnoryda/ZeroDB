@@ -91,6 +91,55 @@ fn add_move_remove_keeps_positions_contiguous() {
 }
 
 #[test]
+fn add_to_front_keeps_batch_order_and_shifts_old_rows() {
+    let mut db = db_with_root();
+    let (a, _) = local(&mut db, "/music/a.mp3", "A", None);
+    let (b, _) = local(&mut db, "/music/b.mp3", "B", None);
+    let (c, _) = local(&mut db, "/music/c.mp3", "C", None);
+    let pl = db.create_playlist("P", PlaylistKind::Manual, None).unwrap();
+    db.add_playlist_items(pl, &[item(a, None)]).unwrap();
+    db.add_playlist_items_front(pl, &[item(b, None), item(c, None)]).unwrap();
+    let recs = db.playlist_item_records(pl).unwrap();
+    assert_eq!(recs.iter().map(|r| r.recording_id.0).collect::<Vec<_>>(), vec![b.0, c.0, a.0]);
+    assert_eq!(recs.iter().map(|r| r.position).collect::<Vec<_>>(), vec![0, 1, 2]);
+    // В пустой плейлист — то же, что в конец.
+    let empty = db.create_playlist("E", PlaylistKind::Manual, None).unwrap();
+    db.add_playlist_items_front(empty, &[item(a, None)]).unwrap();
+    assert_eq!(db.playlist_item_records(empty).unwrap()[0].position, 0);
+}
+
+#[test]
+fn preview_playlist_is_hidden_until_kept_and_deleted_without_tombstones() {
+    let mut db = db_with_root();
+    let (a, _) = local(&mut db, "/music/a.mp3", "A", None);
+    let pv = db.create_preview_playlist("Preview", PlaylistKind::Imported, None).unwrap();
+    db.add_playlist_items(pv, &[item(a, None)]).unwrap();
+    assert!(db.list_playlists().unwrap().is_empty());
+    assert!(db.playlist_row(pv).unwrap().unwrap().preview);
+    assert!(db.sync_playlists_since(0).unwrap().is_empty());
+    assert!(db.sync_items_since(0).unwrap().is_empty());
+    assert_eq!(db.preview_playlist_ids().unwrap(), vec![pv]);
+
+    // удалённый просмотр не оставляет меток удаления
+    assert!(db.delete_preview_playlist(pv).unwrap());
+    assert!(db.playlist_row(pv).unwrap().is_none());
+    let tombs: i64 = db.conn.query_row("SELECT COUNT(*) FROM sync_tombstones", [], |r| r.get(0)).unwrap();
+    assert_eq!(tombs, 0);
+
+    // оставленный — обычный плейлист: в списке и в синхронизации вместе со строками
+    let kept = db.create_preview_playlist("Kept", PlaylistKind::Imported, None).unwrap();
+    db.add_playlist_items(kept, &[item(a, None)]).unwrap();
+    assert!(db.keep_preview_playlist(kept).unwrap());
+    assert!(!db.keep_preview_playlist(kept).unwrap());
+    assert!(!db.playlist_row(kept).unwrap().unwrap().preview);
+    assert_eq!(db.list_playlists().unwrap().len(), 1);
+    assert_eq!(db.sync_playlists_since(0).unwrap().len(), 1);
+    assert_eq!(db.sync_items_since(0).unwrap().len(), 1);
+    // обычный плейлист этим путём не удаляется
+    assert!(!db.delete_preview_playlist(kept).unwrap());
+}
+
+#[test]
 fn duplicates_of_same_recording_are_allowed() {
     let mut db = db_with_root();
     let (a, _) = local(&mut db, "/music/a.mp3", "A", None);

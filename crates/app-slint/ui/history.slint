@@ -1,0 +1,504 @@
+// Экран «История» (page 7): прослушивания с отбором (дни, время суток, день недели, источник, поиск) и порядком.
+// Отбирает Rust (presenter/history.rs) через глобал HistoryFilter. Клик по строке — играет этот трек.
+
+import { Button, FormField, Glass, Icon, IconButton, PageBg, Scroll, WheelForward } from "base.slint";
+import { Icons } from "icons.slint";
+import { RevealIn, TopBar, TrackMenu, TrackTableHead } from "menus.slint";
+import { ChoiceMenu } from "popups.slint";
+import { EmptyState, TrackRow } from "rows.slint";
+import { Dock, Glassy, Layout, Motion, Palette, TrackCols, Type } from "theme.slint";
+import { HistoryDayData, HistoryRowData } from "types.slint";
+import { ListView } from "std-widgets.slint";
+
+export global HistoryFilter {
+    // всего прослушиваний в истории; summary — «Показано 12 из 340 · 1 ч 5 мин»
+    in property <int> total: 0;
+    in property <string> summary;
+    // отбор или порядок не обычные: есть что сбросить
+    in property <bool> active: false;
+    // выбранные пункты; порядок пунктов повторяют списки PERIODS, TIMES, SHOWS, ORDERS в history.rs
+    in property <int> period: 0;
+    in property <int> time: 0;
+    in property <int> weekday: 0;
+    in property <int> source: 0;
+    in property <int> show: 0;
+    in property <int> order: 0;
+    in property <[string]> source-items;
+    // «3 дек. – 7 дек.» для дней из календаря
+    in property <string> custom-period;
+    // растёт при каждой смене отбора: список встаёт в начало
+    in-out property <int> revision: 0;
+    in-out property <string> query;
+    in-out property <string> time-from;
+    in-out property <string> time-to;
+    // календарь
+    in-out property <bool> calendar-open: false;
+    in property <string> month;
+    in property <bool> can-next: false;
+    in property <[HistoryDayData]> days;
+
+    callback opened();
+    // меню: 0 период, 1 время, 2 день недели, 3 источник, 4 что показать, 5 порядок
+    callback pick(int, int);
+    callback text-edited();
+    callback reset();
+    callback shift-month(int);
+    callback pick-day(int);
+}
+
+// Кнопка отбора с меню: на ней название отбора, а когда он включён — выбранный пункт и рамка акцента.
+component FilterButton inherits Rectangle {
+    in property <string> title;
+    in property <[string]> items;
+    in property <int> current: 0;
+    // подпись вместо пункта меню (дни из календаря)
+    in property <string> chosen: root.items[root.current];
+    in property <int> kind;
+    // всегда показывать выбранный пункт (порядок)
+    in property <bool> always: false;
+    in property <length> menu-width: 220px;
+
+    width: btn.preferred-width;
+    height: Layout.control-h;
+    btn := Button {
+        width: self.preferred-width;
+        text: root.current > 0 || root.always ? root.chosen : root.title;
+        kind: 1;
+        base: root.current > 0 ? Palette.glass-selected : transparent;
+        has-icon: true;
+        icon: Icons.chevron-down;
+        clicked => { menu.show(); }
+    }
+    menu := ChoiceMenu {
+        host-x: root.absolute-position.x;
+        host-y: root.absolute-position.y;
+        anchor-x: btn.absolute-position.x;
+        anchor-y: btn.absolute-position.y;
+        anchor-w: btn.width;
+        anchor-h: btn.height;
+        menu-width: root.menu-width;
+        items: root.items;
+        current: root.current;
+        picked(i) => { HistoryFilter.pick(root.kind, i); }
+    }
+}
+
+// Календарь поверх экрана: щелчок по дню — этот день, второй щелчок — промежуток.
+component HistoryCalendar inherits FocusScope {
+    in property <length> at-x;
+    in property <length> at-y;
+    callback closed();
+
+    property <length> cell: 40px;
+    property <bool> shown: false;
+    init => { self.focus(); }
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.shown = true;
+        }
+    }
+    key-pressed(event) => {
+        if (event.text == Key.Escape || event.text == Key.Return) {
+            root.closed();
+            return accept;
+        }
+        return reject;
+    }
+    TouchArea { clicked => { root.closed(); } }
+
+    card := Rectangle {
+        x: Math.max(Layout.space-xs, Math.min(root.at-x, root.width - self.width - Layout.space-xs));
+        y: root.at-y + (root.shown ? 0px : -Motion.pop-offset);
+        width: 7 * root.cell + 2 * Layout.space-md;
+        height: body.preferred-height;
+        animate y { duration: Motion.pop-open; easing: spring(0); }
+        opacity: root.shown ? 1 : 0;
+        animate opacity { duration: Motion.pop-fade; easing: ease-out-quad; }
+        border-radius: Layout.radius-l;
+        border-width: 1px;
+        border-color: Glassy.lens-rim.with-alpha(Glassy.lens-rim-alpha);
+        Glass {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: Layout.radius-l - 1px;
+        }
+        TouchArea { }
+
+        body := VerticalLayout {
+            padding: Layout.space-md;
+            spacing: Layout.space-xs;
+            HorizontalLayout {
+                height: Layout.control-h;
+                IconButton {
+                    icon: Icons.chevron-left;
+                    label: @tr("Предыдущий месяц");
+                    clicked => { HistoryFilter.shift-month(-1); }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: HistoryFilter.month;
+                    color: Palette.text;
+                    font-size: Type.body;
+                    font-weight: Type.semibold;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                IconButton {
+                    icon: Icons.chevron-right;
+                    label: @tr("Следующий месяц");
+                    enabled: HistoryFilter.can-next;
+                    opacity: HistoryFilter.can-next ? 1 : 0.35;
+                    clicked => { HistoryFilter.shift-month(1); }
+                }
+            }
+            HorizontalLayout {
+                height: 20px;
+                for d in [@tr("пн"), @tr("вт"), @tr("ср"), @tr("чт"), @tr("пт"), @tr("сб"), @tr("вс")] : Text {
+                    width: root.cell;
+                    text: d;
+                    color: Palette.secondary;
+                    font-size: Type.cap;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                height: 6 * root.cell;
+                for d[i] in HistoryFilter.days : Rectangle {
+                    x: Math.mod(i, 7) * root.cell;
+                    y: Math.floor(i / 7) * root.cell;
+                    width: root.cell;
+                    height: root.cell;
+                    accessible-role: button;
+                    accessible-label: d.label;
+                    accessible-enabled: !d.future;
+                    accessible-action-default => { HistoryFilter.pick-day(i); }
+                    // полоса промежутка
+                    Rectangle {
+                        y: 4px;
+                        height: parent.height - 8px;
+                        width: parent.width;
+                        background: d.inside && !d.edge ? Palette.glass-selected : transparent;
+                    }
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        border-radius: 16px;
+                        background: d.edge ? Palette.accent : day-area.has-hover && !d.future ? Palette.glass-hover : transparent;
+                        border-width: d.today && !d.edge ? 1px : 0px;
+                        border-color: Palette.accent;
+                        Text {
+                            text: d.day;
+                            color: d.edge ? Palette.on-accent : d.future || !d.in-month ? Palette.disabled-fg : Palette.text;
+                            font-size: Type.cap;
+                            font-weight: d.played ? Type.semibold : Type.regular;
+                        }
+                        // точка — в этот день слушали
+                        Rectangle {
+                            y: 26px;
+                            width: 4px;
+                            height: 4px;
+                            border-radius: 2px;
+                            background: d.played && !d.edge ? Palette.accent : transparent;
+                        }
+                    }
+                    day-area := TouchArea {
+                        enabled: !d.future;
+                        mouse-cursor: pointer;
+                        clicked => { HistoryFilter.pick-day(i); }
+                    }
+                }
+            }
+            Text {
+                text: @tr("Второй щелчок задаёт промежуток");
+                color: Palette.secondary;
+                font-size: Type.cap;
+                horizontal-alignment: center;
+            }
+            Button {
+                text: @tr("Готово");
+                kind: 0;
+                clicked => { root.closed(); }
+            }
+        }
+    }
+}
+
+export component HistoryScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
+    in property <[HistoryRowData]> history;
+    callback play-entry(int);
+    callback clear-history();
+    callback toggle-favorite(int);
+    callback play-next-track(int);
+    callback enqueue-track(int);
+    callback playlist-picker-requested(int, length, length);
+    callback request-cover(int);
+    // убрать прослушивание (номер строки истории)
+    callback remove-entry(int);
+    // вернуть клавиши программе после календаря
+    callback refocus();
+
+    clip: true;
+    init => {
+        HistoryFilter.calendar-open = false;
+        HistoryFilter.opened();
+    }
+
+    property <int> mode: TrackCols.mode-for(root.width);
+    in property <bool> online-metadata: false;
+    callback refresh-metadata(int);
+    property <int> menu-index: -1;
+    property <int> menu-id: -1;
+    property <length> menu-x;
+    property <length> menu-y;
+
+    function open-menu(id: int, x: length, y: length) {
+        root.menu-id = id;
+        root.menu-x = x - root.absolute-position.x;
+        root.menu-y = y - root.absolute-position.y;
+        ctx-menu.show();
+    }
+
+    ctx-menu := TrackMenu {
+        x: root.menu-x;
+        y: root.menu-y;
+        track-id: root.menu-id;
+        play-next => { root.play-next-track(root.menu-id); }
+        enqueue => { root.enqueue-track(root.menu-id); }
+        playlist-item: true;
+        playlist-requested => {
+            root.playlist-picker-requested(root.menu-id, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+        }
+        online-metadata: root.online-metadata;
+        refresh-metadata => { root.refresh-metadata(root.menu-id); }
+        history-item: true;
+        remove-history => { root.remove-entry(root.menu-index); }
+    }
+
+    VerticalLayout {
+        TopBar {
+            title: @tr("История");
+            subtitle: HistoryFilter.summary;
+        }
+
+        // очистка, поиск и порядок
+        PageBg {
+            height: Layout.toolbar-h;
+            HorizontalLayout {
+                padding-left: Layout.page-pad;
+                padding-right: Layout.page-pad;
+                spacing: Layout.space-xs;
+                alignment: stretch;
+                Button {
+                    text: @tr("Очистить историю");
+                    kind: 1;
+                    has-icon: true;
+                    icon: Icons.trash;
+                    width: 200px;
+                    enabled: HistoryFilter.total > 0;
+                    clicked => { root.clear-history(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                FormField {
+                    width: Math.clamp(root.width - 2 * Layout.page-pad - 200px - order.width - 3 * Layout.space-xs, 120px, 260px);
+                    placeholder: @tr("Песня или исполнитель");
+                    text <=> HistoryFilter.query;
+                    changed text => { HistoryFilter.text-edited(); }
+                }
+                order := FilterButton {
+                    kind: 5;
+                    always: true;
+                    items: [@tr("Сначала новые"), @tr("Сначала старые"), @tr("По названию"), @tr("По исполнителю"),
+                        @tr("Чаще слушали"), @tr("Дольше слушали"), @tr("Меньше слушали"), @tr("По источнику")];
+                    current: HistoryFilter.order;
+                }
+            }
+        }
+
+        // отбор; не помещается — ряд листается вбок
+        PageBg {
+            height: Layout.toolbar-h;
+            Flickable {
+                x: 0;
+                width: parent.width;
+                height: Layout.control-h;
+                y: 0;
+                content-width: Math.max(self.width, filters.preferred-width);
+                interactive: filters.preferred-width > self.width;
+                filters := HorizontalLayout {
+                    x: 0;
+                    width: self.preferred-width;
+                    padding-left: Layout.page-pad;
+                    padding-right: Layout.page-pad;
+                    spacing: Layout.space-xs;
+                    alignment: start;
+                    period := FilterButton {
+                        kind: 0;
+                        title: @tr("Период");
+                        items: [@tr("Всё время"), @tr("Сегодня"), @tr("Вчера"), @tr("За 7 дней"), @tr("За 30 дней"),
+                            @tr("Этот месяц"), @tr("Прошлый месяц"), @tr("Этот год"), @tr("Выбрать дни…")];
+                        current: HistoryFilter.period;
+                        chosen: HistoryFilter.period == 8 ? HistoryFilter.custom-period : self.items[HistoryFilter.period];
+                    }
+                    FilterButton {
+                        kind: 1;
+                        title: @tr("Время суток");
+                        menu-width: 240px;
+                        items: [@tr("Любое время"), @tr("Утро, 5–12"), @tr("День, 12–18"), @tr("Вечер, 18–23"),
+                            @tr("Ночь, 23–5"), @tr("Свой промежуток")];
+                        current: HistoryFilter.time;
+                    }
+                    if HistoryFilter.time == 5 : HorizontalLayout {
+                        spacing: Layout.space-xs;
+                        Text {
+                            text: @tr("с");
+                            color: Palette.secondary;
+                            font-size: Type.body;
+                            vertical-alignment: center;
+                        }
+                        FormField {
+                            width: 120px;
+                            placeholder: "00:00";
+                            text <=> HistoryFilter.time-from;
+                            changed text => { HistoryFilter.text-edited(); }
+                        }
+                        Text {
+                            text: @tr("до");
+                            color: Palette.secondary;
+                            font-size: Type.body;
+                            vertical-alignment: center;
+                        }
+                        FormField {
+                            width: 120px;
+                            placeholder: "24:00";
+                            text <=> HistoryFilter.time-to;
+                            changed text => { HistoryFilter.text-edited(); }
+                        }
+                    }
+                    FilterButton {
+                        kind: 2;
+                        title: @tr("День недели");
+                        items: [@tr("Любой день"), @tr("Будни"), @tr("Выходные"), @tr("Понедельник"), @tr("Вторник"),
+                            @tr("Среда"), @tr("Четверг"), @tr("Пятница"), @tr("Суббота"), @tr("Воскресенье")];
+                        current: HistoryFilter.weekday;
+                    }
+                    FilterButton {
+                        kind: 3;
+                        title: @tr("Источник");
+                        items: HistoryFilter.source-items;
+                        current: HistoryFilter.source;
+                    }
+                    FilterButton {
+                        kind: 4;
+                        title: @tr("Показать");
+                        items: [@tr("Все прослушивания"), @tr("Только избранное"), @tr("Дослушанные"), @tr("Недослушанные"), @tr("Без повторов")];
+                        current: HistoryFilter.show;
+                    }
+                    if HistoryFilter.active : Button {
+                        text: @tr("Сбросить");
+                        kind: 2;
+                        has-icon: true;
+                        icon: Icons.x;
+                        clicked => { HistoryFilter.reset(); }
+                    }
+                }
+            }
+        }
+
+        if root.history.length == 0 : RevealIn {
+            vertical-stretch: 1;
+            EmptyState {
+                width: parent.width;
+                y: 0;
+                height: parent.height - Dock.inset;
+                icon: Icons.clock;
+                title: HistoryFilter.total == 0 ? @tr("История прослушиваний пока пуста") : @tr("Ничего не нашлось");
+                body: HistoryFilter.total == 0
+                    ? @tr("В историю попадают треки, прослушанные хотя бы наполовину (паузы не считаются)")
+                    : @tr("Таких прослушиваний нет — измените отбор или сбросьте его");
+            }
+        }
+
+        if root.history.length > 0 : TrackTableHead {
+            mode: root.mode;
+            album-label: @tr("Когда");
+            show-source: false;
+        }
+
+        if root.history.length > 0 : list := ListView {
+            property <int> revision: HistoryFilter.revision;
+            changed revision => { list.content-y = 0px; }
+            changed content-y => { Motion.scroll-tick += 1; }
+            vertical-stretch: 1;
+            for entry[i] in root.history : VerticalLayout {
+                width: list.width;
+                // заголовок дня («Сегодня», «Вчера», «3 декабря») над первой записью дня
+                if entry.day != "" : Rectangle {
+                    height: 40px;
+                    WheelForward {
+                        x: 0;
+                        y: 0;
+                        width: 100%;
+                        height: 100%;
+                        wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy, list.visible-height, list.content-height); }
+                    }
+                    Text {
+                        x: Layout.page-pad;
+                        y: parent.height - self.height - 6px;
+                        text: entry.day;
+                        color: Palette.text;
+                        font-size: Type.body;
+                        font-weight: Type.semibold;
+                    }
+                }
+                TrackRow {
+                    width: list.width;
+                    tail: i == root.history.length - 1 ? Dock.inset : 0px;
+                    mode: root.mode;
+                    show-source: false;
+                    index: i;
+                    recording-id: entry.recording-id;
+                    title: entry.title;
+                    artist: entry.artist;
+                    duration: entry.duration;
+                    played-at: entry.played-at;
+                    wheel-direct: !Motion.smooth-scroll;
+                    wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy * 1px, list.visible-height, list.content-height); }
+                    cover: entry.cover;
+                    has-cover: entry.has-cover;
+                    favorite: entry.favorite;
+                    playing: entry.playing;
+                    want-cover: true;
+                    base: transparent;
+                    play => { root.play-entry(i); }
+                    favorite-clicked(id) => { root.toggle-favorite(id); }
+                    menu-requested(id, x, y) => {
+                        root.menu-index = i;
+                        root.open-menu(id, x, y);
+                    }
+                    cover-requested(idx) => { root.request-cover(idx); }
+                }
+            }
+        }
+    }
+
+    if HistoryFilter.calendar-open : HistoryCalendar {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        at-x: period.absolute-position.x - root.absolute-position.x;
+        at-y: Layout.page-head-h + Layout.toolbar-h + Layout.control-h + Layout.space-xs;
+        closed => {
+            HistoryFilter.calendar-open = false;
+            root.refocus();
+        }
+    }
+}

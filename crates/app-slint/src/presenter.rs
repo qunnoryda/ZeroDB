@@ -13,8 +13,8 @@ use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, Timer, 
 
 use crate::artwork::{Artwork, Decoded, Target};
 use crate::lyrics::{
-    LyricsMenuAction, LyricsMode, caption, current_line_index, format_offset, lyrics_mode, menu_entries, shifted_position,
-    transliterate,
+    LyricsMenuAction, LyricsMode, ShownLine, caption, current_line_index, format_offset, lyrics_mode, menu_entries, shifted_position,
+    timeline, transliterate,
 };
 use crate::media_controls::{MediaSmtc, Playback, TrackMeta};
 use crate::{AlbumData, AppWindow, ArtistData, CoverSync, HistoryRowData, LyricsActions, QueueRowData, SearchItemData, TrackRowData, TransferRowData};
@@ -24,18 +24,23 @@ mod blur_zones;
 mod albums_online;
 mod artist_online;
 mod equalizer;
+mod history;
 mod home;
 mod lang;
-mod now_artist;
+mod mixes;
+mod wave;
 mod playback;
+mod profile;
 mod playlists;
 mod account;
+mod devices;
+pub mod room;
 mod onboarding;
 mod scrobble;
 mod search;
 mod services;
 mod search_history;
-mod sidebar;
+mod pins;
 mod tools;
 mod stats;
 mod smart;
@@ -63,6 +68,8 @@ enum SearchMeta {
     PlaylistStrip,
     /// Строка вкладки «Альбомы» (индекс в `albums_online.hits`).
     Album(usize),
+    /// Строка вкладки «Плейлисты» (индекс в `visible_playlists`).
+    Playlist,
     Record { recording: RecordingId, remote: bool },
     Copy { recording: RecordingId, candidate: CandidateId },
 }
@@ -71,6 +78,21 @@ enum SearchMeta {
 const LYRICS_CACHE: usize = 8;
 /// Сколько ждём текст из интернета, прежде чем показать «Текст не найден».
 const LYRICS_WAIT: Duration = Duration::from_secs(20);
+/// Пауза после смены ширины окна, прежде чем переносить строки текста заново.
+const LYRICS_REWRAP_DELAY: Duration = Duration::from_millis(150);
+
+/// Строка короче сменяется быстрее, чтобы список не отставал от песни.
+const LYRICS_QUICK_MS: u64 = 1_200;
+
+/// Для чего нарисованы картинки строк текста песни.
+#[derive(PartialEq)]
+struct LyricsPicKey {
+    lines: Vec<SharedString>,
+    scale: u32,
+    width: u32,
+}
+
+type LyricsRows = std::sync::Arc<std::sync::Mutex<Option<Vec<Vec<crate::lyrics_blur::Row>>>>>;
 const ROW_COVER_PX: u16 = 64;
 const TILE_COVER_PX: u16 = 256;
 const NOW_COVER_PX: u16 = 128;
@@ -91,6 +113,12 @@ struct Album {
 
 pub struct Presenter {
     ui: Weak<AppWindow>,
+    /// Своё воспроизведение: `playback` ниже — то, что показывает плеер, и это может быть другое устройство.
+    local_playback: Option<PlaybackSnapshot>,
+    /// Музыка сейчас на другом устройстве.
+    other: Option<ActiveDevice>,
+    /// Комната «Слушать вместе» (пустой код — нет).
+    room: core_model::RoomStatus,
     core: CoreHandle,
     covers: CoverStore,
     artwork: Artwork,
@@ -118,6 +146,8 @@ pub struct Presenter {
     search_covers: Vec<Option<CoverKey>>,
     /// Записи с раскрытыми «Копиями».
     search_expanded: HashSet<i64>,
+    /// Отложенная пересборка выдачи поиска (объединяет серию событий с деталями).
+    search_rebuild_pending: bool,
     /// Вкладки поиска, исполнители выдачи и список ожидаемых источников (presenter/search.rs).
     search_ui: search::SearchUi,
     /// Подробности (копии) по записи; запрошены ли уже.
@@ -140,12 +170,21 @@ pub struct Presenter {
     pending_transfer: Option<TransferId>,
 
     favorites: Vec<LibraryTrackRow>,
+    /// Сердечко сетевого трека, переключённое до ответа ядра (сбрасывается, когда пришёл список избранного).
+    remote_favorites: HashMap<i64, bool>,
     favorites_model: Rc<VecModel<TrackRowData>>,
 
     history: Vec<HistoryEntry>,
     history_model: Rc<VecModel<HistoryRowData>>,
+    /// Экран «История»: вся история, отбор и порядок (presenter/history.rs).
+    history_view: history::HistoryState,
+    /// Страница «Профиль» (presenter/profile.rs).
+    profile: profile::ProfileState,
 
     artists: Vec<ArtistRow>,
+    /// Строки экрана «Исполнители»: фонотека и сетевые исполнители из истории (см. `screen_artists`).
+    /// Индексы совпадают с `artists_model` и с `Target::ArtistAvatar`.
+    artists_screen: Vec<ScreenArtist>,
     artists_model: Rc<VecModel<ArtistData>>,
     /// Имя открытого исполнителя. По нему отсекаются устаревшие ответы ядра.
     artist_name: Option<String>,
@@ -161,6 +200,12 @@ pub struct Presenter {
 
     playback: Option<PlaybackSnapshot>,
     active_recording: Option<RecordingId>,
+    /// Прошлая запись с флагом `playing` в моделях треков (для точечного обновления).
+    playing_flag_rec: Option<i64>,
+    /// Прошлая «играющая» строка в `history_model` (для точечного обновления).
+    history_playing: Option<usize>,
+    /// Скрытые экраны (Главная, Избранное, Плейлисты) пропускали запрос обложки — при показе будим таймеры.
+    hidden_cover_asks: bool,
     active_candidate: Option<CandidateId>,
     /// Кандидат, для которого уже отправлен `GetCandidateDetails` (чтобы не дублировать запросы).
     now_format_requested: Option<CandidateId>,
@@ -173,9 +218,22 @@ pub struct Presenter {
     lyrics_cache: Vec<(RecordingId, Option<LyricsData>)>,
     /// Времена строк синхронизированного текста текущего трека, мс по возрастанию.
     lyrics_times: Vec<u64>,
+    /// Сами строки (спетые и проигрыши): по ним считается заливка.
+    lyrics_shown: Vec<ShownLine>,
     /// Подсвеченная строка (`-1` — нет).
     lyrics_index: i32,
     lyrics_model: Rc<VecModel<SharedString>>,
+    /// Размытые картинки строк (lyrics_blur.rs): слабое и сильное размытие, по строке на элемент
+    /// (у пустых строк — пустая картинка). Считаются в фоне один раз на текст и масштаб окна.
+    lyrics_pics: [Rc<VecModel<Image>>; 4],
+    /// Для какого текста и масштаба уже посчитаны (или считаются) картинки.
+    lyrics_blur_key: Option<LyricsPicKey>,
+    /// Ширина области текста на экране «Сейчас играет», px (0 — экран ещё не открывали): по ней длинные
+    /// строки переносятся. Смена ширины ждёт паузы — окно могут тянуть за край.
+    lyrics_width: u32,
+    lyrics_width_timer: Timer,
+    /// Ряды строк, показанные сейчас: те же переносы при другой ширине заново не рисуются.
+    lyrics_rows: LyricsRows,
     /// Запись, для которой сейчас показано «Загрузка текста…» (`None` — не ждём).
     lyrics_loading_for: Option<RecordingId>,
     /// Таймаут ожидания текста: по истечении показывает «Текст не найден».
@@ -189,6 +247,8 @@ pub struct Presenter {
 
     /// Системные медиа-элементы управления (SMTC); `None`, если недоступны.
     media: Option<MediaSmtc>,
+    /// Ключ, позиция (мс) и момент последней синхронизации SMTC/Discord.
+    last_media_sync: Option<(MediaSyncKey, u64, Instant)>,
     /// Скорость, таймер сна, устройства вывода (1.3).
     extras: playback::PlaybackExtras,
     /// Обновления и Discord (presenter/services.rs).
@@ -198,13 +258,16 @@ pub struct Presenter {
     playlists: playlists::PlaylistState,
     /// Экран «Главная» (presenter/home.rs).
     home: home::HomeState,
+    /// Миксы: раздел «Главной» и страница микса (presenter/mixes.rs).
+    mixes: mixes::MixesState,
+    /// «Моя волна» (presenter/wave.rs).
+    wave: wave::WaveUi,
     /// Онлайн-раздел страницы исполнителя и онлайн-релиз на экране «Альбом».
     online_artist: artist_online::OnlineArtistState,
-    now_artist: now_artist::NowArtistState,
     /// Альбомы в поиске и сохранённые релизы (presenter/albums_online.rs).
     albums_online: albums_online::AlbumsState,
-    /// Сайдбар: «Закреплённое» и «Недавние» (presenter/sidebar.rs).
-    sidebar: sidebar::SidebarState,
+    /// Закреплённые плейлисты (presenter/pins.rs).
+    pins: pins::PinState,
     /// История поиска (presenter/search_history.rs).
     search_history: search_history::SearchHistoryState,
     /// Адаптеры и аккаунты (presenter/adapters.rs).
@@ -230,6 +293,9 @@ impl Presenter {
     pub fn new(ui: &AppWindow, core: CoreHandle, covers: CoverStore, artwork: Artwork) -> Self {
         let p = Self {
             ui: ui.as_weak(),
+            local_playback: None,
+            other: None,
+            room: Default::default(),
             core,
             covers,
             artwork,
@@ -250,6 +316,7 @@ impl Presenter {
             search_meta: Vec::new(),
             search_covers: Vec::new(),
             search_expanded: HashSet::new(),
+            search_rebuild_pending: false,
             search_ui: search::SearchUi::new(ui),
             details: HashMap::new(),
             transfer_phases: HashMap::new(),
@@ -262,10 +329,14 @@ impl Presenter {
             pending_since: None,
             pending_transfer: None,
             favorites: Vec::new(),
+            remote_favorites: HashMap::new(),
             favorites_model: Rc::new(VecModel::default()),
             history: Vec::new(),
             history_model: Rc::new(VecModel::default()),
+            history_view: history::HistoryState::new(ui),
+            profile: profile::ProfileState::new(ui),
             artists: Vec::new(),
+            artists_screen: Vec::new(),
             artists_model: Rc::new(VecModel::default()),
             artist_name: None,
             artist_albums: Vec::new(),
@@ -278,6 +349,9 @@ impl Presenter {
             queue_model: Rc::new(VecModel::default()),
             playback: None,
             active_recording: None,
+            playing_flag_rec: None,
+            history_playing: None,
+            hidden_cover_asks: false,
             active_candidate: None,
             now_format_requested: None,
             now_cover_key: None,
@@ -285,25 +359,33 @@ impl Presenter {
             settings_applied: false,
             lyrics_cache: Vec::new(),
             lyrics_times: Vec::new(),
+            lyrics_shown: Vec::new(),
             lyrics_index: -1,
             lyrics_model: Rc::new(VecModel::default()),
+            lyrics_pics: std::array::from_fn(|_| Rc::new(VecModel::default())),
+            lyrics_blur_key: None,
+            lyrics_width: 0,
+            lyrics_width_timer: Timer::default(),
+            lyrics_rows: LyricsRows::default(),
             lyrics_loading_for: None,
             lyrics_timeout: Timer::default(),
             lyrics_offset_ms: 0,
             lyrics_translit: false,
             lyrics_menu: Vec::new(),
             media: None,
+            last_media_sync: None,
             extras: Default::default(),
             services: Default::default(),
             playlists: playlists::PlaylistState::new(ui),
             home: home::HomeState::new(ui),
+            mixes: mixes::MixesState::new(ui),
+            wave: wave::WaveUi::new(ui),
             online_artist: artist_online::OnlineArtistState::new(ui),
-            now_artist: now_artist::NowArtistState::default(),
             albums_online: albums_online::AlbumsState::new(ui),
             tools: tools::ToolsState::new(ui),
             stats: stats::StatsState::new(ui),
             smart: smart::SmartState::new(ui),
-            sidebar: sidebar::SidebarState::new(ui),
+            pins: pins::PinState::default(),
             search_history: Default::default(),
             adapters: adapters::AdaptersState::new(ui),
             eq: equalizer::EqState::new(ui),
@@ -313,6 +395,10 @@ impl Presenter {
             blur_zones_path: None,
         };
         ui.set_lyrics_lines(ModelRc::from(p.lyrics_model.clone()));
+        ui.set_lyrics_pic_sharp(ModelRc::from(p.lyrics_pics[0].clone()));
+        ui.set_lyrics_pic_b1(ModelRc::from(p.lyrics_pics[1].clone()));
+        ui.set_lyrics_pic_b2(ModelRc::from(p.lyrics_pics[2].clone()));
+        ui.set_lyrics_pic_b3(ModelRc::from(p.lyrics_pics[3].clone()));
         ui.set_tracks(ModelRc::from(p.tracks_model.clone()));
         ui.set_albums(ModelRc::from(p.albums_model.clone()));
         ui.set_album_tracks(ModelRc::from(p.album_tracks_model.clone()));
@@ -339,6 +425,16 @@ impl Presenter {
 
     pub fn apply(&mut self, event: CoreEvent) {
         let Some(ui) = self.ui() else { return };
+        let media_dirty = match &event {
+            CoreEvent::PlaybackUpdated(p) => {
+                let (prev, elapsed) = match self.last_media_sync {
+                    Some((k, pos, at)) => (Some((k, pos)), at.elapsed()),
+                    None => (None, Duration::ZERO),
+                };
+                should_sync_media_playback(prev, elapsed, MediaSyncKey::from_playback(p), p.position_ms)
+            }
+            _ => affects_media(&event, self.active_recording),
+        };
         match event {
             CoreEvent::FullSnapshot {
                 playback,
@@ -350,11 +446,12 @@ impl Presenter {
                 online_metadata,
                 active_transfers,
                 crossfade_ms,
+                resume_playback,
                 output_device,
                 ..
             } => {
                 self.set_queue(queue);
-                self.set_transfers(&ui, active_transfers);
+                self.set_transfers(&ui, active_transfers, true);
                 self.set_playback(&ui, playback);
                 // Только первый снимок: дальше UI сам держит свои значения и шлёт изменения ядру,
                 // а повторный снимок (восстановление свёрнутого окна) их не перезаписывает.
@@ -363,14 +460,18 @@ impl Presenter {
                     self.apply_saved_settings(&ui, replay_gain_mode, replay_gain_preamp_db, ui_prefs, online_metadata);
                     self.show_equalizer(&ui, equalizer);
                     self.show_audio_settings(&ui, crossfade_ms, output_device);
+                    ui.set_resume_playback(resume_playback);
                 }
             }
             CoreEvent::OutputDevices { devices, selected } => self.set_output_devices(&ui, devices, selected),
             CoreEvent::PlaybackUpdated(p) => self.set_playback(&ui, p),
             CoreEvent::QueueDelta { ops, .. } => {
                 for op in ops {
-                    if let QueueDeltaOp::Reset(rows) = op {
-                        self.set_queue(rows);
+                    match op {
+                        QueueDeltaOp::Reset(rows) => self.set_queue(rows),
+                        QueueDeltaOp::UpdateRow { row, .. } => self.update_queue_row(row),
+                        // Вставки и перестановки ядро присылает целым Reset.
+                        _ => {}
                     }
                 }
                 // Строка готовящегося трека могла прийти позже статуса: показываем его.
@@ -407,14 +508,18 @@ impl Presenter {
                 }
                 if self.active_candidate_id() == Some(cand_id) {
                     self.refresh_now_format(&ui);
+                    if self.discord_active() {
+                        let meta = self.media_track();
+                        self.sync_discord(&meta); // у Discord появилась страница источника для обложки
+                    }
                 }
-                self.rebuild_search();
+                self.schedule_search_rebuild();
             }
             CoreEvent::RecordingPromoted { transient_recording_id, persistent_recording_id, candidate_id_map } => {
                 self.recording_promoted(transient_recording_id, persistent_recording_id, &candidate_id_map);
                 self.refresh_now(&ui);
             }
-            CoreEvent::TransfersUpdated { items, .. } => self.set_transfers(&ui, items),
+            CoreEvent::TransfersUpdated { items, .. } => self.set_transfers(&ui, items, false),
             CoreEvent::CacheStats { ephemeral_bytes, pinned_bytes, limit_bytes } => {
                 set_cache(&ui, ephemeral_bytes, pinned_bytes, limit_bytes);
             }
@@ -433,6 +538,8 @@ impl Presenter {
                 self.lang.account = Some(s.clone());
                 self.set_account(&ui, s);
             }
+            CoreEvent::Devices(s) => self.set_devices(&ui, s),
+            CoreEvent::Room(s) => self.set_room(&ui, s),
             CoreEvent::Scrobble(s) => {
                 self.lang.scrobble = Some(s.clone());
                 self.set_scrobble(&ui, s);
@@ -468,7 +575,9 @@ impl Presenter {
                 }
             }
             CoreEvent::Library(LibraryEvent::Favorites { rows }) => self.set_favorites(&ui, rows),
-            CoreEvent::Library(LibraryEvent::History { rows }) => self.set_history(rows),
+            CoreEvent::Library(LibraryEvent::History { rows }) => self.set_history(&ui, rows),
+            CoreEvent::Library(LibraryEvent::AllHistory { rows }) => self.set_all_history(rows),
+            CoreEvent::Library(LibraryEvent::Profile(p)) => self.apply_profile(&ui, p),
             CoreEvent::Library(LibraryEvent::Artists { rows }) => {
                 self.set_artists(rows);
                 // Страница открытого исполнителя могла устареть (сканирование, удаление папки).
@@ -499,12 +608,19 @@ impl Presenter {
             CoreEvent::Library(LibraryEvent::Problems { duplicates, broken }) => self.on_problems(&ui, duplicates, broken),
             CoreEvent::Library(LibraryEvent::Stats { period, summary }) => self.apply_stats(&ui, period, summary),
             CoreEvent::Home(e) => self.apply_home(&ui, e),
+            CoreEvent::Wave(s) => self.apply_wave(&ui, s),
             CoreEvent::Library(LibraryEvent::BackupDone { message }) => ui.set_backup_status(message.into()),
-            CoreEvent::Error { message } => ui.set_error_text(message.into()),
+            CoreEvent::Error { message } => {
+                self.mix_error(&ui);
+                ui.set_error_text(message.into());
+            }
             CoreEvent::Playlist(e) => self.apply_playlist(&ui, e),
             CoreEvent::Smart(e) => self.on_smart_event(&ui, e),
         }
-        self.sync_media();
+        if media_dirty {
+            self.sync_media();
+        }
+        crate::refresh_taskbar(&ui);
     }
 
     /// Подключает системные медиа-элементы управления к окну (после `show()`).
@@ -518,13 +634,22 @@ impl Presenter {
 
     /// Передаёт системе текущий трек и состояние; SMTC сам отсекает неизменившиеся значения.
     fn sync_media(&mut self) {
-        self.sync_discord();
-        if self.media.is_none() {
+        let need_discord = self.discord_active();
+        let need_media = self.media.is_some();
+        if !need_discord && !need_media {
             return;
         }
-        let track = self.media_track();
-        let state = self.playback.as_ref().and_then(|p| Playback::from_status(p.status));
         let progress_ms = self.live_position_ms();
+        self.last_media_sync =
+            self.playback.as_ref().map(|p| (MediaSyncKey::from_playback(p), progress_ms, Instant::now()));
+        let track = self.media_track();
+        if need_discord {
+            self.sync_discord(&track);
+        }
+        if !need_media {
+            return;
+        }
+        let state = self.playback.as_ref().and_then(|p| Playback::from_status(p.status));
         let speed = self.playback.as_ref().map_or(1.0, |p| p.speed);
         let Some(media) = self.media.as_mut() else { return };
         media.set_track(track);
@@ -535,6 +660,15 @@ impl Presenter {
 
     /// Метаданные текущего трека: из библиотеки, затем из очереди или результатов поиска.
     fn media_track(&self) -> Option<TrackMeta> {
+        if let Some(o) = &self.other {
+            return Some(TrackMeta {
+                title: o.playing.title.clone(),
+                artist: o.playing.artist.clone(),
+                album: String::new(),
+                cover_path: o.cover_key.as_ref().and_then(|k| self.covers.thumbnail_path(k, TILE_COVER_PX)),
+                duration: o.playing.duration_ms.map(Duration::from_millis),
+            });
+        }
         let rec = self.active_recording?;
         let active_entry = self.playback.as_ref().and_then(|p| p.active_entry_id);
         let playback_duration = self.playback.as_ref().and_then(|p| p.duration_ms);
@@ -567,6 +701,14 @@ impl Presenter {
     }
 
     fn set_playback(&mut self, ui: &AppWindow, p: PlaybackSnapshot) {
+        self.local_playback = Some(p.clone());
+        // Музыка на другом устройстве: своё покажем, когда она вернётся сюда.
+        if self.other.is_none() {
+            self.show_playback(ui, p);
+        }
+    }
+
+    fn show_playback(&mut self, ui: &AppWindow, p: PlaybackSnapshot) {
         // Пока трек готовится, кнопка показывает «Пауза» (нажатие — открыть его на паузе).
         let preparing = p.status == PlaybackStatus::PreparingPending;
         ui.set_is_playing(p.status == PlaybackStatus::Playing || (preparing && !p.pending_paused));
@@ -586,6 +728,7 @@ impl Presenter {
         let rec_changed = self.active_recording != shown;
         let cand_changed = self.active_candidate != p.active_candidate_id;
         let active_entry = p.active_entry_id;
+        let prev_entry = self.playback.as_ref().and_then(|q| q.active_entry_id);
         self.active_recording = shown;
         self.active_candidate = p.active_candidate_id;
         self.playback = Some(p);
@@ -597,19 +740,34 @@ impl Presenter {
             self.refresh_lyrics(ui);
         }
         // Подсветка текущего в очереди (и его номер — для «Далее в очереди» на панели).
-        ui.set_queue_current(self.queue_rows.iter().position(|r| Some(r.entry_id) == active_entry).map_or(-1, |i| i as i32));
-        for (i, row) in self.queue_rows.iter().enumerate() {
-            if let Some(mut d) = self.queue_model.row_data(i) {
-                let current = Some(row.entry_id) == active_entry;
-                if d.current != current {
-                    d.current = current;
-                    self.queue_model.set_row_data(i, d);
-                }
+        if prev_entry != active_entry {
+            if let Some(prev) = prev_entry
+                && let Some(i) = self.queue_rows.iter().position(|r| r.entry_id == prev)
+                && let Some(mut d) = self.queue_model.row_data(i)
+                && d.current
+            {
+                d.current = false;
+                self.queue_model.set_row_data(i, d);
             }
+            let new_pos = active_entry.and_then(|e| self.queue_rows.iter().position(|r| r.entry_id == e));
+            if let Some(i) = new_pos
+                && let Some(mut d) = self.queue_model.row_data(i)
+                && !d.current
+            {
+                d.current = true;
+                self.queue_model.set_row_data(i, d);
+            }
+            ui.set_queue_current(new_pos.map_or(-1, |i| i as i32));
+            self.refresh_queue_next(ui);
         }
+        self.show_wave_playback(ui);
     }
 
     fn refresh_now(&mut self, ui: &AppWindow) {
+        if let Some(other) = self.other.clone() {
+            self.refresh_now_elsewhere(ui, &other);
+            return;
+        }
         let track = self.active_recording.and_then(|r| self.track_index.get(&r.0)).map(|&i| &self.tracks[i]);
         ui.set_has_track(self.active_recording.is_some());
         ui.set_now_recording_id(self.active_recording.map_or(-1, |r| r.0 as i32));
@@ -635,7 +793,7 @@ impl Presenter {
             (None, None) => String::new(),
         };
         ui.set_now_source(source.into());
-        let remote_favorite = self.active_recording.is_some_and(|rec| self.favorites.iter().any(|f| f.recording_id == rec));
+        let remote_favorite = self.active_recording.is_some_and(|rec| self.remote_is_favorite(rec.0));
         match (track, &remote) {
             (Some(t), _) => {
                 ui.set_now_title(t.title.clone().into());
@@ -655,10 +813,18 @@ impl Presenter {
             }
         }
         let key = track.and_then(|t| t.cover_key.clone()).or_else(|| remote.and_then(|r| r.2));
+        self.show_now_cover(ui, key);
+        self.refresh_now_format(ui);
+    }
+
+    fn show_now_cover(&mut self, ui: &AppWindow, key: Option<CoverKey>) {
         self.now_cover_key = key.clone();
         ui.set_now_has_cover(false);
         ui.set_now_big_has_cover(false);
-        ui.set_now_has_backdrop(false);
+        // Прежний размытый фон остаётся, пока не готов новый: иначе между треками мелькает пустая страница.
+        if key.is_none() {
+            set_now_big(ui, Image::default(), false);
+        }
         if let Some(key) = key {
             if let Some((img, _)) = self.request(&key, NOW_COVER_PX, Target::Now) {
                 ui.set_now_cover(crate::artwork::rounded(&img, NOW_SMALL_ROUND));
@@ -668,43 +834,105 @@ impl Presenter {
                 set_now_big(ui, img, true);
             }
         }
-        self.refresh_now_format(ui);
-        let artist = ui.get_now_artist().to_string();
-        self.refresh_now_artist(ui, &artist);
     }
 
     fn refresh_playing_flags(&mut self) {
         self.refresh_playlist_playing();
         self.refresh_home_recent_playing();
+        // tracks_model совпадает с self.tracks по порядку (set_tracks сортирует до построения track_index).
+        let prev = self.playing_flag_rec;
+        let curr = self.active_recording.map(|r| r.0);
+        self.playing_flag_rec = curr;
+        if prev != curr
+            && let Some(id) = prev
+            && let Some(&i) = self.track_index.get(&id)
+            && let Some(mut d) = self.tracks_model.row_data(i)
+            && d.playing
+        {
+            d.playing = false;
+            self.tracks_model.set_row_data(i, d);
+        }
+        if let Some(id) = curr
+            && let Some(&i) = self.track_index.get(&id)
+            && let Some(mut d) = self.tracks_model.row_data(i)
+            && !d.playing
+        {
+            d.playing = true;
+            self.tracks_model.set_row_data(i, d);
+        }
         let active = self.active_recording.map(|r| r.0 as i32);
-        let [home_liked, _] = self.home.song_models();
-        let online_top = self.online_artist.top_model();
-        for m in [&self.tracks_model, &self.album_tracks_model, &self.favorites_model, &self.artist_tracks_model, home_liked, online_top] {
-            for i in 0..m.row_count() {
-                let mut d = m.row_data(i).unwrap();
-                let playing = Some(d.recording_id) == active;
-                if d.playing != playing {
-                    d.playing = playing;
-                    m.set_row_data(i, d);
+        // album_tracks_model: локальный альбом проверяем по self.albums/self.tracks без клона строк;
+        // онлайн-релиз (artist_online.rs) может менять recording_id через online_promoted — там полный проход.
+        if let Some(oi) = self.open_album
+            && self.online_artist.release_tracks.is_none()
+            && let Some(album) = self.albums.get(oi)
+            && album.tracks.len() == self.album_tracks_model.row_count()
+        {
+            update_track_playing(&self.album_tracks_model, prev, curr, |i| {
+                album.tracks.get(i).and_then(|&ti| self.tracks.get(ti)).map(|t| t.recording_id.0)
+            });
+        } else {
+            for i in 0..self.album_tracks_model.row_count() {
+                if let Some(mut d) = self.album_tracks_model.row_data(i) {
+                    let playing = Some(d.recording_id) == active;
+                    if d.playing != playing {
+                        d.playing = playing;
+                        self.album_tracks_model.set_row_data(i, d);
+                    }
                 }
             }
         }
-        for i in 0..self.search_items_model.row_count() {
-            let mut d = self.search_items_model.row_data(i).unwrap();
-            let playing = d.kind == 0 && Some(d.recording_id) == active;
+        update_track_playing(&self.favorites_model, prev, curr, |i| self.favorites.get(i).map(|t| t.recording_id.0));
+        update_track_playing(&self.artist_tracks_model, prev, curr, |i| self.artist_tracks.get(i).map(|t| t.recording_id.0));
+        let [home_liked, _] = self.home.song_models();
+        update_track_playing(home_liked, prev, curr, |i| self.favorites.get(i).map(|t| t.recording_id.0));
+        update_track_playing(self.mixes.track_model(), prev, curr, |i| self.mixes.track_id(i));
+        // online_top: данные приватны в artist_online.rs (вне списка файлов), оставляем полный проход.
+        let online_top = self.online_artist.top_model();
+        for i in 0..online_top.row_count() {
+            let mut d = online_top.row_data(i).unwrap();
+            let playing = Some(d.recording_id) == active;
             if d.playing != playing {
                 d.playing = playing;
-                self.search_items_model.set_row_data(i, d);
+                online_top.set_row_data(i, d);
+            }
+        }
+        if prev != curr {
+            for (i, meta) in self.search_meta.iter().enumerate() {
+                let SearchMeta::Record { recording, .. } = *meta else { continue };
+                let playing = if Some(recording.0) == curr {
+                    true
+                } else if Some(recording.0) == prev {
+                    false
+                } else {
+                    continue;
+                };
+                if let Some(mut d) = self.search_items_model.row_data(i)
+                    && d.kind == 0
+                    && d.playing != playing
+                {
+                    d.playing = playing;
+                    self.search_items_model.set_row_data(i, d);
+                }
             }
         }
         let history_playing = self.history_playing_index();
-        for i in 0..self.history_model.row_count() {
-            let mut d = self.history_model.row_data(i).unwrap();
-            let playing = Some(i) == history_playing;
-            if d.playing != playing {
-                d.playing = playing;
+        if self.history_playing != history_playing {
+            if let Some(i) = self.history_playing
+                && let Some(mut d) = self.history_model.row_data(i)
+                && d.playing
+            {
+                d.playing = false;
                 self.history_model.set_row_data(i, d);
             }
+            if let Some(i) = history_playing
+                && let Some(mut d) = self.history_model.row_data(i)
+                && !d.playing
+            {
+                d.playing = true;
+                self.history_model.set_row_data(i, d);
+            }
+            self.history_playing = history_playing;
         }
     }
 
@@ -726,16 +954,28 @@ impl Presenter {
         }
     }
 
+    /// Поля текущего локального трека, от которых зависит `refresh_now`.
+    fn now_track_snapshot(&self) -> Option<(String, String, bool, Option<CoverKey>)> {
+        let rec = self.active_recording?;
+        let &i = self.track_index.get(&rec.0)?;
+        let t = &self.tracks[i];
+        Some((t.title.clone(), t.artist.clone(), t.is_favorite, t.cover_key.clone()))
+    }
+
     fn set_tracks(&mut self, ui: &AppWindow, total: u32, rows: Vec<LibraryTrackRow>) {
+        let now_before = self.now_track_snapshot();
         self.artwork.forget_targets(|t| matches!(t, Target::Track(_) | Target::Album(_)));
         self.tracks = rows;
         tools::sort_tracks(&mut self.tracks, self.tools.sort);
         self.track_index = self.tracks.iter().enumerate().map(|(i, t)| (t.recording_id.0, i)).collect();
         let data: Vec<_> = self.tracks.iter().map(|t| self.track_row(t)).collect();
         self.tracks_model.set_vec(data);
+        self.playing_flag_rec = self.active_recording.map(|r| r.0);
         ui.set_track_count(total as i32);
         self.rebuild_albums();
-        self.refresh_now(ui);
+        if self.now_track_snapshot() != now_before {
+            self.refresh_now(ui);
+        }
         if let Some(i) = self.open_album
             && i < self.albums.len()
         {
@@ -774,7 +1014,7 @@ impl Presenter {
                 (t.disc_no, t.track_no, t.title.to_lowercase())
             });
         }
-        albums.sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()).then(a.title.cmp(&b.title)));
+        albums.sort_by_cached_key(|a| (a.artist.to_lowercase(), a.title.clone()));
         let data: Vec<_> = albums
             .iter()
             .map(|a| AlbumData {
@@ -788,100 +1028,130 @@ impl Presenter {
             .collect();
         self.albums = albums;
         self.albums_model.set_vec(data);
-        // альбомы и треки пришли: закреплённые альбомы и треки получают обложки
-        self.sidebar_request_covers();
     }
 
-    /// Избранное: модель и счётчик в сайдбаре. Обложки строки запрашивают сами (`request-favorite-cover`).
+    /// Избранное: модель и счётчик. Обложки строки запрашивают сами (`request-favorite-cover`).
     fn set_favorites(&mut self, ui: &AppWindow, rows: Vec<LibraryTrackRow>) {
         self.artwork.forget_targets(|t| matches!(t, Target::Favorite(_)));
         let data: Vec<_> = rows.iter().map(|t| self.track_row(t)).collect();
         ui.set_favorites_count(rows.len() as i32);
         self.favorites = rows;
+        // список пришёл от ядра — он главнее наших предположений о сетевых треках
+        self.remote_favorites.clear();
         self.favorites_model.set_vec(data);
         self.rebuild_home_liked();
+        self.refresh_profile();
         // Сетевой трек: его «избранность» знает только этот список.
         if let Some(rec) = self.active_recording
             && !self.track_index.contains_key(&rec.0)
         {
-            ui.set_now_favorite(self.favorites.iter().any(|f| f.recording_id == rec));
+            ui.set_now_favorite(self.remote_is_favorite(rec.0));
         }
     }
 
-    /// Строка истории, помеченная как «играет»: самая новая запись текущего трека (история — от новых к старым).
-    /// Если трек звучит несколько раз в истории, подсвечивается только она.
-    fn history_playing_index(&self) -> Option<usize> {
-        let active = self.active_recording?;
-        self.history.iter().position(|h| h.track.recording_id == active)
-    }
-
-    /// История: время прослушивания вместо колонки «Альбом» (подпись — в локальном часовом поясе).
-    fn set_history(&mut self, rows: Vec<HistoryEntry>) {
-        self.artwork.forget_targets(|t| matches!(t, Target::History(_)));
-        let now = Local::now();
-        // Индекс считается по новым строкам: подсветка — по самой новой записи (см. history_playing_index).
-        let playing_index = self
-            .active_recording
-            .and_then(|active| rows.iter().position(|h| h.track.recording_id == active));
-        let mut last_day = String::new();
-        let data: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .map(|(i, h)| HistoryRowData {
-                recording_id: h.track.recording_id.0 as i32,
-                title: h.track.title.clone().into(),
-                artist: artist_label(&h.track.artist).into(),
-                duration: format_duration(h.track.duration_ms.map(u64::from)).into(),
-                day: {
-                    let day = history_day(h.played_at_ms, now);
-                    if day != last_day {
-                        last_day = day.clone();
-                        day.into()
-                    } else {
-                        "".into()
-                    }
-                },
-                played_at: history_when(h, now).into(),
-                cover: Image::default(),
-                has_cover: false,
-                favorite: h.track.is_favorite,
-                playing: Some(i) == playing_index,
-            })
-            .collect();
+    /// Последние прослушивания: для «Главной» и «Исполнителей»; экран «История» — в presenter/history.rs.
+    fn set_history(&mut self, ui: &AppWindow, rows: Vec<HistoryEntry>) {
         self.history = rows;
-        self.history_model.set_vec(data);
+        self.history_changed(ui);
         self.rebuild_home_recent();
         self.rebuild_home_artists();
+        self.rebuild_artists_screen();
+        self.refresh_profile();
+    }
+
+    // Меню «Очередь» в нижней панели: до 5 следующих треков после играющего и пункт «Вся очередь» последним
+    // (если следующих нет — «Очередь пуста»). Щелчок по треку — queue-play(id), как в панели очереди.
+    fn refresh_queue_next(&self, ui: &AppWindow) {
+        let next = &self.queue_rows[self.queue_next_range()];
+        let ids: Vec<i32> = next.iter().map(|r| r.entry_id.0 as i32).collect();
+        let mut items: Vec<SharedString> = next
+            .iter()
+            .map(|r| {
+                let artist = artist_label(&r.artist);
+                let label = if artist.is_empty() { r.title.clone() } else { format!("{} — {artist}", r.title) };
+                SharedString::from(label)
+            })
+            .collect();
+        if items.is_empty() {
+            items.push(SharedString::from(tr("Очередь пуста")));
+        }
+        items.push(SharedString::from(tr("Вся очередь")));
+        ui.set_queue_next_ids(ModelRc::new(VecModel::from(ids)));
+        ui.set_queue_menu_items(ModelRc::new(VecModel::from(items)));
+        ui.set_queue_menu_covers(self.queue_menu_covers());
+    }
+
+    /// Строки очереди, которые показаны в меню «Очередь»: до 5 после играющего (индексы в `queue_rows`).
+    fn queue_next_range(&self) -> std::ops::Range<usize> {
+        let active = self.playback.as_ref().and_then(|p| p.active_entry_id);
+        let len = self.queue_rows.len();
+        let start = self.queue_rows.iter().position(|r| Some(r.entry_id) == active).map_or(0, |i| i + 1).min(len);
+        start..(start + 5).min(len)
+    }
+
+    /// Обложки меню «Очередь» — из модели очереди (той же, что у строк окна); без обложки — пустая картинка.
+    fn queue_menu_covers(&self) -> ModelRc<Image> {
+        let covers: Vec<Image> =
+            self.queue_next_range().map(|i| self.queue_model.row_data(i).map_or_else(Image::default, |d| d.cover)).collect();
+        ModelRc::new(VecModel::from(covers))
     }
 
     fn set_queue(&mut self, rows: Vec<QueueRow>) {
         self.artwork.forget_targets(|t| matches!(t, Target::Queue(_)));
         let active = self.playback.as_ref().and_then(|p| p.active_entry_id);
-        let data: Vec<_> = rows
-            .iter()
-            .map(|r| QueueRowData {
-                entry_id: r.entry_id.0 as i32,
-                title: r.title.clone().into(),
-                artist: artist_label(&r.artist).into(),
-                duration: format_duration(r.duration_ms.map(u64::from)).into(),
-                cover: Image::default(),
-                has_cover: false,
-                current: Some(r.entry_id) == active,
-                source: r.provider_badge.clone().into(),
-                offline: matches!(r.badge, AvailabilityBadge::PinnedOffline | AvailabilityBadge::CachedReady),
-            })
-            .collect();
+        let data: Vec<_> = rows.iter().map(|r| queue_row_data(r, active)).collect();
         let current = rows.iter().position(|r| Some(r.entry_id) == active).map_or(-1, |i| i as i32);
         self.queue_rows = rows;
         self.queue_model.set_vec(data);
         if let Some(ui) = self.ui() {
             ui.set_queue_current(current);
+            self.refresh_queue_next(&ui);
         }
-        for i in 0..self.queue_rows.len() {
+        // Заранее — только обложки меню «Очередь»; остальные просят строки панели, когда видны на экране.
+        for i in self.queue_next_range() {
+            self.request_queue_cover(i);
+        }
+    }
+
+    pub fn request_queue_cover(&mut self, i: usize) {
+        if Self::row_has_cover(self.queue_model.row_data(i).map(|d| d.has_cover)) {
+            return;
+        }
+        if let Some(key) = self.queue_rows.get(i).and_then(|r| r.cover_key.clone())
+            && let Some((img, _)) = self.request(&key, ROW_COVER_PX, Target::Queue(i))
+        {
+            self.set_target_image(Target::Queue(i), Some(img));
+        }
+    }
+
+    /// Одна строка очереди изменилась (название, обложка, загрузка): правим только её, без пересборки.
+    fn update_queue_row(&mut self, row: QueueRow) {
+        let Some(i) = self.queue_rows.iter().position(|r| r.entry_id == row.entry_id) else { return };
+        let active = self.playback.as_ref().and_then(|p| p.active_entry_id);
+        let old = &self.queue_rows[i];
+        let cover_changed = old.cover_key != row.cover_key;
+        let text_changed = old.title != row.title || old.artist != row.artist || old.provider_badge != row.provider_badge;
+        let mut data = queue_row_data(&row, active);
+        if !cover_changed && let Some(prev) = self.queue_model.row_data(i) {
+            data.cover = prev.cover;
+            data.has_cover = prev.has_cover;
+        }
+        if data == self.queue_model.row_data(i).unwrap_or_default() && !cover_changed {
+            self.queue_rows[i] = row;
+            return;
+        }
+        self.queue_rows[i] = row;
+        self.queue_model.set_row_data(i, data);
+        if cover_changed {
             if let Some(key) = self.queue_rows[i].cover_key.clone()
                 && let Some((img, _)) = self.request(&key, ROW_COVER_PX, Target::Queue(i))
             {
                 self.set_target_image(Target::Queue(i), Some(img));
+            }
+        }
+        if (cover_changed || text_changed) && self.queue_next_range().contains(&i) {
+            if let Some(ui) = self.ui() {
+                self.refresh_queue_next(&ui);
             }
         }
     }
@@ -910,6 +1180,7 @@ impl Presenter {
         self.active_candidate = self.active_candidate.map(remap);
         self.now_format_requested = self.now_format_requested.map(remap);
         self.online_promoted(from, to, remap);
+        self.mix_promoted(from, to);
         self.rebuild_search();
     }
 
@@ -918,36 +1189,27 @@ impl Presenter {
         self.search_buckets.iter().flat_map(|(_, rows)| rows.iter()).find(|r| r.recording_id == rec)
     }
 
-    /// Пустой запрос или новый запрос: `retry` — повтор одного источника (остальные результаты сохраняются).
-    fn start_search(&mut self, retry: Option<ProviderId>) {
+    /// Новый запрос (или пустой: выдача очищается, идущий поиск прерывается).
+    fn start_search(&mut self) {
+        let previous = SearchRequestId(self.search_seq);
         self.search_seq += 1;
-        let (provider_filter, local_only) = match &retry {
-            Some(p) => (Some(p.clone()), false),
-            None => {
-                self.search_buckets.clear();
-                self.search_warnings.clear();
-                self.search_expanded.clear();
-                match self.search_filter {
-                    1 => (None, true),
-                    2 => (
-                        Some(ProviderId::OpenSubsonic { server_id: self.sub_server_id.clone().unwrap_or_default() }),
-                        false,
-                    ),
-                    3 => (Some(ProviderId::Jamendo), false),
-                    4 => (Some(ProviderId::InternetArchive), false),
-                    5 => (Some(ProviderId::Audius), false),
-                    n => (self.adapters.provider_for_filter(n), false),
-                }
-            }
+        self.search_buckets.clear();
+        self.search_warnings.clear();
+        self.search_expanded.clear();
+        let (provider_filter, local_only) = match self.search_filter {
+            1 => (None, true),
+            2 => (
+                Some(ProviderId::OpenSubsonic { server_id: self.sub_server_id.clone().unwrap_or_default() }),
+                false,
+            ),
+            3 => (Some(ProviderId::Jamendo), false),
+            4 => (Some(ProviderId::InternetArchive), false),
+            5 => (Some(ProviderId::Audius), false),
+            n => (self.adapters.provider_for_filter(n), false),
         };
-        if let Some(p) = &retry {
-            self.search_buckets.retain(|(id, _)| id != p);
-            self.search_warnings.retain(|w| &w.provider_id != p);
-        }
         let trimmed_len = self.search_query.trim().chars().count();
         if trimmed_len < MIN_SEARCH_CHARS {
-            self.search_buckets.clear();
-            self.search_warnings.clear();
+            self.core.send(UiCommand::CancelSearch { request_id: previous });
             self.search_ui.searching = false;
             self.search_ui.pending.clear();
             if let Some(ui) = self.ui() {
@@ -959,10 +1221,8 @@ impl Presenter {
         if let Some(ui) = self.ui() {
             ui.set_search_too_short(false);
         }
-        if retry.is_none() {
-            self.request_search_albums();
-            self.request_search_playlists();
-        }
+        self.request_search_albums();
+        self.request_search_playlists();
         self.search_ui.searching = true;
         // С чипом одного источника локального батча нет: ждём именно этот источник.
         self.search_ui.pending = match &provider_filter {
@@ -988,23 +1248,30 @@ impl Presenter {
         }
         self.search_query = query.to_string();
         self.search_history_record(query);
-        self.start_search(None);
+        self.start_search();
     }
 
     /// Чип источника: тот же запрос с другим фильтром.
     pub fn search_filter_changed(&mut self, filter: i32) {
         self.search_filter = filter;
         self.reset_search_albums();
-        self.reset_search_playlists();
         if self.search_query.trim().chars().count() >= MIN_SEARCH_CHARS {
-            self.start_search(None);
+            self.start_search();
         }
     }
 
     /// Плашка «не ответил — повторить»: запрос только к первому источнику с предупреждением.
+    /// Выдача та же, поэтому источники, которые ещё отвечают, не прерываются.
     pub fn search_retry(&mut self) {
         if let Some(provider) = self.search_warnings.first().map(|w| w.provider_id.clone()) {
-            self.start_search(Some(provider));
+            self.search_warnings.retain(|w| w.provider_id != provider);
+            self.search_ui.searching = true;
+            if !self.search_ui.pending.contains(&provider) {
+                self.search_ui.pending.push(provider.clone());
+            }
+            let request_id = SearchRequestId(self.search_seq);
+            self.core.send(UiCommand::RetrySearchSource { request_id, provider_id: provider });
+            self.rebuild_search();
         }
     }
 
@@ -1060,7 +1327,21 @@ impl Presenter {
         {
             self.refresh_now_format(&ui);
         }
-        self.rebuild_search();
+        self.schedule_search_rebuild();
+    }
+
+    /// Откладывает `rebuild_search()` на 40 мс, объединяя серию событий с деталями.
+    fn schedule_search_rebuild(&mut self) {
+        if self.search_rebuild_pending {
+            return;
+        }
+        self.search_rebuild_pending = true;
+        Timer::single_shot(Duration::from_millis(40), || {
+            crate::with_presenter(|p| {
+                p.search_rebuild_pending = false;
+                p.rebuild_search();
+            });
+        });
     }
 
     /// Активный кандидат: из снимка воспроизведения или из текущей строки очереди.
@@ -1181,7 +1462,25 @@ impl Presenter {
         self.collect_album_hits();
         let tab = self.search_ui.tab;
 
-        if tab == 3 {
+        if tab == 4 {
+            let rows: Vec<(String, String, String, Option<CoverKey>)> = self
+                .visible_playlists()
+                .into_iter()
+                .map(|p| (p.title.clone(), Self::playlist_subtitle(p), Self::playlist_source(p), p.cover_key.clone()))
+                .collect();
+            for (i, (title, artist, detail, cover)) in rows.into_iter().enumerate() {
+                items.push(SearchItemData {
+                    kind: 8,
+                    recording_id: i as i32,
+                    title: title.into(),
+                    artist: artist.into(),
+                    detail: detail.into(),
+                    ..Default::default()
+                });
+                meta.push(SearchMeta::Playlist);
+                covers.push(cover);
+            }
+        } else if tab == 3 {
             for (i, h) in self.albums_online.hits.iter().enumerate() {
                 let (title, artist, detail, cover) = self.album_hit_view(h);
                 items.push(SearchItemData {
@@ -1219,7 +1518,7 @@ impl Presenter {
                 meta.push(SearchMeta::AlbumStrip);
                 covers.push(None);
             }
-            if tab == 0 && self.search_filter == 0 && !self.search_ui.playlists.is_empty() {
+            if tab == 0 && !self.visible_playlists().is_empty() {
                 push_search_header(&mut items, &mut meta, &mut covers, &tr("Плейлисты"));
                 items.push(SearchItemData { kind: 7, ..Default::default() });
                 meta.push(SearchMeta::PlaylistStrip);
@@ -1356,7 +1655,11 @@ impl Presenter {
     }
 
     /// Список загрузок: индикатор (количество и средний %), строки с фазой и отменой.
-    fn set_transfers(&mut self, ui: &AppWindow, items: Vec<TransferProgressItem>) {
+    /// `full` — полный список (снимок ядра); иначе ядро шлёт только изменившиеся загрузки, и их
+    /// надо слить с уже известными: счётчик «Загрузки» по одной порции врал (зависал на ушедшей
+    /// загрузке или прятал ещё идущую, когда в фоне качалось несколько треков избранного).
+    fn set_transfers(&mut self, ui: &AppWindow, changed: Vec<TransferProgressItem>, full: bool) {
+        let items = merge_transfers(if full { Vec::new() } else { std::mem::take(&mut self.transfers) }, &changed);
         let active: Vec<&TransferProgressItem> = items
             .iter()
             .filter(|t| matches!(t.phase, TransferPhase::Queued | TransferPhase::Downloading | TransferPhase::Verifying))
@@ -1371,7 +1674,7 @@ impl Presenter {
         ui.set_transfers_pct(pct);
 
         // Сменилась фаза загрузки копии, которая показана в поиске: статус копии («В кеше» и т.п.) обновляем.
-        for t in &items {
+        for t in &changed {
             if self.transfer_phases.insert(t.transfer_id.0, t.phase) == Some(t.phase) {
                 continue;
             }
@@ -1381,7 +1684,23 @@ impl Presenter {
             }
         }
 
-        let rows: Vec<TransferRowData> = items
+        self.transfers = items;
+        if self.transfers.is_empty() {
+            self.transfers_model.set_vec(Vec::new());
+            ui.set_transfers_open(false);
+        } else if ui.get_transfers_open() {
+            self.refresh_transfer_rows();
+        } else if self.transfers_model.row_count() != self.transfers.len() {
+            // закрытому списку нужно только число строк (по нему считается высота)
+            self.transfers_model.set_vec(vec![TransferRowData::default(); self.transfers.len()]);
+        }
+        self.refresh_wait_status(ui);
+    }
+
+    /// Строки списка загрузок: собираются, только пока он открыт. Меняются лишь отличающиеся строки.
+    pub fn refresh_transfer_rows(&mut self) {
+        let rows: Vec<TransferRowData> = self
+            .transfers
             .iter()
             .map(|t| TransferRowData {
                 transfer_id: t.transfer_id.0 as i32,
@@ -1397,12 +1716,15 @@ impl Presenter {
                 cancellable: matches!(t.phase, TransferPhase::Queued | TransferPhase::Downloading | TransferPhase::Verifying),
             })
             .collect();
-        self.transfers_model.set_vec(rows);
-        if items.is_empty() {
-            ui.set_transfers_open(false);
+        if rows.len() != self.transfers_model.row_count() {
+            self.transfers_model.set_vec(rows);
+            return;
         }
-        self.transfers = items;
-        self.refresh_wait_status(ui);
+        for (i, row) in rows.into_iter().enumerate() {
+            if self.transfers_model.row_data(i).as_ref() != Some(&row) {
+                self.transfers_model.set_row_data(i, row);
+            }
+        }
     }
 
     /// Отменить загрузку из списка.
@@ -1417,14 +1739,22 @@ impl Presenter {
                 self.pending_since = Some(Instant::now());
             }
             self.pending_transfer = p.pending_transfer_id;
-            ui.set_wait_pending(true);
+            if !ui.get_wait_pending() {
+                ui.set_wait_pending(true);
+            }
             self.refresh_wait_status(ui);
         } else {
             self.pending_since = None;
             self.pending_transfer = None;
-            ui.set_wait_pending(false);
-            ui.set_wait_text("".into());
-            ui.set_wait_offer(false);
+            if ui.get_wait_pending() {
+                ui.set_wait_pending(false);
+            }
+            if !ui.get_wait_text().is_empty() {
+                ui.set_wait_text("".into());
+            }
+            if ui.get_wait_offer() {
+                ui.set_wait_offer(false);
+            }
         }
     }
 
@@ -1438,22 +1768,37 @@ impl Presenter {
     /// Текст ожидания: первая секунда — пусто; дальше фаза загрузки; после 10 с — предложение.
     fn refresh_wait_status(&self, ui: &AppWindow) {
         let Some(since) = self.pending_since else {
-            ui.set_wait_text("".into());
-            ui.set_wait_offer(false);
+            if !ui.get_wait_text().is_empty() {
+                ui.set_wait_text("".into());
+            }
+            if ui.get_wait_offer() {
+                ui.set_wait_offer(false);
+            }
             return;
         };
         let elapsed = since.elapsed();
-        if elapsed < WAIT_STATUS_AFTER {
-            ui.set_wait_text("".into());
-            ui.set_wait_offer(false);
+        // Готовится трек на другом устройстве: этапов загрузки мы не знаем, другую копию предложить не можем.
+        if elapsed < WAIT_STATUS_AFTER || self.other.is_some() {
+            if !ui.get_wait_text().is_empty() {
+                ui.set_wait_text("".into());
+            }
+            if ui.get_wait_offer() {
+                ui.set_wait_offer(false);
+            }
             return;
         }
-        let text = match self.pending_transfer.and_then(|id| self.transfers.iter().find(|t| t.transfer_id == id)) {
+        let text: SharedString = match self.pending_transfer.and_then(|id| self.transfers.iter().find(|t| t.transfer_id == id)) {
             Some(t) => transfer_phase_label(t.phase, t.received_bytes, t.total_bytes),
             None => tr("Подготовка…"),
-        };
-        ui.set_wait_text(text.into());
-        ui.set_wait_offer(elapsed >= WAIT_OFFER_AFTER);
+        }
+        .into();
+        let offer = elapsed >= WAIT_OFFER_AFTER;
+        if ui.get_wait_text() != text {
+            ui.set_wait_text(text);
+        }
+        if ui.get_wait_offer() != offer {
+            ui.set_wait_offer(offer);
+        }
     }
 
     /// «Отменить ожидание»: отмена pending-воспроизведения и его загрузки.
@@ -1666,6 +2011,11 @@ impl Presenter {
     }
 
     pub fn request_favorite_cover(&mut self, index: usize) {
+        let Some(ui) = self.ui() else { return };
+        if ui.get_page() != 6 {
+            self.hidden_cover_asks = true;
+            return;
+        }
         if Self::row_has_cover(self.favorites_model.row_data(index).map(|d| d.has_cover)) {
             return;
         }
@@ -1676,28 +2026,11 @@ impl Presenter {
         }
     }
 
-    pub fn request_history_cover(&mut self, index: usize) {
-        if Self::row_has_cover(self.history_model.row_data(index).map(|d| d.has_cover)) {
-            return;
-        }
-        if let Some(key) = self.history.get(index).and_then(|h| h.track.cover_key.clone())
-            && let Some((img, _)) = self.request(&key, ROW_COVER_PX, Target::History(index))
-        {
-            self.set_target_image(Target::History(index), Some(img));
-        }
-    }
-
     pub fn on_cover_decoded(&mut self, d: Decoded) {
         let key_str = d.key.0.clone();
         let (targets, image, evicted) = self.artwork.complete(d);
-        // Сайдбар виден всегда, а строки списков сами перезапрашивают обложки при прокрутке:
-        // вытесненную обложку сайдбара запрашиваем сразу заново (их всего несколько).
-        let sidebar_evicted = evicted.iter().any(|t| matches!(t, Target::SidebarPinned(_) | Target::SidebarRecent(_)));
         for t in evicted {
             self.set_target_image(t, None);
-        }
-        if sidebar_evicted {
-            self.sidebar_request_covers();
         }
         let Some((img, avg)) = image else { return };
         for t in targets {
@@ -1722,11 +2055,11 @@ impl Presenter {
             Target::Album(i) => self.albums.get(i)?.cover_key.clone(),
             Target::Search(i) => self.search_covers.get(i)?.clone(),
             Target::Favorite(i) => self.favorites.get(i)?.cover_key.clone(),
-            Target::History(i) => self.history.get(i)?.track.cover_key.clone(),
+            Target::History(i) => self.history_view.cover_key(i),
             Target::Queue(i) => self.queue_rows.get(i)?.cover_key.clone(),
             Target::Now | Target::NowLarge => self.now_cover_key.clone(),
             Target::AlbumHeader => self.album_cover_key.clone(),
-            Target::ArtistAvatar(i) => self.artists.get(i)?.cover_key.clone(),
+            Target::ArtistAvatar(i) => self.artists_screen.get(i)?.row.cover_key.clone(),
             Target::ArtistAlbum(i) => self.artist_albums.get(i)?.cover_key.clone(),
             Target::ArtistTrack(i) => self.artist_tracks.get(i)?.cover_key.clone(),
             Target::ArtistHeader => self.artist_cover_key.clone(),
@@ -1738,13 +2071,14 @@ impl Presenter {
             | Target::HomeRecent(_)
             | Target::HomeRelease(_)
             | Target::HomeForgotten(_) => self.home_target_key(t),
+            Target::HomeMix(..) | Target::MixCover(_) | Target::MixTrack(_) => self.mix_target_key(t),
+            Target::HomeWave(i) => self.wave_cover_key(i),
             Target::SearchTile(i) => self.search_tile_key(i),
             Target::SearchAlbumTile(i) => self.album_tile_key(i),
             Target::SearchPlaylistTile(i) => self.playlist_tile_key(i),
+            Target::ProfileArtist(_) | Target::ProfileTrack(_) => self.profile.cover_key(t),
             Target::SavedAlbum(i) => self.saved_album_key(i),
             Target::OnlineTop(_) | Target::OnlineLatest(_) | Target::OnlineAlbum(_) => self.online_target_key(t),
-            Target::SidebarPinned(_) | Target::SidebarRecent(_) => self.sidebar_target_key(t),
-            Target::NowArtist => self.now_artist_key(),
         };
         k.map(|k| k.0)
     }
@@ -1788,6 +2122,12 @@ impl Presenter {
                     d.cover = img;
                     d.has_cover = has;
                     self.queue_model.set_row_data(i, d);
+                }
+                // Обложка строки попала в меню «Очередь» — пересобрать его обложки (не больше 5)
+                if self.queue_next_range().contains(&i) {
+                    if let Some(ui) = self.ui() {
+                        ui.set_queue_menu_covers(self.queue_menu_covers());
+                    }
                 }
             }
             Target::Now => {
@@ -1834,13 +2174,14 @@ impl Presenter {
             | Target::HomeRecent(_)
             | Target::HomeRelease(_)
             | Target::HomeForgotten(_) => self.set_home_image(t, img, has),
+            Target::HomeMix(..) | Target::MixCover(_) | Target::MixTrack(_) => self.set_mix_image(t, img, has),
+            Target::HomeWave(i) => self.set_wave_image(i, img, has),
             Target::SearchTile(i) => self.set_search_tile_image(i, img, has),
             Target::SearchAlbumTile(i) => self.set_album_tile_image(i, img, has),
             Target::SearchPlaylistTile(i) => self.set_playlist_tile_image(i, img, has),
+            Target::ProfileArtist(_) | Target::ProfileTrack(_) => self.profile.set_image(t, img, has),
             Target::SavedAlbum(i) => self.set_saved_album_image(i, img, has),
             Target::OnlineTop(_) | Target::OnlineLatest(_) | Target::OnlineAlbum(_) => self.set_online_image(t, img, has),
-            Target::SidebarPinned(_) | Target::SidebarRecent(_) => self.set_sidebar_image(t, img, has),
-            Target::NowArtist => self.set_now_artist_image(has.then_some(img)),
         }
     }
 
@@ -1860,6 +2201,8 @@ impl Presenter {
                 self.fill_album(&ui, i);
             }
             self.request_artist_header(&ui);
+            // Окно могло пробыть свёрнутым до другого времени суток.
+            self.greeting_tick();
             // Строки на экране (треки, альбомы, исполнители, страница исполнителя) сами перезапросят
             // обложки: смена эпохи будит только видимые строки, а не весь список.
             let epoch = ui.global::<CoverSync>().get_epoch();
@@ -1867,9 +2210,6 @@ impl Presenter {
         }
         let rows = std::mem::take(&mut self.queue_rows);
         self.set_queue(rows);
-        // Сайдбар сам обложки не перезапрашивает: без этого после сворачивания (и при запуске,
-        // если окно успело побыть свёрнутым) пункты оставались без обложек.
-        self.sidebar_request_covers();
     }
 
     // ================================================================= альбом
@@ -1881,8 +2221,6 @@ impl Presenter {
         }
         self.open_album = Some(index);
         self.leave_online_album();
-        self.pin_revision_changed();
-        self.sidebar_touch_album(index);
         self.fill_album(&ui, index);
         ui.set_page(2);
     }
@@ -1920,19 +2258,35 @@ impl Presenter {
     // ================================================================= исполнители
 
     fn set_artists(&mut self, rows: Vec<ArtistRow>) {
+        self.artists = rows;
+        self.rebuild_artists_screen();
+        self.rebuild_home_artists();
+        self.refresh_profile();
+    }
+
+    /// Экран «Исполнители»: фонотека плюс сетевые исполнители из истории (как на главной).
+    /// Модель пересобирается, только если список поменялся.
+    fn rebuild_artists_screen(&mut self) {
+        let list = screen_artists(&self.artists, self.history.iter().map(|h| (h.track.artist.as_str(), h.track.cover_key.clone())));
+        if list == self.artists_screen {
+            return;
+        }
         self.artwork.forget_targets(|t| matches!(t, Target::ArtistAvatar(_)));
-        let data: Vec<ArtistData> = rows
+        let data: Vec<ArtistData> = list
             .iter()
-            .map(|a| ArtistData {
-                name: artist_label(&a.name).into(),
-                summary: artist_counts(a.album_count as usize, a.track_count as usize).into(),
+            .map(|s| ArtistData {
+                name: artist_label(&s.row.name).into(),
+                summary: if s.heard {
+                    tr("Из сети").into()
+                } else {
+                    artist_counts(s.row.album_count as usize, s.row.track_count as usize).into()
+                },
                 cover: Image::default(),
                 has_cover: false,
             })
             .collect();
-        self.artists = rows;
+        self.artists_screen = list;
         self.artists_model.set_vec(data);
-        self.rebuild_home_artists();
     }
 
     /// Строка «Исполнители» (или страница): открываем сразу, данные придут от ядра (`ArtistDetail`).
@@ -2005,7 +2359,7 @@ impl Presenter {
         if Self::row_has_cover(self.artists_model.row_data(index).map(|d| d.has_cover)) {
             return;
         }
-        if let Some(key) = self.artists.get(index).and_then(|a| a.cover_key.clone())
+        if let Some(key) = self.artists_screen.get(index).and_then(|a| a.row.cover_key.clone())
             && let Some((img, _)) = self.request(&key, ROW_COVER_PX, Target::ArtistAvatar(index))
         {
             self.set_target_image(Target::ArtistAvatar(index), Some(img));
@@ -2084,9 +2438,11 @@ impl Presenter {
     ) {
         ui.set_theme_mode(theme_to_index(prefs.theme));
         ui.set_reduce_motion(prefs.reduce_motion);
+        ui.set_quick_menus(prefs.quick_menus);
+        ui.set_quick_select(prefs.quick_select);
+        ui.set_quick_sheet(prefs.quick_sheet);
+        ui.set_quick_dots(prefs.quick_dots);
         ui.set_online_metadata(online_metadata);
-        // трек мог восстановиться раньше настроек: запрос исполнителя для панели ещё не уходил
-        self.now_artist_retry(ui);
         ui.set_replay_gain_mode(replay_gain_to_index(rg_mode));
         ui.set_replay_gain_preamp(preamp_db);
         ui.set_replay_gain_preamp_text(format_preamp_db(preamp_db).into());
@@ -2106,14 +2462,24 @@ impl Presenter {
         self.send_ui_prefs();
     }
 
+    /// Пользователь выбрал скорость анимации меню или меню выбора: сохраняем настройки.
+    pub fn quick_menus_changed(&self) {
+        self.send_ui_prefs();
+    }
+
     fn send_ui_prefs(&self) {
         let Some(ui) = self.ui() else { return };
         self.core.send(UiCommand::SetUiPrefs {
             prefs: UiPrefs {
                 theme: theme_from_index(ui.get_theme_mode()),
                 reduce_motion: ui.get_reduce_motion(),
+                quick_menus: ui.get_quick_menus(),
+                quick_select: ui.get_quick_select(),
+                quick_sheet: ui.get_quick_sheet(),
+                quick_dots: ui.get_quick_dots(),
                 discord_presence: ui.get_discord_presence(),
                 check_updates: ui.get_check_updates(),
+                playlist_add_top: ui.get_playlist_add_top(),
             },
         });
     }
@@ -2163,12 +2529,12 @@ impl Presenter {
         // «Латиница»: строки и обычный текст показываем транслитом (подписи источника не трогаем)
         let translit = self.lyrics_translit;
         let show = |s: &str| if translit { transliterate(s) } else { s.to_owned() };
-        let (times, lines): (Vec<u64>, Vec<SharedString>) = match (mode, data) {
-            (LyricsMode::Synced, Some(d)) => {
-                d.synced.iter().map(|l| (l.time_ms, SharedString::from(show(&l.text)))).unzip()
-            }
-            _ => (Vec::new(), Vec::new()),
+        let duration = self.playback.as_ref().and_then(|p| p.duration_ms);
+        let shown = match (mode, data) {
+            (LyricsMode::Synced, Some(d)) => timeline(&d.synced, duration, show),
+            _ => Vec::new(),
         };
+        let lines: Vec<SharedString> = shown.iter().map(|l| SharedString::from(&l.text)).collect();
         let plain = match (mode, data) {
             (LyricsMode::Plain, Some(d)) => show(d.plain.as_deref().unwrap_or_default()),
             _ => String::new(),
@@ -2180,7 +2546,9 @@ impl Presenter {
         let offset = data.map_or(0, |d| d.offset_ms);
         self.lyrics_offset_ms = offset;
         ui.global::<LyricsActions>().set_offset_text(if offset == 0 { String::new() } else { format_offset(offset) }.into());
-        self.lyrics_times = times;
+        self.lyrics_times = shown.iter().map(|l| l.start_ms).collect();
+        self.lyrics_shown = shown;
+        self.update_lyrics_blur(ui, &lines);
         self.lyrics_model.set_vec(lines);
         self.lyrics_index = -1;
         ui.set_lyrics_state(mode.code());
@@ -2188,14 +2556,111 @@ impl Presenter {
         ui.set_lyrics_caption(caption_text.into());
         ui.set_lyrics_index(-1);
         // Строку сразу выбираем по последнему снимку ядра: при паузе таймер окна не тикает.
-        let position = self.playback.as_ref().map_or(0, |p| p.position_ms);
-        self.set_lyrics_index(ui, position);
+        self.show_lyrics_position(ui);
     }
 
     /// Кеш текста текущей записи: `Some(None)` — ядро ответило «текста нет».
     fn cached_lyrics(&self) -> Option<&Option<LyricsData>> {
         let active = self.active_recording?;
         self.lyrics_cache.iter().rev().find(|(r, _)| *r == active).map(|(_, d)| d)
+    }
+
+    /// Размытые картинки строк для большого экрана: считаются в фоновом потоке, пока окно показывает
+    /// строки текстом (без картинок `LyricLine` рисует их тусклым текстом). Тот же текст — ничего не делаем.
+    fn update_lyrics_blur(&mut self, ui: &AppWindow, lines: &[SharedString]) {
+        let scale = ui.window().scale_factor();
+        let key = LyricsPicKey { lines: lines.to_vec(), scale: (scale * 100.0).round() as u32, width: self.lyrics_width };
+        if self.lyrics_blur_key.as_ref() == Some(&key) {
+            return;
+        }
+        // сменилась только ширина: старые картинки остаются на экране, пока не готовы новые
+        let same_text = self.lyrics_blur_key.as_ref().is_some_and(|k| k.lines == key.lines && k.scale == key.scale);
+        let width = key.width as f32;
+        self.lyrics_blur_key = Some(key);
+        // номер запроса: ответ устаревшего потока отбрасывается
+        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if !same_text {
+            for m in &self.lyrics_pics {
+                m.set_vec(Vec::new());
+            }
+            ui.global::<LyricsActions>().set_layout(ModelRc::default());
+            *self.lyrics_rows.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        if lines.is_empty() {
+            return;
+        }
+        let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        let weak = ui.as_weak();
+        let shown = self.lyrics_rows.clone();
+        let _ = std::thread::Builder::new().name("lyrics-blur".into()).spawn(move || {
+            let stale = || GENERATION.load(std::sync::atomic::Ordering::Relaxed) != generation;
+            let old = shown.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let Some(out) = crate::lyrics_blur::render(&text, scale, width, old.as_deref(), stale) else { return };
+            // картинки (Image) создаются только в потоке окна; модели — те же, что отдал презентер
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if GENERATION.load(std::sync::atomic::Ordering::Relaxed) != generation {
+                    return;
+                }
+                // плотность уровня одна на весь текст: берём у первой нарисованной строки
+                let mut density = vec![1.0f32; 4];
+                let mut cols: [Vec<Image>; 4] = Default::default();
+                let layout: Vec<crate::LyricLayout> = crate::lyrics_blur::slots(&out.rows)
+                    .into_iter()
+                    .zip(&out.rows)
+                    .map(|((top, height), rows)| {
+                        let rows: Vec<crate::LyricSpan> = rows.iter().map(|r| crate::LyricSpan { before: r.before, width: r.width }).collect();
+                        crate::LyricLayout { top, height, rows: ModelRc::new(VecModel::from(rows)) }
+                    })
+                    .collect();
+                *shown.lock().unwrap_or_else(|e| e.into_inner()) = Some(out.rows);
+                for line in out.pictures {
+                    match line {
+                        Some(l) => {
+                            let [b1, b2, b3] = l.blur;
+                            let pics = [l.sharp, b1, b2, b3];
+                            for (k, p) in pics.into_iter().enumerate() {
+                                density[k] = p.density;
+                                cols[k].push(Image::from_rgba8(p.buf));
+                            }
+                        }
+                        None => cols.iter_mut().for_each(|c| c.push(Image::default())),
+                    }
+                }
+                ui.set_lyrics_pic_density(ModelRc::new(VecModel::from(density)));
+                let set = |m: ModelRc<Image>, v: Vec<Image>| {
+                    if let Some(vm) = m.as_any().downcast_ref::<VecModel<Image>>() {
+                        vm.set_vec(v);
+                    }
+                };
+                let [c0, c1, c2, c3] = cols;
+                set(ui.get_lyrics_pic_sharp(), c0);
+                set(ui.get_lyrics_pic_b1(), c1);
+                set(ui.get_lyrics_pic_b2(), c2);
+                set(ui.get_lyrics_pic_b3(), c3);
+                ui.global::<LyricsActions>().set_layout(ModelRc::new(VecModel::from(layout)));
+            });
+        });
+    }
+
+    /// Область текста открылась или изменила ширину: длинные строки переносятся заново.
+    pub fn lyrics_width_changed(&mut self, width: f32) {
+        // запас справа, чтобы последняя буква не прижималась к краю
+        let width = (width - 8.0).max(0.0) as u32;
+        if width < 100 || width == self.lyrics_width {
+            return;
+        }
+        let first = self.lyrics_width == 0;
+        self.lyrics_width = width;
+        let delay = if first { Duration::ZERO } else { LYRICS_REWRAP_DELAY };
+        self.lyrics_width_timer.start(slint::TimerMode::SingleShot, delay, || {
+            crate::with_presenter(|p| {
+                if let Some(ui) = p.ui.upgrade() {
+                    let lines: Vec<SharedString> = p.lyrics_model.iter().collect();
+                    p.update_lyrics_blur(&ui, &lines);
+                }
+            });
+        });
     }
 
     /// Режим ожидания текста. `Loading` — пока таймаут не истёк; после него та же запись снова
@@ -2219,12 +2684,17 @@ impl Presenter {
         if self.lyrics_timeout.running() { LyricsMode::Loading } else { LyricsMode::NotFound }
     }
 
-    /// Позиция от окна (таймер интерполяции, только при воспроизведении и видимом окне).
-    /// Меняем подсветку, только если строка сменилась.
-    pub fn lyrics_position(&mut self, position_ms: u64) {
+    /// Таймер открытого текста (пока музыка играет) или смена позиции в паузе.
+    pub fn lyrics_tick(&mut self) {
         if let Some(ui) = self.ui() {
-            self.set_lyrics_index(&ui, position_ms);
+            self.show_lyrics_position(&ui);
         }
+    }
+
+    /// Щелчок по строке: песня перематывается на неё (с учётом смещения текста).
+    pub fn lyrics_seek(&mut self, index: i32) {
+        let Some(line) = usize::try_from(index).ok().and_then(|i| self.lyrics_shown.get(i)) else { return };
+        self.core.send(UiCommand::Seek { position_ms: shifted_position(line.start_ms, -self.lyrics_offset_ms) });
     }
 
     /// Кнопки «−0,5 с» / «+0,5 с»: сдвиг текста относительно звука для текущей записи.
@@ -2302,14 +2772,20 @@ impl Presenter {
         self.core.send(UiCommand::Library(LibraryCommand::SetLyricsManual { recording_id: id, text }));
     }
 
-    fn set_lyrics_index(&mut self, ui: &AppWindow, position_ms: u64) {
-        let index = current_line_index(&self.lyrics_times, shifted_position(position_ms, self.lyrics_offset_ms))
-            .map_or(-1, |i| i as i32);
+    fn show_lyrics_position(&mut self, ui: &AppWindow) {
+        let at = shifted_position(self.live_position_ms(), self.lyrics_offset_ms);
+        let current = current_line_index(&self.lyrics_times, at);
+        let actions = ui.global::<LyricsActions>();
+        let fill = current.map_or(0.0, |i| {
+            let rows = self.lyrics_rows.lock().unwrap_or_else(|e| e.into_inner());
+            self.lyrics_shown[i].fill(at, rows.as_ref().and_then(|r| r.get(i)).map(Vec::as_slice))
+        });
+        actions.set_progress(fill);
+        let index = current.map_or(-1, |i| i as i32);
         if index != self.lyrics_index {
             self.lyrics_index = index;
-            let (start, end) = line_bounds(&self.lyrics_times, index);
-            ui.set_lyrics_line_start(start);
-            ui.set_lyrics_line_end(end);
+            let quick = current.is_some_and(|i| self.lyrics_times.get(i + 1).is_some_and(|n| n - self.lyrics_times[i] < LYRICS_QUICK_MS));
+            actions.set_quick(quick);
             ui.set_lyrics_index(index);
         }
     }
@@ -2342,12 +2818,10 @@ impl Presenter {
                 reload.push(Target::Favorite(k));
             }
         }
-        for (k, h) in self.history.iter_mut().enumerate() {
-            if h.track.recording_id == recording_id {
-                h.track.cover_key = Some(key.clone());
-                reload.push(Target::History(k));
-            }
+        for h in self.history.iter_mut().filter(|h| h.track.recording_id == recording_id) {
+            h.track.cover_key = Some(key.clone());
         }
+        reload.extend(self.history_view.cover_updated(recording_id, &key).into_iter().map(Target::History));
         for k in 0..self.search_meta.len() {
             if let SearchMeta::Record { recording, .. } = self.search_meta[k]
                 && recording == recording_id
@@ -2373,9 +2847,14 @@ impl Presenter {
         if let Some(&i) = self.track_index.get(&rid) {
             let artist = self.tracks[i].artist.clone();
             let album = self.tracks[i].album.clone();
-            for (k, a) in self.artists.iter_mut().enumerate() {
+            for a in self.artists.iter_mut() {
                 if a.name == artist && a.cover_key.is_none() {
                     a.cover_key = Some(key.clone());
+                }
+            }
+            for (k, a) in self.artists_screen.iter_mut().enumerate() {
+                if a.row.name == artist && a.row.cover_key.is_none() {
+                    a.row.cover_key = Some(key.clone());
                     reload.push(Target::ArtistAvatar(k));
                 }
             }
@@ -2393,11 +2872,10 @@ impl Presenter {
             }
         }
         self.playlist_cover_updated(recording_id, &key);
+        reload.extend(self.mix_cover_updated(recording_id, &key));
         for t in reload {
             self.reload_cover(t);
         }
-        // закреплённый трек или альбом мог получить обложку впервые
-        self.sidebar_request_covers();
         if self.active_recording == Some(recording_id) {
             self.refresh_now(ui);
         }
@@ -2414,6 +2892,7 @@ impl Presenter {
             Target::History(i) => self.request_history_cover(i),
             Target::ArtistTrack(i) => self.request_artist_track_cover(i),
             Target::ArtistAvatar(i) => self.request_artist_cover(i),
+            Target::MixTrack(i) => self.request_mix_track_cover(i as i32),
             Target::ArtistAlbum(i) => self.request_artist_album_cover(i),
             Target::ArtistHeader => {
                 if let Some(ui) = self.ui() {
@@ -2487,15 +2966,8 @@ impl Presenter {
     pub fn queue_album_at(&self, index: usize, next: bool) {
         let Some(a) = self.albums.get(index) else { return };
         let ids = self.ids_from(&a.tracks);
-        if next {
-            for id in ids.into_iter().rev() {
-                self.core.send(UiCommand::EnqueueRecording { recording_id: id, candidate_id: None, mode: EnqueueMode::PlayNext });
-            }
-        } else {
-            for id in ids {
-                self.core.send(UiCommand::EnqueueRecording { recording_id: id, candidate_id: None, mode: EnqueueMode::AppendEnd });
-            }
-        }
+        let mode = if next { EnqueueMode::PlayNext } else { EnqueueMode::AppendEnd };
+        self.core.send(UiCommand::EnqueueRecordings { recording_ids: ids, mode });
     }
 
     /// Избранное как очередь: «Играть» / двойной клик — с выбранной строки, до конца списка.
@@ -2524,28 +2996,19 @@ impl Presenter {
         self.core.send(UiCommand::Library(LibraryCommand::MoveFavorite { recording_id: row.recording_id, new_index }));
     }
 
-    /// Строка истории: играет только этот трек (как результат поиска), очередь не меняется.
+    /// Запись из короткой истории («Недавние песни»): играет только она, очередь не меняется.
     pub fn play_history_entry(&self, index: usize) {
         if let Some(h) = self.history.get(index) {
-            self.core.send(UiCommand::PlayRecording {
-                recording_id: h.track.recording_id,
-                candidate_id: None,
-                enqueue_mode: EnqueueMode::PlayNow,
-            });
+            self.play_history_recording(h.track.recording_id);
         }
+    }
+
+    fn play_history_recording(&self, recording_id: RecordingId) {
+        self.core.send(UiCommand::PlayRecording { recording_id, candidate_id: None, enqueue_mode: EnqueueMode::PlayNow });
     }
 
     pub fn clear_history(&self) {
         self.core.send(UiCommand::Library(LibraryCommand::ClearHistory));
-    }
-
-    /// «Убрать из истории» в меню строки истории (`index` — номер строки).
-    pub fn remove_history_entry(&self, index: i32) {
-        let Some(h) = usize::try_from(index).ok().and_then(|i| self.history.get(i)) else { return };
-        self.core.send(UiCommand::Library(LibraryCommand::RemoveHistoryEntry {
-            recording_id: h.track.recording_id,
-            played_at_ms: h.played_at_ms,
-        }));
     }
 
     pub fn play_search_result(&self, index: usize) {
@@ -2571,8 +3034,11 @@ impl Presenter {
             candidate_id: None,
             enqueue_mode: EnqueueMode::PlayNow,
         });
-        for id in ids.iter().skip(start + 1).chain(ids.iter().take(start)) {
-            self.core.send(UiCommand::EnqueueRecording { recording_id: *id, candidate_id: None, mode: EnqueueMode::AppendEnd });
+        // Остальной список — одной командой: по команде на трек ядро сотни раз пересобирало бы
+        // очередь, а событие плеера «играет» ждало бы за ними (висело «Подготовка…»).
+        let rest: Vec<RecordingId> = ids.iter().skip(start + 1).chain(ids.iter().take(start)).copied().collect();
+        if !rest.is_empty() {
+            self.core.send(UiCommand::EnqueueRecordings { recording_ids: rest, mode: EnqueueMode::AppendEnd });
         }
         self.core.send(UiCommand::SetShuffle { enabled: shuffle });
     }
@@ -2581,14 +3047,14 @@ impl Presenter {
         // Текущее состояние: трек фонотеки, список избранного (там и сетевые записи) или строка поиска.
         let current = match self.track_index.get(&recording_id) {
             Some(&i) => self.tracks[i].is_favorite,
-            None => {
-                self.favorites.iter().any(|f| f.recording_id.0 == recording_id)
-                    || self.search_row(RecordingId(recording_id)).is_some_and(|r| r.is_favorite)
-            }
+            None => self.remote_is_favorite(recording_id),
         };
         let fav = !current;
         if let Some(&i) = self.track_index.get(&recording_id) {
             self.tracks[i].is_favorite = fav;
+        } else {
+            // сетевой трек: запоминаем до ответа ядра, чтобы повторный щелчок отменял, а не повторял
+            self.remote_favorites.insert(recording_id, fav);
         }
         for (_, rows) in &mut self.search_buckets {
             for r in rows.iter_mut().filter(|r| r.recording_id.0 == recording_id) {
@@ -2599,14 +3065,25 @@ impl Presenter {
             && let Some(ui) = self.ui()
         {
             ui.set_now_favorite(fav);
+            crate::refresh_taskbar(&ui);
         }
         for t in self.artist_tracks.iter_mut().filter(|t| t.recording_id.0 == recording_id) {
             t.is_favorite = fav;
         }
         self.core.send(UiCommand::Library(LibraryCommand::SetFavorite { recording_id: RecordingId(recording_id), favorite: fav }));
+        // tracks_model совпадает с self.tracks по порядку — правим только одну строку.
+        if let Some(&i) = self.track_index.get(&recording_id)
+            && let Some(mut d) = self.tracks_model.row_data(i)
+            && d.favorite != fav
+        {
+            d.favorite = fav;
+            self.tracks_model.set_row_data(i, d);
+        }
+        self.mixes.set_favorite(recording_id, fav);
         let [home_liked, home_recent] = self.home.song_models();
         let online_top = self.online_artist.top_model();
-        for m in [&self.tracks_model, &self.album_tracks_model, &self.favorites_model, &self.artist_tracks_model, home_liked, home_recent, online_top] {
+        let mix_tracks = self.mixes.track_model();
+        for m in [&self.album_tracks_model, &self.favorites_model, &self.artist_tracks_model, home_liked, home_recent, online_top, mix_tracks] {
             for r in 0..m.row_count() {
                 let mut d = m.row_data(r).unwrap();
                 if d.recording_id as i64 == recording_id {
@@ -2622,6 +3099,7 @@ impl Presenter {
                 self.search_items_model.set_row_data(r, d);
             }
         }
+        self.history_view.set_favorite(recording_id, fav);
         for r in 0..self.history_model.row_count() {
             let mut d = self.history_model.row_data(r).unwrap();
             if d.recording_id as i64 == recording_id {
@@ -2629,11 +3107,15 @@ impl Presenter {
                 self.history_model.set_row_data(r, d);
             }
         }
-        if self.active_recording.map(|r| r.0) == Some(recording_id)
-            && let Some(ui) = self.ui()
-        {
-            ui.set_now_favorite(fav);
-        }
+    }
+
+    /// Избранное сетевого трека: сначала то, что переключили сами (до ответа ядра), потом список избранного и выдача.
+    fn remote_is_favorite(&self, recording_id: i64) -> bool {
+        remote_favorite_state(
+            self.remote_favorites.get(&recording_id).copied(),
+            self.favorites.iter().any(|f| f.recording_id.0 == recording_id),
+            self.search_row(RecordingId(recording_id)).is_some_and(|r| r.is_favorite),
+        )
     }
 
     pub fn toggle_favorite_current(&mut self) {
@@ -2670,6 +3152,116 @@ impl Presenter {
 }
 
 // ================================================================= вспомогательные функции поиска и загрузок
+
+/// Обновляет флаг `playing` только у строк с прежней или текущей записью (без клонирования остальных).
+fn update_track_playing(
+    m: &VecModel<TrackRowData>,
+    prev: Option<i64>,
+    curr: Option<i64>,
+    rec_at: impl Fn(usize) -> Option<i64>,
+) {
+    if prev == curr {
+        return;
+    }
+    for i in 0..m.row_count() {
+        let Some(id) = rec_at(i) else { continue };
+        let playing = if Some(id) == curr {
+            true
+        } else if Some(id) == prev {
+            false
+        } else {
+            continue;
+        };
+        if let Some(mut d) = m.row_data(i)
+            && d.playing != playing
+        {
+            d.playing = playing;
+            m.set_row_data(i, d);
+        }
+    }
+}
+
+/// Строка модели очереди без обложки (обложку подставляет загрузчик).
+fn queue_row_data(r: &QueueRow, active: Option<QueueEntryId>) -> QueueRowData {
+    QueueRowData {
+        entry_id: r.entry_id.0 as i32,
+        title: r.title.clone().into(),
+        artist: artist_label(&r.artist).into(),
+        duration: format_duration(r.duration_ms.map(u64::from)).into(),
+        cover: Image::default(),
+        has_cover: false,
+        current: Some(r.entry_id) == active,
+        source: r.provider_badge.clone().into(),
+        offline: matches!(r.badge, AvailabilityBadge::PinnedOffline | AvailabilityBadge::CachedReady),
+    }
+}
+
+/// Порог прыжка позиции (мс), выше которого `PlaybackUpdated` считается перемоткой и шлётся в SMTC/Discord.
+const MEDIA_SEEK_JUMP_MS: u64 = 2000;
+
+/// Ключ состояния воспроизведения для отсечения лишних `sync_media()` на `PlaybackUpdated`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct MediaSyncKey {
+    active_entry_id: Option<QueueEntryId>,
+    active_recording_id: Option<RecordingId>,
+    status: PlaybackStatus,
+    speed: f32,
+    duration_ms: Option<u64>,
+}
+
+impl MediaSyncKey {
+    fn from_playback(p: &PlaybackSnapshot) -> Self {
+        Self {
+            active_entry_id: p.active_entry_id,
+            active_recording_id: p.active_recording_id,
+            status: p.status,
+            speed: p.speed,
+            duration_ms: p.duration_ms,
+        }
+    }
+}
+
+/// Нужна ли синхронизация SMTC/Discord при `PlaybackUpdated`:
+/// ключ изменился или позиция прыгнула относительно ожидаемой более чем на 2000 мс.
+fn should_sync_media_playback(
+    prev: Option<(MediaSyncKey, u64)>,
+    elapsed: Duration,
+    next: MediaSyncKey,
+    next_pos_ms: u64,
+) -> bool {
+    let Some((prev_key, prev_pos_ms)) = prev else {
+        return true;
+    };
+    if prev_key != next {
+        return true;
+    }
+    let expected = if prev_key.status == PlaybackStatus::Playing {
+        let adv = (elapsed.as_millis() as f64 * f64::from(prev_key.speed)).max(0.0) as u64;
+        prev_pos_ms.saturating_add(adv)
+    } else {
+        prev_pos_ms
+    };
+    next_pos_ms.abs_diff(expected) > MEDIA_SEEK_JUMP_MS
+}
+
+/// Меняет ли событие текущий трек, состояние воспроизведения или метаданные/обложку для SMTC/Discord.
+/// Для `PlaybackUpdated` проверка вынесена в `should_sync_media_playback`.
+fn affects_media(event: &CoreEvent, active_recording: Option<RecordingId>) -> bool {
+    match event {
+        CoreEvent::Library(LibraryEvent::CoverUpdated { recording_id, .. }) => {
+            active_recording == Some(*recording_id)
+        }
+        _ => matches!(
+            event,
+            CoreEvent::FullSnapshot { .. }
+                | CoreEvent::Devices(_)
+                | CoreEvent::Room(_)
+                | CoreEvent::QueueDelta { .. }
+                | CoreEvent::RecordingPromoted { .. }
+                | CoreEvent::Library(LibraryEvent::Tracks { .. })
+        ),
+    }
+}
 
 /// Подпись источника в бейдже и заголовке копий.
 fn provider_label(p: &ProviderId) -> String {
@@ -2994,6 +3586,52 @@ fn albums_word(n: usize) -> String {
     trn(n as i64, "{n} альбом", "{n} альбома", "{n} альбомов")
 }
 
+/// Строка экрана «Исполнители»: исполнитель фонотеки или только из сетевой истории (`heard`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenArtist {
+pub row: ArtistRow,
+pub heard: bool,
+}
+
+fn artist_key(name: &str) -> String {
+name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Список экрана «Исполнители»: строки фонотеки (как есть) и исполнители из истории, которых в фонотеке
+/// нет. Правила те же, что у ряда «Исполнители» на главной: имя без регистра и лишних пробелов,
+/// хвост «feat.» отбрасывается, «Неизвестный исполнитель» пропускается, повторы убираются.
+/// Сетевые исполнители получают нулевые счётчики и пометку «Из сети».
+pub fn screen_artists<'a>(
+library: &[ArtistRow],
+heard: impl IntoIterator<Item = (&'a str, Option<CoverKey>)>,
+) -> Vec<ScreenArtist> {
+const UNKNOWN: &str = "Неизвестный исполнитель";
+let unknown = artist_key(UNKNOWN);
+let mut known: HashSet<String> = library.iter().map(|a| artist_key(&a.name)).collect();
+let mut out: Vec<ScreenArtist> = library.iter().cloned().map(|row| ScreenArtist { row, heard: false }).collect();
+for (full, cover) in heard {
+    let full = full.trim();
+    let name = home::primary_artist(full);
+    let key = artist_key(name);
+    if key.is_empty() || key == unknown || known.contains(&artist_key(full)) || known.contains(&key) {
+        continue;
+    }
+    known.insert(key);
+    out.push(ScreenArtist {
+        row: ArtistRow {
+            name: name.split_whitespace().collect::<Vec<_>>().join(" "),
+            track_count: 0,
+            album_count: 0,
+            cover_key: cover,
+        },
+        heard: true,
+    });
+}
+// Порядок как в фонотеке: «Неизвестный» последним, остальные по названию без учёта регистра.
+out.sort_by_cached_key(|a| (a.row.name == UNKNOWN, a.row.name.to_lowercase(), a.row.name.clone()));
+out
+}
+
 /// Подпись счётчиков исполнителя: «2 альбома · 14 треков».
 pub fn artist_counts(albums: usize, tracks: usize) -> String {
     format!("{} · {}", albums_word(albums), tracks_word(tracks))
@@ -3021,56 +3659,240 @@ fn pseudo_random(n: usize) -> usize {
 
 /// Обложка шапки альбома и размытый фон шапки из неё.
 pub(crate) fn set_album_header(ui: &AppWindow, img: Image, has: bool) {
-    let backdrop = if has { crate::backdrop::blurred(&img) } else { None };
-    ui.set_album_has_backdrop(backdrop.is_some());
-    ui.set_album_backdrop(backdrop.unwrap_or_default());
+    // номер запроса: ответ для уже сменившегося альбома отбрасывается
+    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let Some(pixels) = has.then(|| img.to_rgba8()).flatten() else {
+        ui.set_album_has_backdrop(false);
+        ui.set_album_backdrop(Image::default());
+        ui.set_album_cover(img);
+        ui.set_album_has_cover(has);
+        return;
+    };
+    ui.set_album_has_backdrop(false);
     ui.set_album_cover(img);
-    ui.set_album_has_cover(has);
+    ui.set_album_has_cover(true);
+    let weak = ui.as_weak();
+    let _ = std::thread::Builder::new().name("album-header".into()).spawn(move || {
+        let img = Image::from_rgba8(pixels);
+        let backdrop = crate::backdrop::blurred(&img).and_then(|b| b.to_rgb8());
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if GENERATION.load(std::sync::atomic::Ordering::Relaxed) != generation {
+                return;
+            }
+            ui.set_album_has_backdrop(backdrop.is_some());
+            ui.set_album_backdrop(backdrop.map(Image::from_rgb8).unwrap_or_default());
+        });
+    });
 }
 
 /// Обложка шапки исполнителя и размытый фон шапки из неё.
 pub(crate) fn set_artist_header(ui: &AppWindow, img: Image, has: bool) {
-    let backdrop = if has { crate::backdrop::blurred(&img) } else { None };
-    ui.set_artist_has_backdrop(backdrop.is_some());
-    ui.set_artist_backdrop(backdrop.unwrap_or_default());
-    // круглый аватар: углы прозрачные в самих пикселях (шапка — полупрозрачное стекло, маска цветом видна)
-    ui.set_artist_cover(if has { crate::artwork::rounded(&img, 0.5) } else { img });
-    ui.set_artist_has_cover(has);
+    // номер запроса: ответ для уже сменившегося исполнителя отбрасывается
+    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let Some(pixels) = has.then(|| img.to_rgba8()).flatten() else {
+        ui.set_artist_has_backdrop(false);
+        ui.set_artist_backdrop(Image::default());
+        ui.set_artist_cover(img);
+        ui.set_artist_has_cover(has);
+        return;
+    };
+    ui.set_artist_has_backdrop(false);
+    ui.set_artist_has_cover(false);
+    let weak = ui.as_weak();
+    let _ = std::thread::Builder::new().name("artist-header".into()).spawn(move || {
+        let img = Image::from_rgba8(pixels);
+        let backdrop = crate::backdrop::blurred(&img).and_then(|b| b.to_rgb8());
+        let Some(cover) = crate::artwork::rounded(&img, 0.5).to_rgba8() else { return };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if GENERATION.load(std::sync::atomic::Ordering::Relaxed) != generation {
+                return;
+            }
+            ui.set_artist_has_backdrop(backdrop.is_some());
+            ui.set_artist_backdrop(backdrop.map(Image::from_rgb8).unwrap_or_default());
+            // круглый аватар: углы прозрачные в самих пикселях (шапка — полупрозрачное стекло, маска цветом видна)
+            ui.set_artist_cover(Image::from_rgba8(cover));
+            ui.set_artist_has_cover(true);
+        });
+    });
+}
+
+/// Фон центра и панелей: размытая обложка с вшитой вуалью текущей плотности и цвета (`Ambient`).
+/// Вызывается при смене обложки и при смене вуали (тема, ползунки «Размытия»).
+pub(crate) fn bake_ambient(ui: &AppWindow) {
+    let ambient = ui.global::<crate::Ambient>();
+    let baked = ui
+        .get_now_has_backdrop()
+        .then(|| crate::backdrop::veiled(&ui.get_now_backdrop(), ambient.get_veil_color(), ambient.get_veil()))
+        .flatten();
+    ui.set_ambient_backdrop(baked.unwrap_or_default());
+}
+
+/// Состояние сердечка сетевого трека: переключение до ответа ядра важнее списка и строки выдачи.
+fn remote_favorite_state(pending: Option<bool>, in_favorites: bool, in_search: bool) -> bool {
+    pending.unwrap_or(in_favorites || in_search)
 }
 
 /// Большая обложка «Сейчас играет» и размытый фон из неё.
 fn set_now_big(ui: &AppWindow, img: Image, has: bool) {
-    let backdrop = if has { crate::backdrop::blurred(&img) } else { None };
-    ui.set_now_has_backdrop(backdrop.is_some());
-    ui.set_now_backdrop(backdrop.unwrap_or_default());
-    ui.set_now_cover_big(if has { crate::artwork::rounded(&img, NOW_BIG_ROUND) } else { img });
-    ui.set_now_big_has_cover(has);
+    // номер запроса: ответ для уже сменившегося трека отбрасывается
+    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let Some(pixels) = has.then(|| img.to_rgba8()).flatten() else {
+        ui.set_now_has_backdrop(false);
+        ui.set_now_backdrop(Image::default());
+        bake_ambient(ui);
+        ui.set_now_cover_big(img);
+        ui.set_now_big_has_cover(has);
+        return;
+    };
+    // Размытие и скругление — в фоне: в потоке окна они давали пропуск кадров как раз на смене трека.
+    let weak = ui.as_weak();
+    let _ = std::thread::Builder::new().name("now-cover".into()).spawn(move || {
+        let img = Image::from_rgba8(pixels);
+        let backdrop = crate::backdrop::blurred(&img).and_then(|b| b.to_rgb8());
+        let Some(cover) = crate::artwork::rounded(&img, NOW_BIG_ROUND).to_rgba8() else { return };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if GENERATION.load(std::sync::atomic::Ordering::Relaxed) != generation {
+                return;
+            }
+            ui.set_now_has_backdrop(backdrop.is_some());
+            ui.set_now_backdrop(backdrop.map(Image::from_rgb8).unwrap_or_default());
+            bake_ambient(&ui);
+            ui.set_now_cover_big(Image::from_rgba8(cover));
+            ui.set_now_big_has_cover(true);
+        });
+    });
 }
 
-/// Границы строки `index` для караоке-заливки: от её времени до следующей строки, но не дольше
-/// `LINE_MAX_MS` (после последней строки и в длинных проигрышах заливка не растягивается на минуту).
-fn line_bounds(times: &[u64], index: i32) -> (i32, i32) {
-    const LINE_MAX_MS: u64 = 8_000;
-    let Some(&start) = usize::try_from(index).ok().and_then(|i| times.get(i)) else { return (0, 0) };
-    let next = times.get(index as usize + 1).copied().unwrap_or(start + LINE_MAX_MS);
-    let end = next.min(start + LINE_MAX_MS).max(start + 1);
-    (start.min(i32::MAX as u64) as i32, end.min(i32::MAX as u64) as i32)
+/// Сливает порцию изменившихся загрузок с известными: запись с тем же id заменяется, новая
+/// добавляется, готовые и отменённые уходят (ошибки остаются в списке с причиной).
+fn merge_transfers(mut known: Vec<TransferProgressItem>, changed: &[TransferProgressItem]) -> Vec<TransferProgressItem> {
+    for t in changed {
+        match known.iter_mut().find(|k| k.transfer_id == t.transfer_id) {
+            Some(k) => *k = t.clone(),
+            None => known.push(t.clone()),
+        }
+    }
+    known.retain(|t| !matches!(t.phase, TransferPhase::Ready | TransferPhase::Cancelled));
+    known
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn media_sync_skips_steady_playback_and_triggers_on_change_or_seek() {
+        let key = MediaSyncKey {
+            active_entry_id: Some(QueueEntryId(1)),
+            active_recording_id: Some(RecordingId(10)),
+            status: PlaybackStatus::Playing,
+            speed: 1.0,
+            duration_ms: Some(180_000),
+        };
+        // первая синхронизация всегда нужна
+        assert!(should_sync_media_playback(None, Duration::ZERO, key, 0));
+        // обычное воспроизведение (небольшое отклонение от ожидаемой позиции)
+        assert!(!should_sync_media_playback(Some((key, 10_000)), Duration::from_millis(250), key, 10_260));
+        // учёт скорости воспроизведения
+        let fast = MediaSyncKey { speed: 1.5, ..key };
+        assert!(!should_sync_media_playback(Some((fast, 10_000)), Duration::from_secs(1), fast, 11_500));
+        // перемотка вперёд и назад (> 2000 мс)
+        assert!(should_sync_media_playback(Some((key, 10_000)), Duration::from_millis(250), key, 13_000));
+        assert!(should_sync_media_playback(Some((key, 10_000)), Duration::from_millis(250), key, 7_000));
+        // смена трека / записи / статуса / скорости / длительности
+        assert!(should_sync_media_playback(
+            Some((key, 10_000)),
+            Duration::from_millis(250),
+            MediaSyncKey { active_entry_id: Some(QueueEntryId(2)), ..key },
+            10_250
+        ));
+        assert!(should_sync_media_playback(
+            Some((key, 10_000)),
+            Duration::from_millis(250),
+            MediaSyncKey { active_recording_id: Some(RecordingId(11)), ..key },
+            10_250
+        ));
+        let paused = MediaSyncKey { status: PlaybackStatus::Paused, ..key };
+        assert!(should_sync_media_playback(Some((key, 10_000)), Duration::from_millis(250), paused, 10_250));
+        assert!(should_sync_media_playback(Some((key, 10_000)), Duration::from_millis(250), fast, 10_250));
+        assert!(should_sync_media_playback(
+            Some((key, 10_000)),
+            Duration::from_millis(250),
+            MediaSyncKey { duration_ms: Some(200_000), ..key },
+            10_250
+        ));
+        // на паузе ожидаемая позиция не растёт
+        assert!(!should_sync_media_playback(Some((paused, 10_000)), Duration::from_secs(5), paused, 10_000));
+        assert!(should_sync_media_playback(Some((paused, 10_000)), Duration::from_secs(5), paused, 12_500));
+    }
+
+    #[test]
+    fn remote_heart_follows_last_toggle_before_core_answers() {
+        // ответа ядра ещё нет: список и выдача говорят «не в избранном», переключили на «да»
+        assert!(remote_favorite_state(Some(true), false, false));
+        // двойной щелчок: второе нажатие читает отложенное «да» и отменяет его, а не повторяет
+        assert!(!remote_favorite_state(Some(false), true, true));
+        // без переключения решают список и выдача
+        assert!(remote_favorite_state(None, true, false));
+        assert!(remote_favorite_state(None, false, true));
+        assert!(!remote_favorite_state(None, false, false));
+    }
+
+    fn transfer(id: u64, phase: TransferPhase) -> TransferProgressItem {
+        TransferProgressItem {
+            transfer_id: TransferId(id),
+            candidate_id: CandidateId(id as i64),
+            recording_id: RecordingId(id as i64),
+            phase,
+            received_bytes: 0,
+            total_bytes: None,
+            reason_code: ReasonCode::Ok,
+            next_action: NextAction::None,
+        }
+    }
+
+    #[test]
+    fn transfer_batches_are_merged_not_replaced() {
+        // две загрузки идут; следующая порция — только про первую (готова): вторая всё ещё качается
+        let known = merge_transfers(Vec::new(), &[transfer(1, TransferPhase::Downloading), transfer(2, TransferPhase::Queued)]);
+        let known = merge_transfers(known, &[transfer(1, TransferPhase::Ready)]);
+        let ids: Vec<u64> = known.iter().map(|t| t.transfer_id.0).collect();
+        assert_eq!(ids, [2]);
+        // вторая доехала — активных не осталось, ложной «загрузки» нет
+        let known = merge_transfers(known, &[transfer(2, TransferPhase::Ready)]);
+        assert!(known.is_empty());
+        // ошибка остаётся в списке (с причиной), но не считается активной
+        let known = merge_transfers(known, &[transfer(3, TransferPhase::Failed)]);
+        assert_eq!(known.len(), 1);
+    }
+
     use super::*;
     use chrono::TimeZone;
 
     #[test]
-    fn line_bounds_until_next_line_capped() {
-        let t = [1_000, 3_500, 20_000];
-        assert_eq!(line_bounds(&t, 0), (1_000, 3_500));
-        // длинный проигрыш: не дольше 8 с
-        assert_eq!(line_bounds(&t, 1), (3_500, 11_500));
-        assert_eq!(line_bounds(&t, 2), (20_000, 28_000));
-        assert_eq!(line_bounds(&t, -1), (0, 0));
-        assert_eq!(line_bounds(&t, 9), (0, 0));
+    fn screen_artists_adds_network_artists_without_duplicates() {
+        let lib = |name: &str, tracks: u32| ArtistRow { name: name.into(), track_count: tracks, album_count: 1, cover_key: None };
+        let library = [lib("Alpha", 3), lib("Неизвестный исполнитель", 1)];
+        let heard = [
+            ("alpha", None),
+            ("Net  Band, Guest", Some(CoverKey("k".into()))),
+            ("net band", None),
+            ("Radiohead feat. X", None),
+            ("   ", None),
+            ("Неизвестный исполнитель", None),
+        ];
+        let out = screen_artists(&library, heard.into_iter().map(|(n, c)| (n, c)));
+        let names: Vec<(&str, bool)> = out.iter().map(|s| (s.row.name.as_str(), s.heard)).collect();
+        assert_eq!(
+            names,
+            [("Alpha", false), ("Net Band", true), ("Radiohead", true), ("Неизвестный исполнитель", false)]
+        );
+        let net = &out[1];
+        assert_eq!((net.row.track_count, net.row.album_count), (0, 0));
+        assert_eq!(net.row.cover_key, Some(CoverKey("k".into())));
+        assert_eq!(out[0].row.track_count, 3, "строка фонотеки не меняется");
     }
 
     #[test]

@@ -4,7 +4,8 @@ use core_model::i18n::{tr, trf};
 use core_model::*;
 
 use super::Presenter;
-use crate::discord::{NowPlaying, Presence};
+use crate::discord::{NowPlaying, Party, Presence};
+use crate::media_controls::TrackMeta;
 use crate::updater::{self, Release};
 use crate::{AppWindow, with_presenter};
 
@@ -34,10 +35,11 @@ fn in_ui(f: impl FnOnce(&mut Presenter, &AppWindow) + Send + 'static) {
 impl Presenter {
     /// Применить сохранённые настройки сервисов (из `FullSnapshot`).
     pub(super) fn apply_service_prefs(&mut self, ui: &AppWindow, prefs: UiPrefs) {
-        ui.set_app_version(updater::CURRENT.into());
+        ui.set_app_version(updater::display_version(updater::CURRENT).into());
         ui.set_discord_available(crate::discord::available());
         ui.set_discord_presence(prefs.discord_presence);
         ui.set_check_updates(prefs.check_updates);
+        ui.set_playlist_add_top(prefs.playlist_add_top);
         self.set_discord(prefs.discord_presence);
         if prefs.check_updates && !self.services.auto_checked {
             self.services.auto_checked = true;
@@ -47,11 +49,18 @@ impl Presenter {
 
     fn set_discord(&mut self, on: bool) {
         if on && self.services.discord.is_none() {
-            self.services.discord = Presence::start();
-            self.sync_discord();
+            self.services.discord = Presence::start(|code| in_ui(move |p, _| p.join_room(code)));
+            if self.services.discord.is_some() {
+                let meta = self.media_track();
+                self.sync_discord(&meta);
+            }
         } else if !on {
             self.services.discord = None; // Drop убирает статус и закрывает соединение
         }
+    }
+
+    pub(super) fn discord_active(&self) -> bool {
+        self.services.discord.is_some()
     }
 
     pub fn discord_presence_changed(&mut self, on: bool) {
@@ -63,30 +72,47 @@ impl Presenter {
         self.send_ui_prefs();
     }
 
+    pub fn playlist_add_top_changed(&mut self, _on: bool) {
+        self.send_ui_prefs();
+    }
+
     /// Передать Discord текущий трек (вызывается вместе с обновлением SMTC).
-    pub(super) fn sync_discord(&mut self) {
+    pub(super) fn sync_discord(&mut self, meta: &Option<TrackMeta>) {
         if self.services.discord.is_none() {
             return;
         }
         let cover_lookup = self.ui().is_some_and(|ui| ui.get_online_metadata());
-        let now = self.playback.as_ref().and_then(|p| {
-            let playing = match p.status {
-                PlaybackStatus::Playing => true,
-                PlaybackStatus::Paused => false,
+        // страница сетевой копии (YouTube, SoundCloud…): по ней тоже ищется обложка
+        let page_url = self.active_candidate_id().and_then(|cand| {
+            self.active_recording
+                .and_then(|r| self.details.get(&r.0))
+                .and_then(|cs| cs.iter().find(|c| c.candidate_id == cand))
+                .or_else(|| self.details.values().flatten().find(|c| c.candidate_id == cand))
+                .and_then(|c| c.external_url.clone())
+                .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        });
+        // Статус — о том, что играет здесь: музыка другого устройства в него не попадает.
+        let now = self.playback.as_ref().filter(|_| self.other.is_none()).and_then(|p| {
+            match p.status {
+                PlaybackStatus::Playing => {}
                 // подготовка следующего трека: прежний статус не трогаем
                 PlaybackStatus::PreparingPending => return Some(None),
-                PlaybackStatus::Stopped | PlaybackStatus::Error => return None,
-            };
-            let meta = self.media_track()?;
+                // на паузе статус убираем: без полосы времени Discord сам считал бы, сколько «слушают»
+                PlaybackStatus::Paused | PlaybackStatus::Stopped | PlaybackStatus::Error => return None,
+            }
+            let meta = meta.as_ref()?;
             Some(Some(NowPlaying {
-                title: meta.title,
-                artist: meta.artist,
-                album: meta.album,
-                playing,
+                title: meta.title.clone(),
+                artist: meta.artist.clone(),
+                album: meta.album.clone(),
                 position_ms: self.live_position_ms(),
                 duration_ms: meta.duration.map(|d| d.as_millis() as u64),
                 speed: p.speed,
                 cover_lookup,
+                page_url: page_url.clone(),
+                // друзья в Discord увидят «Присоединиться»
+                party: (!self.room.code.is_empty() && self.room.online)
+                    .then(|| Party { code: self.room.code.clone(), size: self.room.members.len().max(1) }),
             }))
         });
         let now = match now {

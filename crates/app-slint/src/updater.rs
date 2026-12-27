@@ -17,6 +17,21 @@ const LATEST_URL: &str = "https://api.github.com/repos/qunnoryda/ZeroDB/releases
 /// Страница выпусков — если поставить автоматически нельзя.
 pub const RELEASES_PAGE: &str = "https://github.com/qunnoryda/ZeroDB/releases/latest";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+
+/// Версия для людей: `2.0.0-preview` → `2.0-preview`, `1.5.0` → `1.5`, `1.4.2` → `1.4.2`
+/// (нулевой третий номер не показываем; хвост пробной версии остаётся).
+pub fn display_version(v: &str) -> String {
+    let (core, pre) = match v.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (v, None),
+    };
+    let core = core.strip_suffix(".0").filter(|c| c.contains('.')).unwrap_or(core);
+    match pre {
+        Some(p) => format!("{core}-{p}"),
+        None => core.to_owned(),
+    }
+}
+
 /// Установщик рядом с плеером: признак установки из установщика (а не сборки из исходников).
 const UNINSTALLER: &str = "uninstall.exe";
 
@@ -38,10 +53,12 @@ pub struct Asset {
     pub sha256: Option<String>,
 }
 
-fn agent() -> ureq::Agent {
+/// `body` — общий предел на чтение тела ответа: без него зависший сервер подвешивает поток навсегда.
+fn agent(body: Duration) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(20)))
+        .timeout_recv_body(Some(body))
         .user_agent(concat!("ZeroDB/", env!("CARGO_PKG_VERSION")))
         .build();
     ureq::Agent::new_with_config(config)
@@ -107,7 +124,7 @@ pub fn parse_release(json: &serde_json::Value) -> Option<Release> {
 
 /// Последний выпуск, если он новее текущей версии.
 pub fn check() -> Result<Option<Release>, String> {
-    let body = agent()
+    let body = agent(Duration::from_secs(30))
         .get(LATEST_URL)
         .header("Accept", "application/vnd.github+json")
         .call()
@@ -136,7 +153,7 @@ pub fn download(asset: &Asset, progress: &dyn Fn(f32)) -> Result<PathBuf, String
     let safe: String =
         asset.name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')).collect();
     let dest = dir.join(if safe.is_empty() { "ZeroDB-Setup.exe".to_owned() } else { safe });
-    let resp = agent().get(&asset.url).call().map_err(|e| trf("загрузка: {}", &[&e]))?;
+    let resp = agent(Duration::from_secs(3600)).get(&asset.url).call().map_err(|e| trf("загрузка: {}", &[&e]))?;
     let total = if asset.size > 0 {
         asset.size
     } else {
@@ -146,21 +163,16 @@ pub fn download(asset: &Asset, progress: &dyn Fn(f32)) -> Result<PathBuf, String
     let part = dest.with_extension("part");
     let mut file = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
     let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut got = 0u64;
-    loop {
-        let n = reader.read(&mut buf).map_err(|e| trf("загрузка прервана: {}", &[&e]))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        file.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", part.display()))?;
-        got += n as u64;
-        if total > 0 {
-            progress((got as f64 / total as f64).min(1.0) as f32);
-        }
-    }
+    let copied = copy_body(&mut reader, &mut file, &mut hasher, total, progress, &part);
     drop(file);
+    // обрыв посреди загрузки — недокачанный файл не оставляем
+    let got = match copied {
+        Ok(n) => n,
+        Err(msg) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(msg);
+        }
+    };
     let fail = |msg: &str| {
         let _ = std::fs::remove_file(&part);
         Err(msg.to_owned())
@@ -175,6 +187,31 @@ pub fn download(asset: &Asset, progress: &dyn Fn(f32)) -> Result<PathBuf, String
     }
     std::fs::rename(&part, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     Ok(dest)
+}
+
+/// Переписывает тело ответа в `file` и считает SHA-256. Возвращает число байт.
+fn copy_body(
+    reader: &mut impl Read,
+    file: &mut std::fs::File,
+    hasher: &mut Sha256,
+    total: u64,
+    progress: &dyn Fn(f32),
+    part: &std::path::Path,
+) -> Result<u64, String> {
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut got = 0u64;
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| trf("загрузка прервана: {}", &[&e]))?;
+        if n == 0 {
+            return Ok(got);
+        }
+        hasher.update(&buf[..n]);
+        file.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", part.display()))?;
+        got += n as u64;
+        if total > 0 {
+            progress((got as f64 / total as f64).min(1.0) as f32);
+        }
+    }
 }
 
 /// Установщик, который надо запустить после выхода из плеера.
@@ -200,6 +237,17 @@ fn launch(installer: &Path, dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_version_hides_zero_patch_keeps_prerelease() {
+        assert_eq!(display_version("2.0.0-preview"), "2.0-preview");
+        assert_eq!(display_version("1.5.0"), "1.5");
+        assert_eq!(display_version("1.4.2"), "1.4.2");
+        assert_eq!(display_version("2.0.0-rc.1"), "2.0-rc.1");
+        // Пробная 2.0 младше выпуска 2.0 и старше 1.5: обновление до 2.0 будет предложено.
+        assert!(is_newer("2.0.0", "2.0.0-preview"));
+        assert!(!is_newer("1.5.0", "2.0.0-preview"));
+    }
 
     #[test]
     fn versions_compare_numerically() {
@@ -251,7 +299,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_release_downloads_and_verifies() {
-        let body = agent().get(LATEST_URL).call().unwrap().into_body().read_to_string().unwrap();
+        let body = agent(Duration::from_secs(30)).get(LATEST_URL).call().unwrap().into_body().read_to_string().unwrap();
         let r = parse_release(&serde_json::from_str(&body).unwrap()).unwrap();
         let asset = r.installer.expect("в выпуске есть установщик");
         assert!(asset.sha256.is_some(), "GitHub сообщил SHA-256");

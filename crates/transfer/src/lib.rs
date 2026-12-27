@@ -5,6 +5,7 @@
 
 mod disk;
 mod fetch;
+mod segmented;
 mod index;
 mod manager;
 mod verify;

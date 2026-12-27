@@ -1,0 +1,1249 @@
+// Экран поиска.
+
+import { Button, Chip, Cover, IconButton, PageBg, Scroll, WheelForward } from "base.slint";
+import { Icons } from "icons.slint";
+import { RevealIn } from "menus.slint";
+import { AlbumTile, EmptyState } from "rows.slint";
+import { SearchField, SearchNav } from "search_field.slint";
+import { Dock, Fonts, Glassy, Layout, Motion, Palette, TrackCols, Type } from "theme.slint";
+import { AlbumData, ArtistData, SearchItemData, ServiceChipData } from "types.slint";
+import { ListView } from "std-widgets.slint";
+
+// ---------- 3: Поиск
+// Строка записи в выдаче: обложка, название/исполнитель/лицензия, источник, «Копии (N)», сердце, список, длительность.
+// Колонки — как у TrackRow: поле inset + TrackCols.pad и те же позиции сердца и длительности.
+export component SearchRecordRow inherits Rectangle {
+    in property <int> recording-id;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> album;
+    in property <string> duration;
+    in property <string> source;
+    in property <string> license;
+    in property <int> copies: 0;
+    in property <bool> expandable: false;
+    in property <bool> expanded: false;
+    in property <bool> offline: false;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    in property <bool> favorite: false;
+    in property <bool> playing: false;
+    in property <bool> selected: false;
+    in property <color> base: transparent;
+    // поле слева и справа до плашки (как у TrackRow.inset)
+    in property <length> inset: Layout.page-pad - 12px;
+    callback play();
+    callback select();
+    callback toggle-copies();
+    callback favorite-clicked(int);
+    callback playlist-clicked(length, length);
+
+    property <bool> hot: area.has-hover || play-area.has-hover;
+    height: Layout.row-h;
+    background: transparent;
+    accessible-role: list-item;
+    accessible-label: root.title;
+    accessible-action-default => { root.play(); }
+    // выдача поиска: строка проявляется лесенкой по своему номеру (первые ~12 строк)
+    in property <int> enter-index: 0;
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+
+    // подсветка — скруглённая плашка с полями, как у TrackRow; у играющей и выбранной — своя
+    Rectangle {
+        x: root.inset;
+        y: 0;
+        width: root.width - 2 * root.inset;
+        height: root.height;
+        border-radius: Layout.radius-m;
+        background: (root.selected || root.playing) ? Palette.glass-selected : (root.hot ? Palette.glass-hover : transparent);
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
+    }
+
+    area := TouchArea {
+        clicked => {
+            root.select();
+            root.play();
+        }
+    }
+
+    // подложка развёрнутых «Копии (N)»: плавно проявляется, той же плашкой
+    Rectangle {
+        x: root.inset;
+        y: 0;
+        width: root.width - 2 * root.inset;
+        height: root.height;
+        border-radius: Layout.radius-m;
+        background: Palette.glass-hover;
+        opacity: root.expanded ? 0.6 : 0;
+        animate opacity { duration: Motion.expand; easing: ease-out-quad; }
+    }
+    HorizontalLayout {
+        padding-left: root.inset + TrackCols.pad;
+        padding-right: root.inset + TrackCols.pad;
+        spacing: TrackCols.gap;
+        alignment: stretch;
+
+        // Обложка; при наведении или выборе поверх неё кнопка «играть» (как номер → play в таблице треков).
+        // Обёртка с alignment: center: прямой ребёнок HorizontalLayout прижимался бы к верху строки.
+        VerticalLayout {
+            min-width: TrackCols.cover;
+            max-width: TrackCols.cover;
+            alignment: center;
+            Rectangle {
+                height: TrackCols.cover;
+                Cover {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.cover;
+                    has-image: root.has-cover;
+                    icon-size: 16px;
+                    radius: Layout.radius-s;
+                    source-mark: root.source;
+                    play-over: root.hot || root.selected;
+                    play-hover: play-area.has-hover;
+                }
+                play-area := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.play(); }
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.title;
+                font-family: Fonts.meta;
+                color: root.playing ? Palette.accent : Palette.text;
+                font-size: Type.body;
+                font-weight: root.playing ? Type.semibold : Type.regular;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: root.license == "" ? (root.album == "" ? root.artist : "\{root.artist} · \{root.album}") : "\{root.artist} · \{root.license}";
+                font-family: Fonts.meta;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            min-width: TrackCols.artist;
+            max-width: TrackCols.artist;
+            text: root.artist;
+            font-family: Fonts.meta;
+            color: Palette.secondary;
+            font-size: Type.body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // источник — тихий текст, как колонка «Источник» в TrackRow; «Офлайн» — зелёным, как там же
+        VerticalLayout {
+            alignment: center;
+            min-width: TrackCols.source;
+            max-width: TrackCols.source;
+            Text {
+                text: root.offline ? @tr("Офлайн") : root.source == "Локально" ? @tr("Локально") : root.source;
+                color: root.offline ? Palette.success : Palette.secondary;
+                font-size: Type.cap;
+                overflow: elide;
+            }
+        }
+
+        if root.expandable : VerticalLayout {
+            alignment: center;
+            Button {
+                text: @tr("Копии ({})", root.copies);
+                kind: 2;
+                base: root.base;
+                width: 112px;
+                clicked => { root.toggle-copies(); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            min-width: TrackCols.action;
+            max-width: TrackCols.action;
+            IconButton {
+                size: TrackCols.action;
+                icon-size: 16px;
+                icon: root.favorite ? Icons.heart-filled : Icons.heart;
+                active: root.favorite;
+                label: root.favorite ? @tr("Убрать из избранного") : @tr("В избранное");
+                base: root.base;
+                clicked => { root.favorite-clicked(root.recording-id); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            min-width: TrackCols.action;
+            max-width: TrackCols.action;
+            pl-btn := IconButton {
+                size: TrackCols.action;
+                icon-size: 16px;
+                icon: Icons.list-music;
+                label: @tr("Добавить в плейлист");
+                base: root.base;
+                clicked => {
+                    root.playlist-clicked(pl-btn.absolute-position.x, pl-btn.absolute-position.y + pl-btn.height + 4px);
+                }
+            }
+        }
+
+        Text {
+            min-width: TrackCols.duration;
+            max-width: TrackCols.duration;
+            text: root.duration;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Копия записи (раскрытый «Копии (N)»): провайдер, формат, лицензия, статус и действия по allowed_actions.
+// Плашка — как у записи; текст провайдера встаёт под обложкой.
+export component SearchCopyRow inherits Rectangle {
+    in property <string> provider;
+    in property <string> detail;
+    in property <string> license;
+    in property <string> status;
+    in property <bool> can-play: false;
+    in property <bool> can-download: false;
+    in property <bool> can-pin: false;
+    in property <bool> can-unpin: false;
+    in property <bool> can-open: false;
+    in property <bool> selected: false;
+    in property <color> base: transparent;
+    in property <length> inset: Layout.page-pad - 12px;
+    callback action(int);
+    callback playlist-clicked(length, length);
+    callback select();
+
+    height: 44px;
+    background: transparent;
+
+    // плашка с полями, как у записи: выбор и наведение
+    Rectangle {
+        x: root.inset;
+        y: 0;
+        width: root.width - 2 * root.inset;
+        height: root.height;
+        border-radius: Layout.radius-m;
+        background: root.selected ? Palette.glass-selected : (area.has-hover ? Palette.glass-hover : transparent);
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
+    }
+
+    area := TouchArea {
+        clicked => { root.select(); }
+    }
+
+    HorizontalLayout {
+        // текст провайдера — под названием записи (поле + pad + обложка + gap)
+        padding-left: root.inset + TrackCols.pad + TrackCols.cover + TrackCols.gap;
+        padding-right: root.inset + TrackCols.pad;
+        spacing: Layout.space-sm;
+        alignment: stretch;
+
+        Text {
+            min-width: 108px;
+            max-width: 108px;
+            text: root.provider;
+            color: Palette.text;
+            font-size: Type.cap;
+            font-weight: Type.semibold;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.detail;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            min-width: 124px;
+            max-width: 124px;
+            text: root.license == "" ? @tr("Лицензия не указана") : root.license;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            min-width: 112px;
+            max-width: 112px;
+            text: root.status;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.can-play : VerticalLayout {
+            alignment: center;
+            Button { text: @tr("Играть"); kind: 1; base: root.base; min-width: 88px; max-width: 88px; clicked => { root.action(0); } }
+        }
+        if root.can-download : VerticalLayout {
+            alignment: center;
+            Button { text: @tr("Скачать"); kind: 1; base: root.base; min-width: 104px; max-width: 104px; clicked => { root.action(1); } }
+        }
+        if root.can-pin : VerticalLayout {
+            alignment: center;
+            Button { text: @tr("В офлайн"); kind: 1; base: root.base; min-width: 112px; max-width: 112px; clicked => { root.action(2); } }
+        }
+        if root.can-unpin : VerticalLayout {
+            alignment: center;
+            Button { text: @tr("Убрать офлайн"); kind: 1; base: root.base; min-width: 140px; max-width: 140px; clicked => { root.action(4); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            pl-btn := Button {
+                text: @tr("В плейлист");
+                kind: 1;
+                base: root.base;
+                min-width: 112px;
+                max-width: 112px;
+                clicked => {
+                    root.playlist-clicked(pl-btn.absolute-position.x, pl-btn.absolute-position.y + pl-btn.height + 4px);
+                }
+            }
+        }
+        if root.can-open : VerticalLayout {
+            alignment: center;
+            Button { text: @tr("Открыть источник"); kind: 2; base: root.base; min-width: 188px; max-width: 188px; clicked => { root.action(3); } }
+        }
+    }
+
+    Rectangle {
+        x: root.inset;
+        y: root.height - 1px;
+        width: root.width - 2 * root.inset;
+        height: 1px;
+        background: Palette.hairline;
+    }
+}
+
+// Плитка исполнителя на вкладке «Всё»: круглый аватар 72 и имя.
+export component SearchArtistTile inherits Rectangle {
+    in property <string> name;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    in property <int> enter-index: 0;
+    callback clicked();
+
+    width: 96px;
+    height: 112px;
+    border-radius: Layout.radius-m;
+    background: area.has-hover ? Palette.glass-hover : transparent;
+    animate background { duration: Motion.hover; easing: ease-out-quad; }
+    // лесенка появления плиток
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+    accessible-role: button;
+    accessible-label: @tr("{}, исполнитель", root.name);
+    accessible-action-default => { root.clicked(); }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        x: 12px;
+        y: area.has-hover ? 8px - 2px : 8px;
+        animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+        width: 72px;
+        height: 72px;
+        border-radius: 36px;
+        background: Palette.pressed;
+        // кольцо accent вокруг аватара при наведении (само кольцо 2 px снаружи)
+        Rectangle {
+            x: -2px;
+            y: -2px;
+            width: 76px;
+            height: 76px;
+            border-radius: 38px;
+            border-width: area.has-hover ? 2px : 0px;
+            border-color: Palette.accent;
+            animate border-width { duration: Motion.hover; easing: ease-out-quad; }
+        }
+        // круг обрезкой (clip + угловые радиусы), а не маской фоном: на «стекле» маска видна квадратом
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            clip: true;
+            border-top-left-radius: self.width / 2;
+            border-top-right-radius: self.width / 2;
+            border-bottom-left-radius: self.width / 2;
+            border-bottom-right-radius: self.width / 2;
+            if root.has-cover : Image {
+                source: root.cover;
+                width: parent.width;
+                height: parent.height;
+                image-fit: ImageFit.cover;
+            }
+            if !root.has-cover : Image {
+                source: Icons.mic;
+                colorize: Palette.secondary;
+                width: 28px;
+                height: 28px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+    }
+    Text {
+        x: 4px;
+        y: 8px + 72px + 6px;
+        width: parent.width - 8px;
+        height: 20px;
+        text: root.name;
+        font-family: Fonts.meta;
+        color: Palette.text;
+        font-size: Type.body;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Строка вкладки «Исполнители»: круглый аватар 40, имя, «N треков · Локально, YouTube».
+export component SearchArtistRow inherits Rectangle {
+    in property <string> name;
+    in property <string> summary;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    in property <bool> selected: false;
+    in property <length> inset: Layout.page-pad - 12px;
+    callback clicked();
+
+    in property <int> enter-index: 0;
+    height: 56px;
+    background: transparent;
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+    accessible-role: list-item;
+    accessible-label: root.name;
+    accessible-action-default => { root.clicked(); }
+
+    // плашка с полями, как у записи
+    Rectangle {
+        x: root.inset;
+        y: 0;
+        width: root.width - 2 * root.inset;
+        height: root.height;
+        border-radius: Layout.radius-m;
+        background: root.selected ? Palette.glass-selected : (area.has-hover ? Palette.glass-hover : transparent);
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    // полоса слева 3 px у края плашки: при наведении или выборе вырастает по высоте (как у пункта меню)
+    Rectangle {
+        x: root.inset;
+        y: (root.height - self.height) / 2;
+        width: 3px;
+        height: area.has-hover || root.selected ? 20px : 0px;
+        border-radius: 2px;
+        background: Palette.accent;
+        animate height { duration: Motion.expand; easing: ease-out-quad; }
+    }
+    HorizontalLayout {
+        padding-left: root.inset + TrackCols.pad;
+        padding-right: root.inset + TrackCols.pad;
+        spacing: Layout.space-sm;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                min-width: 40px;
+                max-width: 40px;
+                min-height: 40px;
+                max-height: 40px;
+                // аватар чуть сдвигается вправо при наведении
+                av := Rectangle {
+                    x: area.has-hover ? 2px : 0px;
+                    animate x { duration: Motion.lift-time; easing: ease-out-quad; }
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 20px;
+                    background: Palette.pressed;
+                    // круг обрезкой (clip + угловые радиусы), а не маской фоном: на «стекле» маска видна квадратом
+                    Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        clip: true;
+                        border-top-left-radius: self.width / 2;
+                        border-top-right-radius: self.width / 2;
+                        border-bottom-left-radius: self.width / 2;
+                        border-bottom-right-radius: self.width / 2;
+                        if root.has-cover : Image {
+                            source: root.cover;
+                            width: parent.width;
+                            height: parent.height;
+                            image-fit: ImageFit.cover;
+                        }
+                        if !root.has-cover : Image {
+                            source: Icons.mic;
+                            colorize: Palette.secondary;
+                            width: 18px;
+                            height: 18px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.name;
+                font-family: Fonts.meta;
+                color: Palette.text;
+                font-size: Type.body;
+                font-weight: Type.semibold;
+                overflow: elide;
+            }
+            Text {
+                text: root.summary;
+                font-family: Fonts.meta;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// Строка вкладки «Альбомы» и «Плейлисты»: обложка 48, название, «исполнитель · год · тип · источник».
+// Плашка с полями, как у записи; обложка стоит на поле страницы (32), текст — правее неё.
+export component SearchAlbumRow inherits Rectangle {
+    in property <int> index;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> detail;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    in property <bool> selected: false;
+    in property <length> inset: Layout.page-pad - 12px;
+    // текст правее обложки: поле + pad + обложка 48 + зазор 16
+    property <length> text-x: root.inset + TrackCols.pad + 48px + Layout.space-md;
+    callback clicked();
+
+    background: transparent;
+    accessible-role: button;
+    accessible-label: @tr("{}, альбом, {}", root.title, root.artist);
+    accessible-action-default => { root.clicked(); }
+    // строки выезжают лесенкой, когда открывается вкладка
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+
+    // плашка с полями, как у записи
+    Rectangle {
+        x: root.inset;
+        y: 0;
+        width: root.width - 2 * root.inset;
+        height: root.height;
+        border-radius: Layout.radius-m;
+        background: root.selected ? Palette.glass-selected : (area.has-hover ? Palette.glass-hover : transparent);
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    // полоса слева 3 px у края плашки: вырастает по высоте при наведении
+    Rectangle {
+        x: root.inset;
+        y: (root.height - self.height) / 2;
+        width: 3px;
+        height: area.has-hover || root.selected ? 20px : 0px;
+        border-radius: 2px;
+        background: Palette.accent;
+        animate height { duration: Motion.expand; easing: ease-out-quad; }
+    }
+    Cover {
+        x: root.inset + TrackCols.pad + (area.has-hover ? 2px : 0px);
+        y: (parent.height - self.height) / 2;
+        width: 48px;
+        height: 48px;
+        source: root.cover;
+        has-image: root.has-cover;
+        radius: Layout.radius-s;
+        icon-size: 20px;
+        animate x { duration: Motion.lift-time; easing: ease-out-quad; }
+    }
+    VerticalLayout {
+        x: root.text-x;
+        width: parent.width - root.text-x - root.inset - TrackCols.pad;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            font-family: Fonts.meta;
+            color: Palette.text;
+            font-size: Type.body;
+            font-weight: Type.semibold;
+            overflow: elide;
+        }
+        Text {
+            text: root.artist + " · " + root.detail;
+            font-family: Fonts.meta;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            overflow: elide;
+        }
+    }
+}
+
+// вкладка выдачи без своего фона: выбранная подпись стоит на пилюле (та рисуется отдельным слоем позади)
+export component SearchTabLabel inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 14px;
+    // как чипы источников над ними: подложка и тонкая обводка; у выбранной — пилюля акцента позади
+    background: root.selected ? transparent : (area.pressed ? Palette.glass-pressed : (area.has-hover ? Palette.glass-hover : Palette.surface.with-alpha(0.55)));
+    border-width: root.selected ? 0px : 1px;
+    border-color: Palette.hairline;
+    animate background, border-color { duration: Motion.hover; easing: ease-out-quad; }
+    accessible-role: button;
+    accessible-label: root.text;
+
+    Text {
+        width: root.width;
+        height: root.height;
+        text: root.text;
+        color: root.selected ? Palette.on-accent : Palette.text;
+        font-size: Type.cap;
+        font-weight: root.selected ? Type.semibold : Type.regular;
+        letter-spacing: Type.track-body;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        animate color { duration: Motion.hover; }
+    }
+    area := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Выдача поиска: «Треки» (локальные), «Из источников» (удалённые).
+// kind: 0 запись, 1 копия, 2 заголовок, 3 ряд плиток исполнителей («Всё»), 4 исполнитель («Исполнители»),
+// 5 ряд плиток альбомов («Всё»), 6 альбом («Альбомы»), 7 ряд плиток плейлистов, 8 плейлист («Плейлисты»).
+export component SearchScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
+    in-out property <string> search-query;
+    // фильтр источников: 0 Все, 1 Локально, 2 Navidrome, 3 Jamendo, 4 Internet Archive, 5 Audius
+    in-out property <int> search-filter: 0;
+    in property <[ServiceChipData]> service-chips;
+    in property <[SearchItemData]> search-items;
+    // текст плашки «Источник X не ответил — повторить»; пусто — плашки нет
+    in property <string> search-warning: "";
+    // запрос короче 2 символов (после trim) — поиск в ядро не отправляется
+    in property <bool> search-too-short: false;
+    // вкладка выдачи: 0 «Всё», 1 «Треки», 2 «Исполнители», 3 «Альбомы», 4 «Плейлисты»
+    in-out property <int> search-tab: 0;
+    // «Ищем в: YouTube, Jamendo…» — источники, которые ещё не ответили; пусто — все ответили
+    in property <string> search-pending: "";
+    // запрос ушёл, и ответили не все источники (пока так, «ничего не найдено» не показываем)
+    in property <bool> search-searching: false;
+    // плитки исполнителей вкладки «Всё» (до 6)
+    in property <[ArtistData]> search-artist-tiles;
+    // плитки альбомов вкладки «Всё» (до 6)
+    in property <[AlbumData]> search-album-tiles;
+    // плитки публичных плейлистов вкладки «Всё» (до 6)
+    in property <[AlbumData]> search-playlist-tiles;
+    callback album-clicked(int);
+    callback playlist-clicked(int);
+    // строка с клавиатуры (−1 — нет выбора)
+    property <int> selected-index: -1;
+    callback search-tab-changed(int);
+    callback artist-clicked(string);
+    callback search-edited(string);
+    callback search-filter-changed(int);
+    callback play-search-result(int);
+    callback toggle-favorite(int);
+    callback toggle-copies(int);
+    callback copy-action(int, int);
+    callback playlist-picker-requested(int, length, length);
+    callback retry-source();
+    callback back();
+
+    clip: true;
+
+    // заголовки (2) и ряды плиток (3, 5, 7) клавиатурой не выбираются
+    pure function skippable(n: int) -> bool {
+        return n >= 0 && n < root.search-items.length
+            && (root.search-items[n].kind == 2 || root.search-items[n].kind == 3 || root.search-items[n].kind == 5
+                || root.search-items[n].kind == 7);
+    }
+
+    // один шаг через пропускаемые строки: Slint не умеет циклы, поэтому шагаем цепочкой с запасом
+    // (подряд идущих заголовков и плиток в выдаче больше шести не бывает — три блока по две строки)
+    pure function skip-hop(n: int, d: int) -> int {
+        return root.skippable(n) ? n + d : n;
+    }
+
+    function step(d: int) {
+        let n1 = root.selected-index + d;
+        let n2 = root.skip-hop(n1, d);
+        let n3 = root.skip-hop(n2, d);
+        let n4 = root.skip-hop(n3, d);
+        let n5 = root.skip-hop(n4, d);
+        let n6 = root.skip-hop(n5, d);
+        let n7 = root.skip-hop(n6, d);
+        let n8 = root.skip-hop(n7, d);
+        let target = root.skip-hop(n8, d);
+        if (target >= 0 && target < root.search-items.length && !root.skippable(target)) {
+            root.selected-index = target;
+        }
+    }
+
+    // вкладки выдачи: ширина и положение (как в ряду ниже), по ним едет пилюля выбора
+    pure function tab-w(t: int) -> length {
+        return t == 0 ? 56px : (t == 1 ? 72px : (t == 2 ? 112px : (t == 3 ? 92px : 104px)));
+    }
+    pure function tab-x(t: int) -> length {
+        return t == 0 ? 0px : (t == 1 ? 56px + Layout.space-xs : (t == 2 ? 128px + Layout.space-xs * 2
+            : (t == 3 ? 240px + Layout.space-xs * 3 : 332px + Layout.space-xs * 4)));
+    }
+
+    function set-tab(t: int) {
+        if (t != root.search-tab) {
+            root.selected-index = -1;
+            root.search-tab = t;
+            root.search-tab-changed(t);
+            // лесенки строк (Motion.entering) нет: каждая строка рисовалась бы своим слоем прозрачности,
+            // а при уходе с экрана раньше конца таймера Motion.entering мог остаться true (контент невидим)
+        }
+    }
+
+    // Enter: играть выбранную строку (или действие копии, или открыть исполнителя); без выбора — первую запись.
+    function activate() {
+        if (root.selected-index < 0) {
+            root.step(1);
+        }
+        if (root.selected-index >= 0 && root.selected-index < root.search-items.length) {
+            let item = root.search-items[root.selected-index];
+            if (item.kind == 0) {
+                root.play-search-result(root.selected-index);
+            } else if (item.kind == 1) {
+                root.copy-action(root.selected-index, 0);
+            } else if (item.kind == 4) {
+                root.artist-clicked(item.title);
+            } else if (item.kind == 6) {
+                root.album-clicked(item.recording-id);
+            } else if (item.kind == 8) {
+                root.playlist-clicked(item.recording-id);
+            }
+        }
+    }
+
+    // клавиши из поля в верхней панели («Liquid Glass»)
+    property <int> nav-tick: SearchNav.key-tick;
+    changed nav-tick => {
+        if (SearchNav.key == 1) {
+            root.step(1);
+        } else if (SearchNav.key == 2) {
+            root.step(-1);
+        } else if (SearchNav.key == 3) {
+            root.set-tab(Math.min(4, root.search-tab + 1));
+        } else if (SearchNav.key == 4) {
+            root.set-tab(Math.max(0, root.search-tab - 1));
+        } else if (SearchNav.key == 5) {
+            root.activate();
+        }
+    }
+    // запрос сменился (в том числе из верхней панели) — выбор строки сбрасывается
+    changed search-query => { root.selected-index = -1; }
+
+    // Клавиатура: ↑/↓ — выбор строки (и из поля ввода), Alt+←/→ — вкладка «Всё/Треки/Исполнители»,
+    // Enter — играть, Esc — очистить поиск.
+    key-scope := FocusScope {
+        width: root.width;
+        height: root.height;
+        capture-key-pressed(event) => {
+            if (event.text == Key.DownArrow) {
+                root.step(1);
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.step(-1);
+                return accept;
+            }
+            if (event.modifiers.alt && event.text == Key.RightArrow) {
+                root.set-tab(Math.min(4, root.search-tab + 1));
+                return accept;
+            }
+            if (event.modifiers.alt && event.text == Key.LeftArrow) {
+                root.set-tab(Math.max(0, root.search-tab - 1));
+                return accept;
+            }
+            return reject;
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                root.activate();
+                return accept;
+            }
+            if (event.text == Key.Escape && root.search-query != "") {
+                root.search-query = "";
+                root.search-edited("");
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            // топбар 64: «Назад» и заголовок слева, поле по центру — там же, где на «Главной»
+            PageBg {
+                height: Layout.topbar-h;
+                HorizontalLayout {
+                    x: Layout.page-pad;
+                    spacing: Layout.space-xs;
+                    alignment: start;
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            size: Layout.control-h;
+                            icon: Icons.chevron-left;
+                            label: @tr("Назад");
+                            clicked => { root.back(); }
+                        }
+                    }
+                    if root.width >= 800px || Glassy.bar-search : Text {
+                        text: @tr("Поиск");
+                        color: Palette.text;
+                        font-size: Type.h2;
+                        font-weight: Type.semibold;
+                        letter-spacing: Type.track-title;
+                        vertical-alignment: center;
+                    }
+                }
+                if !Glassy.bar-search : Rectangle {
+                    width: root.width - Layout.page-pad * 2 - 112px < 280px ? root.width - Layout.page-pad * 2 - 112px : Math.min(520px, root.width - Layout.page-pad * 2 - 112px);
+                    x: (parent.width - self.width) / 2 + (self.width < 520px ? 56px : 0px);
+                    y: (parent.height - Layout.control-h) / 2;
+                    height: Layout.control-h;
+                    SearchField {
+                        width: parent.width;
+                        text <=> root.search-query;
+                        placeholder: @tr("Треки, исполнители, альбомы");
+                        show-history: true;
+                        autofocus: true;
+                        edited(t) => {
+                            root.selected-index = -1;
+                            root.search-edited(t);
+                        }
+                        accepted => { root.activate(); }
+                    }
+                }
+            }
+
+            // чипы источников
+            HorizontalLayout {
+                height: 40px;
+                padding-left: Layout.page-pad;
+                spacing: Layout.space-xs;
+                alignment: start;
+                Chip {
+                    text: @tr("Все");
+                    width: 56px;
+                    selected: root.search-filter == 0;
+                    clicked => { root.search-filter = 0; root.search-filter-changed(0); }
+                }
+                Chip {
+                    text: @tr("Локально");
+                    width: 96px;
+                    selected: root.search-filter == 1;
+                    clicked => { root.search-filter = 1; root.search-filter-changed(1); }
+                }
+                Chip {
+                    text: "Navidrome";
+                    width: 104px;
+                    selected: root.search-filter == 2;
+                    clicked => { root.search-filter = 2; root.search-filter-changed(2); }
+                }
+                Chip {
+                    text: "Jamendo";
+                    width: 88px;
+                    selected: root.search-filter == 3;
+                    clicked => { root.search-filter = 3; root.search-filter-changed(3); }
+                }
+                Chip {
+                    text: "Internet Archive";
+                    width: 136px;
+                    selected: root.search-filter == 4;
+                    clicked => { root.search-filter = 4; root.search-filter-changed(4); }
+                }
+                Chip {
+                    text: "Audius";
+                    width: 80px;
+                    selected: root.search-filter == 5;
+                    clicked => { root.search-filter = 5; root.search-filter-changed(5); }
+                }
+                // сервисы адаптеров
+                for c in root.service-chips : Chip {
+                    text: c.title;
+                    width: Math.max(80px, c.title.character-count * 9px + 32px);
+                    selected: root.search-filter == c.filter;
+                    clicked => { root.search-filter = c.filter; root.search-filter-changed(c.filter); }
+                }
+            }
+
+            // вкладки выдачи: «Всё», «Треки», «Исполнители», «Альбомы», «Плейлисты» (появляются, когда есть запрос)
+            if root.search-query != "" && !root.search-too-short : Rectangle {
+                height: 36px;
+                // пилюля выбора позади подписей: переезжает к выбранной вкладке (x/width, пружина)
+                Rectangle {
+                    x: Layout.page-pad + root.tab-x(root.search-tab);
+                    y: 4px;
+                    width: root.tab-w(root.search-tab);
+                    height: 28px;
+                    border-radius: 14px;
+                    background: Palette.accent;
+                    animate x, width { duration: Motion.pill; easing: spring(0); }
+                }
+                HorizontalLayout {
+                    x: Layout.page-pad;
+                    y: 4px;
+                    height: 28px;
+                    spacing: Layout.space-xs;
+                    alignment: start;
+                    SearchTabLabel {
+                        text: @tr("Всё");
+                        width: 56px;
+                        selected: root.search-tab == 0;
+                        clicked => { root.set-tab(0); }
+                    }
+                    SearchTabLabel {
+                        text: @tr("Треки");
+                        width: 72px;
+                        selected: root.search-tab == 1;
+                        clicked => { root.set-tab(1); }
+                    }
+                    SearchTabLabel {
+                        text: @tr("Исполнители");
+                        width: 112px;
+                        selected: root.search-tab == 2;
+                        clicked => { root.set-tab(2); }
+                    }
+                    SearchTabLabel {
+                        text: @tr("Альбомы");
+                        width: 92px;
+                        selected: root.search-tab == 3;
+                        clicked => { root.set-tab(3); }
+                    }
+                    SearchTabLabel {
+                        text: @tr("Плейлисты");
+                        width: 104px;
+                        selected: root.search-tab == 4;
+                        clicked => { root.set-tab(4); }
+                    }
+                }
+            }
+
+            // какие источники ещё не ответили
+            if root.search-pending != "" && root.search-query != "" && !root.search-too-short : Rectangle {
+                height: 24px;
+                Text {
+                    x: Layout.page-pad;
+                    width: parent.width - Layout.page-pad * 2;
+                    height: parent.height;
+                    text: root.search-pending;
+                    color: Palette.secondary;
+                    font-size: Type.cap;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // плашка предупреждения источника
+            if root.search-warning != "" : RevealIn {
+                height: 44px;
+                fill: Palette.glass-card;
+                Rectangle {
+                    x: 0;
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    height: 1px;
+                    background: Palette.hairline;
+                }
+                HorizontalLayout {
+                    padding-left: Layout.page-pad;
+                    padding-right: Layout.page-pad;
+                    spacing: Layout.space-sm;
+                    alignment: stretch;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.search-warning;
+                        color: Palette.text;
+                        font-size: Type.body;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: @tr("Повторить");
+                            kind: 1;
+                            width: 120px;
+                            clicked => { root.retry-source(); }
+                        }
+                    }
+                }
+            }
+
+            // пустые состояния центрируются в высоте без места под плеером (Dock.inset)
+            if !root.search-too-short && root.search-query == "" : RevealIn {
+                vertical-stretch: 1;
+                EmptyState {
+                    width: parent.width;
+                    height: Math.max(0px, parent.height - Dock.inset);
+                    icon: Icons.search;
+                    title: @tr("Введите название трека, исполнителя или альбома.");
+                }
+            }
+            if root.search-too-short : RevealIn {
+                vertical-stretch: 1;
+                EmptyState {
+                    width: parent.width;
+                    height: Math.max(0px, parent.height - Dock.inset);
+                    icon: Icons.search;
+                    title: @tr("Введите не меньше 2 символов.");
+                }
+            }
+            if !root.search-too-short && root.search-query != "" && root.search-items.length == 0 && !root.search-searching : RevealIn {
+                vertical-stretch: 1;
+                EmptyState {
+                    width: parent.width;
+                    height: Math.max(0px, parent.height - Dock.inset);
+                    icon: Icons.search;
+                    title: @tr("По запросу «{}» ничего не найдено.", root.search-query);
+                }
+            }
+
+            list := ListView {
+                changed content-y => { Motion.scroll-tick += 1; }
+                vertical-stretch: 1;
+                visible: root.search-items.length > 0;
+                for item[i] in root.search-items : Rectangle {
+                    // высота строки без места под плеером; у последней строки ячейка на Dock.inset выше
+                    property <length> base-h: item.kind == 0 ? Layout.row-h
+                        : item.kind == 1 ? 44px
+                        : item.kind == 3 ? 116px
+                        : item.kind == 4 ? 56px
+                        : item.kind == 5 || item.kind == 7 ? 144px + 54px + 8px
+                        : item.kind == 6 || item.kind == 8 ? 64px
+                        : 32px;
+                    property <length> tail-h: i == root.search-items.length - 1 ? Dock.inset : 0px;
+                    width: list.width;
+                    height: base-h + tail-h;
+                    WheelForward {
+                        x: 0;
+                        y: 0;
+                        width: 100%;
+                        height: 100%;
+                        wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy, list.visible-height, list.content-height); }
+                    }
+                    background: transparent;
+
+                    if item.kind == 3 : HorizontalLayout {
+                        width: parent.width;
+                        y: 0;
+                        height: parent.base-h;
+                        padding-left: Layout.page-pad - Layout.space-sm;
+                        spacing: 0px;
+                        alignment: start;
+                        for a[k] in root.search-artist-tiles : SearchArtistTile {
+                            y: 2px;
+                            enter-index: k;
+                            name: a.name;
+                            cover: a.cover;
+                            has-cover: a.has-cover;
+                            clicked => { root.artist-clicked(a.name); }
+                        }
+                    }
+                    // ряд плиток альбомов (вкладка «Всё»): плитка только там, где она целиком в ширине окна
+                    if item.kind == 5 : Rectangle {
+                        width: parent.width;
+                        y: 0;
+                        height: parent.base-h;
+                        for a[k] in root.search-album-tiles : tile-cell := Rectangle {
+                            x: Layout.page-pad + k * (144px + Layout.gutter);
+                            y: 4px;
+                            width: 144px;
+                            height: 144px + 54px;
+                            if tile-cell.x + tile-cell.width <= list.width : AlbumTile {
+                                x: 0;
+                                y: 0;
+                                width: 144px;
+                                index: k;
+                                enter-index: k;
+                                title: a.title;
+                                artist: a.artist;
+                                cover: a.cover;
+                                has-cover: a.has-cover;
+                                clicked => { root.album-clicked(k); }
+                            }
+                        }
+                    }
+                    // ряд плиток публичных плейлистов (вкладка «Всё»)
+                    if item.kind == 7 : Rectangle {
+                        width: parent.width;
+                        y: 0;
+                        height: parent.base-h;
+                        for p[k] in root.search-playlist-tiles : pl-cell := Rectangle {
+                            x: Layout.page-pad + k * (144px + Layout.gutter);
+                            y: 4px;
+                            width: 144px;
+                            height: 144px + 54px;
+                            if pl-cell.x + pl-cell.width <= list.width : AlbumTile {
+                                x: 0;
+                                y: 0;
+                                width: 144px;
+                                index: k;
+                                enter-index: k;
+                                title: p.title;
+                                artist: p.artist;
+                                cover: p.cover;
+                                has-cover: p.has-cover;
+                                clicked => { root.playlist-clicked(k); }
+                            }
+                        }
+                    }
+                    // строка вкладки «Альбомы»
+                    if item.kind == 6 : SearchAlbumRow {
+                        width: parent.width;
+                        y: 0;
+                        height: parent.base-h;
+                        index: i;
+                        title: item.title;
+                        artist: item.artist;
+                        detail: item.detail;
+                        cover: item.cover;
+                        has-cover: item.has-cover;
+                        selected: i == root.selected-index;
+                        clicked => { root.selected-index = i; root.album-clicked(item.recording-id); }
+                    }
+                    // строка вкладки «Плейлисты» (recording-id — индекс плейлиста в выдаче)
+                    if item.kind == 8 : SearchAlbumRow {
+                        width: parent.width;
+                        y: 0;
+                        height: parent.base-h;
+                        index: i;
+                        title: item.title;
+                        artist: item.artist;
+                        detail: item.detail;
+                        cover: item.cover;
+                        has-cover: item.has-cover;
+                        selected: i == root.selected-index;
+                        clicked => { root.selected-index = i; root.playlist-clicked(item.recording-id); }
+                    }
+                    if item.kind == 4 : SearchArtistRow {
+                        width: parent.width;
+                        y: 0;
+                        height: parent.base-h;
+                        name: item.title;
+                        summary: item.detail;
+                        cover: item.cover;
+                        has-cover: item.has-cover;
+                        selected: i == root.selected-index;
+                        enter-index: i;
+                        clicked => { root.selected-index = i; root.artist-clicked(item.title); }
+                    }
+
+                    if item.kind == 2 : Rectangle {
+                        width: parent.width;
+                        y: 0;
+                        height: parent.base-h;
+                        background: transparent;
+                        Text {
+                            x: Layout.page-pad;
+                            height: parent.height;
+                            text: item.title;
+                            color: Palette.secondary;
+                            font-size: Type.cap;
+                            font-weight: Type.semibold;
+                            vertical-alignment: center;
+                            opacity: Motion.entering ? 0 : 1;
+                            animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                        }
+                    }
+                    if item.kind == 0 : SearchRecordRow {
+                        width: parent.width;
+                        y: 0;
+                        height: parent.base-h;
+                        enter-index: i;
+                        recording-id: item.recording-id;
+                        title: item.title;
+                        artist: item.artist;
+                        album: item.album;
+                        duration: item.duration;
+                        source: item.source;
+                        license: item.license;
+                        copies: item.copies;
+                        expandable: item.expandable;
+                        expanded: item.expanded;
+                        offline: item.offline;
+                        cover: item.cover;
+                        has-cover: item.has-cover;
+                        favorite: item.favorite;
+                        playing: item.playing;
+                        selected: i == root.selected-index;
+                        base: transparent;
+                        play => { root.selected-index = i; root.play-search-result(i); }
+                        select => { root.selected-index = i; key-scope.focus(); }
+                        toggle-copies => { root.toggle-copies(i); }
+                        playlist-clicked(x, y) => { root.playlist-picker-requested(i, x, y); }
+                        favorite-clicked(id) => { root.toggle-favorite(id); }
+                    }
+                    if item.kind == 1 : SearchCopyRow {
+                        width: parent.width;
+                        y: 0;
+                        height: parent.base-h;
+                        provider: item.title;
+                        detail: item.detail;
+                        license: item.license;
+                        status: item.status;
+                        can-play: item.can-play;
+                        can-download: item.can-download;
+                        can-pin: item.can-pin;
+                        can-unpin: item.can-unpin;
+                        can-open: item.can-open;
+                        selected: i == root.selected-index;
+                        base: transparent;
+                        action(a) => { root.copy-action(i, a); }
+                        playlist-clicked(x, y) => { root.playlist-picker-requested(i, x, y); }
+                        select => { root.selected-index = i; key-scope.focus(); }
+                    }
+                }
+            }
+        }
+    }
+}

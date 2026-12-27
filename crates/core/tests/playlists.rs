@@ -138,6 +138,12 @@ fn import_500_lines_with_report_and_user_decisions() {
     assert_eq!(playlist.kind, PlaylistKind::Imported);
     assert_eq!(playlist.not_found_count, report.not_found);
     assert_eq!(items[450].badge, AvailabilityBadge::MetadataOnly);
+    // Импорт открывается просмотром: в фонотеку — только по «Добавить в фонотеку».
+    assert!(playlist.preview, "после импорта файла — просмотр");
+    h.core.send(UiCommand::Playlist(PlaylistCommand::KeepPreview { playlist_id: report.playlist_id }));
+    let kept = wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::Created { .. })));
+    let CoreEvent::Playlist(PlaylistEvent::Created { playlist_id: kept }) = kept else { unreachable!() };
+    assert_eq!(kept, report.playlist_id);
 
     // Отклонить найденное, подтвердить сомнительное (если есть).
     let rejected = report.rows[5].item_id;
@@ -332,6 +338,52 @@ fn download_all_counts_local_rows_as_already() {
         unreachable!()
     };
     assert_eq!((queued, already), (0, 2));
+
+    h.core.send(UiCommand::Shutdown);
+    h.join.join().unwrap();
+}
+
+/// Строка без копии и не из файла (пришла с телефона): «Найти» показывает варианты, выбор даёт ей копию.
+#[test]
+fn item_without_copy_and_import_line_can_be_matched() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("library.db");
+    fill_library(&db_path, &dir.path().join("missing-root"));
+    let lonely = Db::open(&db_path)
+        .unwrap()
+        .insert_placeholder_recording("Song 2 Word2", "Artist 2", "", Some(181_000), None, PlaylistImportFormat::Json)
+        .unwrap();
+    let h = start(&db_path, &dir.path().join("covers"), Options::default());
+    let local = titled(&db_path, "Song 1 Word1");
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Create { name: "P".into(), recordings: vec![(local, None), (lonely, None)] }));
+    let created = wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::Created { .. })));
+    let CoreEvent::Playlist(PlaylistEvent::Created { playlist_id }) = created else { unreachable!() };
+
+    h.core.send(UiCommand::Playlist(PlaylistCommand::GetImportReport { playlist_id }));
+    let CoreEvent::Playlist(PlaylistEvent::Report { report }) =
+        wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::Report { .. })))
+    else {
+        unreachable!()
+    };
+    assert_eq!((report.total, report.found, report.not_found), (2, 1, 1));
+    let row = report.rows.iter().find(|r| r.status == MatchStatus::NotFound).unwrap();
+    assert_eq!((row.line.title.as_str(), row.line.artist.as_str()), ("Song 2 Word2", "Artist 2"));
+
+    h.core.send(UiCommand::Playlist(PlaylistCommand::FindMatches { item_id: row.item_id }));
+    let CoreEvent::Playlist(PlaylistEvent::MatchOptions { rows, .. }) = wait_for(&h.rx, |e| {
+        matches!(e, CoreEvent::Playlist(PlaylistEvent::MatchOptions { rows, .. }) if rows.iter().any(|r| r.preferred_candidate_id.is_some()))
+    }) else {
+        unreachable!()
+    };
+    let option = rows.iter().find(|r| r.preferred_candidate_id.is_some()).unwrap();
+    h.core.send(UiCommand::Playlist(PlaylistCommand::ChooseMatch {
+        item_id: row.item_id,
+        recording_id: option.recording_id,
+        candidate_id: option.preferred_candidate_id,
+    }));
+    let updated = row_update(&h);
+    assert_eq!(updated.status, MatchStatus::Confirmed);
+    assert!(updated.matched.unwrap().candidate_id.is_some());
 
     h.core.send(UiCommand::Shutdown);
     h.join.join().unwrap();

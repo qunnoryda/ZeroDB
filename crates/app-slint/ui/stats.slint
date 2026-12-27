@@ -1,12 +1,13 @@
 // Экран «Статистика» (page 15): переключатель периода, карточки сводки, график за 7 дней,
 // топ треков (клик — играет) и топ исполнителей (клик — страница исполнителя).
 
-import { StatsDayData, StatsTrackData, StatsArtistData } from "types.slint";
-import { Palette, Layout, Type, Motion, Fmt } from "theme.slint";
-import { Icons } from "icons.slint";
-import { Button, EmptyState, DirectScrollView, PageBg } from "components.slint";
-import { TopBar } from "screens.slint";
 
+import { Button, DirectScrollView, PageBg } from "base.slint";
+import { Icons } from "icons.slint";
+import { TopBar } from "menus.slint";
+import { EmptyState } from "rows.slint";
+import { Dock, Layout, Motion, Palette, Type } from "theme.slint";
+import { StatsArtistData, StatsDayData, StatsTrackData } from "types.slint";
 export component StatsScreen inherits PageBg {
     // фон экрана рисует контейнер центра (PageBg steady)
     solid: false;
@@ -32,7 +33,7 @@ export component StatsScreen inherits PageBg {
     property <length> sections-y: root.chart-y + root.chart-h + 24px;
     property <length> rows-y: root.sections-y + 40px;
     property <length> row-h: 48px;
-    property <length> half-w: (root.width - 48px - 16px) / 2;
+    property <length> half-w: (root.width - 2 * Layout.page-pad - Layout.space-md) / 2;
 
     VerticalLayout {
         TopBar {
@@ -44,9 +45,9 @@ export component StatsScreen inherits PageBg {
         PageBg {
             height: Layout.toolbar-h;
             HorizontalLayout {
-                padding-left: 24px;
-                padding-right: 24px;
-                spacing: 8px;
+                padding-left: Layout.page-pad;
+                padding-right: Layout.page-pad;
+                spacing: Layout.space-xs;
                 alignment: start;
                 for label[i] in [@tr("Неделя"), @tr("Месяц"), @tr("Год"), @tr("Всё время")] : Button {
                     text: label;
@@ -59,11 +60,17 @@ export component StatsScreen inherits PageBg {
             }
         }
 
-        if root.empty : EmptyState {
+        if root.empty : Rectangle {
             vertical-stretch: 1;
-            icon: Icons.bar-chart;
-            title: @tr("Пока нечего показать — послушайте что-нибудь");
-            body: @tr("В статистику попадают прослушивания от 30 секунд");
+            EmptyState {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: Math.max(0px, parent.height - Dock.inset);
+                icon: Icons.bar-chart;
+                title: @tr("Пока нечего показать — послушайте что-нибудь");
+                body: @tr("В статистику попадают прослушивания от 30 секунд");
+            }
         }
 
         if !root.empty : DirectScrollView {
@@ -71,22 +78,22 @@ export component StatsScreen inherits PageBg {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
             content-width: root.width;
-            content-height: Math.max(root.height, root.rows-y + Math.max(root.tracks.length, root.artists.length) * root.row-h + 24px);
+            content-height: Math.max(root.height, root.rows-y + Math.max(root.tracks.length, root.artists.length) * root.row-h + 24px + Dock.inset);
 
             // карточка времени прослушивания: выезжает снизу и проявляется (первая в лесенке)
             Rectangle {
-                x: 24px;
+                x: Layout.page-pad;
                 y: root.cards-y + (Motion.entering ? Motion.rise-offset : 0px);
-                animate y { delay: Motion.entering ? 0ms : Motion.section(0); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
+                animate y { delay: Motion.entering ? 0ms : Motion.section(0); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
                 opacity: Motion.entering ? 0 : 1;
                 animate opacity { delay: Motion.entering ? 0ms : Motion.section(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.half-w;
                 height: root.card-h;
-                background: Palette.surface.with-alpha(0.55);
+                background: Palette.glass-card;
                 border-radius: Layout.radius-l;
                 VerticalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
+                    padding-left: Layout.space-md;
+                    padding-right: Layout.space-md;
                     alignment: center;
                     spacing: 4px;
                     Text {
@@ -110,18 +117,18 @@ export component StatsScreen inherits PageBg {
 
             // карточка числа прослушиваний
             Rectangle {
-                x: 24px + root.half-w + 16px;
+                x: Layout.page-pad + root.half-w + Layout.space-md;
                 y: root.cards-y + (Motion.entering ? Motion.rise-offset : 0px);
-                animate y { delay: Motion.entering ? 0ms : Motion.section(1); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
+                animate y { delay: Motion.entering ? 0ms : Motion.section(1); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
                 opacity: Motion.entering ? 0 : 1;
                 animate opacity { delay: Motion.entering ? 0ms : Motion.section(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.half-w;
                 height: root.card-h;
-                background: Palette.surface.with-alpha(0.55);
+                background: Palette.glass-card;
                 border-radius: Layout.radius-l;
                 VerticalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
+                    padding-left: Layout.space-md;
+                    padding-right: Layout.space-md;
                     alignment: center;
                     spacing: 4px;
                     Text {
@@ -144,14 +151,14 @@ export component StatsScreen inherits PageBg {
 
             // график: последние 7 локальных дней, столбики по доле от самого большого дня
             Rectangle {
-                x: 24px;
+                x: Layout.page-pad;
                 y: root.chart-y + (Motion.entering ? Motion.rise-offset : 0px);
-                animate y { delay: Motion.entering ? 0ms : Motion.section(2); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
+                animate y { delay: Motion.entering ? 0ms : Motion.section(2); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
                 opacity: Motion.entering ? 0 : 1;
                 animate opacity { delay: Motion.entering ? 0ms : Motion.section(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
-                width: root.width - 48px;
+                width: root.width - 2 * Layout.page-pad;
                 height: root.chart-h;
-                background: Palette.surface.with-alpha(0.55);
+                background: Palette.glass-card;
                 border-radius: Layout.radius-l;
 
                 Text {
@@ -187,16 +194,16 @@ export component StatsScreen inherits PageBg {
                             width: parent.width - 16px;
                             y: parent.height - self.height;
                             height: col.up ? col.bar-h : 0px;
-                            animate height { delay: Motion.entering ? 0ms : Motion.stagger(i); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
+                            animate height { delay: Motion.entering ? 0ms : Motion.stagger(i); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
                             border-radius: Layout.radius-s;
                             background: col-area.has-hover ? Palette.accent-hover : Palette.accent;
-                            animate background { duration: Motion.hover; easing: linear; }
+                            animate background { duration: Motion.hover; easing: ease-out-quad; }
                         }
                         Text {
                             x: 0;
                             width: parent.width;
                             y: parent.height - (col.up ? col.bar-h : 0px) - 20px;
-                            animate y { delay: Motion.entering ? 0ms : Motion.stagger(i); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
+                            animate y { delay: Motion.entering ? 0ms : Motion.stagger(i); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
                             height: 18px;
                             text: day.value;
                             color: col-area.has-hover ? Palette.text : Palette.secondary;
@@ -225,7 +232,7 @@ export component StatsScreen inherits PageBg {
             }
 
             Text {
-                x: 24px;
+                x: Layout.page-pad;
                 y: root.sections-y;
                 width: root.half-w;
                 height: 32px;
@@ -239,7 +246,7 @@ export component StatsScreen inherits PageBg {
                 animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(3); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
             }
             Text {
-                x: 24px + root.half-w + 16px;
+                x: Layout.page-pad + root.half-w + Layout.space-md;
                 y: root.sections-y;
                 width: root.half-w;
                 height: 32px;
@@ -255,23 +262,27 @@ export component StatsScreen inherits PageBg {
 
             // топ треков: клик — играет этот трек; строки появляются лесенкой, hover — плавная подсветка
             for t[i] in root.tracks : Rectangle {
-                x: 24px;
+                x: Layout.page-pad;
                 y: root.rows-y + i * root.row-h + (Motion.entering ? Motion.enter-offset / 2 : 0px);
-                animate y { delay: Motion.entering ? 0ms : Motion.stagger(i + 4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+                animate y { delay: Motion.entering ? 0ms : Motion.stagger(i + 4); duration: Motion.entering ? 0ms : Motion.enter; easing: spring(0); }
                 opacity: Motion.entering ? 0 : 1;
                 animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(i + 4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.half-w;
                 height: root.row-h;
                 border-radius: Layout.radius-s;
-                background: t-area.has-hover ? Palette.hover : transparent;
-                animate background { duration: Motion.hover; easing: linear; }
+                background: t-area.has-hover ? Palette.glass-hover : transparent;
+                animate background { duration: Motion.hover; easing: ease-out-quad; }
+                accessible-role: button;
+                accessible-label: t.title + " — " + t.artist;
+                accessible-action-default => { root.play-track(t.recording-id); }
                 t-area := TouchArea {
+                    mouse-cursor: pointer;
                     clicked => { root.play-track(t.recording-id); }
                 }
                 HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 12px;
-                    spacing: 12px;
+                    padding-left: Layout.space-xs;
+                    padding-right: Layout.space-sm;
+                    spacing: Layout.space-sm;
                     Text {
                         width: 28px;
                         text: t.rank;
@@ -308,23 +319,27 @@ export component StatsScreen inherits PageBg {
 
             // топ исполнителей: клик — страница исполнителя
             for a[i] in root.artists : Rectangle {
-                x: 24px + root.half-w + 16px;
+                x: Layout.page-pad + root.half-w + Layout.space-md;
                 y: root.rows-y + i * root.row-h + (Motion.entering ? Motion.enter-offset / 2 : 0px);
-                animate y { delay: Motion.entering ? 0ms : Motion.stagger(i + 4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+                animate y { delay: Motion.entering ? 0ms : Motion.stagger(i + 4); duration: Motion.entering ? 0ms : Motion.enter; easing: spring(0); }
                 opacity: Motion.entering ? 0 : 1;
                 animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(i + 4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
                 width: root.half-w;
                 height: root.row-h;
                 border-radius: Layout.radius-s;
-                background: a-area.has-hover ? Palette.hover : transparent;
-                animate background { duration: Motion.hover; easing: linear; }
+                background: a-area.has-hover ? Palette.glass-hover : transparent;
+                animate background { duration: Motion.hover; easing: ease-out-quad; }
+                accessible-role: button;
+                accessible-label: a.name;
+                accessible-action-default => { root.open-artist(a.name); }
                 a-area := TouchArea {
+                    mouse-cursor: pointer;
                     clicked => { root.open-artist(a.name); }
                 }
                 HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 12px;
-                    spacing: 12px;
+                    padding-left: Layout.space-xs;
+                    padding-right: Layout.space-sm;
+                    spacing: Layout.space-sm;
                     Text {
                         width: 28px;
                         text: a.rank;

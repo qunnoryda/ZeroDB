@@ -5,7 +5,7 @@
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 pub const MIGRATIONS: &[&str] =
-    &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11];
+    &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14, MIGRATION_15];
 
 /// Миграция 1: полная схема (13 таблиц, индексы, FTS5 и триггеры).
 const MIGRATION_1: &str = r#"
@@ -427,3 +427,76 @@ CREATE TABLE sync_copy_attempts (
 );
 "#;
 
+/// Миграция 12: место остановки в треке («продолжить с того же места»). Только локально, в синхронизацию
+/// не идёт: позиция меняется каждые несколько секунд, а `recordings.updated_at` трогать нельзя.
+const MIGRATION_12: &str = r#"
+CREATE TABLE resume_positions (
+    recording_id  INTEGER PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
+    position_ms   INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL
+);
+"#;
+
+/// Миграция 13: индексы под частые выборки. `metadata_cache(fetched_at)` — чистка устаревших ответов
+/// (`cache_put`). Остальные — колонки `updated_at`/`deleted_at`, по которым выгрузка синхронизации
+/// (`sync.rs`, `sync_*_since`) выбирает строки «новее курсора»; без индекса это полный проход таблицы.
+/// `play_history(recording_id)` уже есть (`idx_history_recording`, миграция 7).
+const MIGRATION_13: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_metadata_cache_fetched ON metadata_cache(fetched_at);
+CREATE INDEX IF NOT EXISTS idx_recordings_updated ON recordings(updated_at);
+CREATE INDEX IF NOT EXISTS idx_playlists_updated ON playlists(updated_at);
+CREATE INDEX IF NOT EXISTS idx_playlist_items_updated ON playlist_items(updated_at);
+CREATE INDEX IF NOT EXISTS idx_favorites_updated ON favorites(updated_at);
+CREATE INDEX IF NOT EXISTS idx_sync_settings_updated ON sync_settings_state(updated_at);
+CREATE INDEX IF NOT EXISTS idx_sync_saved_releases_updated ON sync_saved_releases(updated_at);
+CREATE INDEX IF NOT EXISTS idx_sync_tombstones_deleted ON sync_tombstones(deleted_at);
+"#;
+
+/// Миграция 14: копии, пришедшие с телефона (или из резервной копии), записывались без права слушать
+/// и с внутренним именем источника вместо названия — трек не играл. Значения — как в
+/// `remote::provider_defaults` и `remote::track_page`.
+const MIGRATION_14: &str = r#"
+UPDATE audio_candidates SET
+    stream_allowed = 1,
+    provider_display_name = CASE
+        WHEN provider_id = 'jamendo' THEN 'Jamendo'
+        WHEN provider_id = 'audius' THEN 'Audius'
+        WHEN provider_id = 'internet_archive' THEN 'Internet Archive'
+        WHEN provider_id LIKE 'adapter:%/youtube' THEN 'YouTube'
+        WHEN provider_id LIKE 'adapter:%/ytmusic' THEN 'YouTube Music'
+        WHEN provider_id LIKE 'adapter:%/soundcloud' THEN 'SoundCloud'
+        WHEN provider_id LIKE 'adapter:%/deezer' THEN 'Deezer'
+        WHEN provider_id LIKE 'adapter:%/spotify' THEN 'Spotify'
+        ELSE provider_display_name END,
+    download_allowed = CASE
+        WHEN provider_id IN ('audius', 'internet_archive') OR provider_id LIKE 'adapter:%/soundcloud' THEN 0
+        ELSE download_allowed END,
+    external_url = COALESCE(external_url, CASE
+        WHEN provider_id LIKE 'adapter:%/youtube' THEN 'https://www.youtube.com/watch?v=' || external_id
+        WHEN provider_id LIKE 'adapter:%/ytmusic' THEN 'https://music.youtube.com/watch?v=' || external_id
+        WHEN provider_id LIKE 'adapter:%/soundcloud' AND external_id LIKE 'https://soundcloud.com/%' THEN external_id
+        WHEN provider_id LIKE 'adapter:%/deezer' THEN 'https://www.deezer.com/track/' || external_id END)
+WHERE metadata_origin = 'ExternalAdapter' AND stream_allowed = 0;
+"#;
+
+/// Миграция 15: общие для всех устройств «Моя волна» и миксы (ADR 0005). Ключи — `crate::sync::is_synced_setting`,
+/// они же в триггерах. Прежние версии пропускали чужие строки этих видов, а номер сервера уходил вперёд:
+/// один раз забираем всё заново (уже применённое ничего не меняет).
+const MIGRATION_15: &str = r#"
+DROP TRIGGER kv_settings_sync_ai;
+DROP TRIGGER kv_settings_sync_au;
+CREATE TRIGGER kv_settings_sync_ai AFTER INSERT ON kv_settings
+WHEN (NEW.key IN ('ui.theme', 'ui.reduce_motion', 'ui.discord', 'ui.check_updates', 'playback.eq', 'playback.rg_mode', 'playback.rg_preamp_db', 'playback.speed', 'playback.crossfade_ms', 'metadata.online', 'lyrics.transliterate', 'wave.settings', 'wave.forgiven', 'wave.forgotten')
+    OR NEW.key GLOB 'wave.r.*' OR NEW.key GLOB 'wave.next.*' OR NEW.key GLOB 'mix.set.*' OR NEW.key GLOB 'mix.part.*') BEGIN
+    INSERT INTO sync_settings_state (key, updated_at) VALUES (NEW.key, CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER))
+        ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at;
+END;
+CREATE TRIGGER kv_settings_sync_au AFTER UPDATE OF value ON kv_settings
+WHEN (NEW.key IN ('ui.theme', 'ui.reduce_motion', 'ui.discord', 'ui.check_updates', 'playback.eq', 'playback.rg_mode', 'playback.rg_preamp_db', 'playback.speed', 'playback.crossfade_ms', 'metadata.online', 'lyrics.transliterate', 'wave.settings', 'wave.forgiven', 'wave.forgotten')
+    OR NEW.key GLOB 'wave.r.*' OR NEW.key GLOB 'wave.next.*' OR NEW.key GLOB 'mix.set.*' OR NEW.key GLOB 'mix.part.*') AND NEW.value IS NOT OLD.value BEGIN
+    INSERT INTO sync_settings_state (key, updated_at) VALUES (NEW.key, CAST(ROUND((julianday('now') - 2440587.5) * 86400000) AS INTEGER))
+        ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at;
+END;
+INSERT OR IGNORE INTO sync_settings_state (key, updated_at) SELECT key, 1 FROM kv_settings WHERE key = 'wave.settings';
+UPDATE kv_settings SET value = '0' WHERE key = 'sync.cursor';
+"#;

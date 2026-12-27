@@ -1,4 +1,4 @@
-//! Загрузка yt-dlp и deno с официальных страниц выпусков на GitHub с проверкой SHA-256.
+//! Загрузка yt-dlp (её делает сам адаптер) и deno с официальных страниц выпусков на GitHub с проверкой SHA-256.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -6,8 +6,6 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-pub const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
-pub const YTDLP_SUMS_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
 pub const DENO_ZIP: &str = "deno-x86_64-pc-windows-msvc.zip";
 pub const DENO_URL: &str = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
 pub const DENO_SUM_URL: &str =
@@ -84,11 +82,27 @@ pub fn download_verified(url: &str, expected_sha256: &str, dest: &Path, progress
     std::fs::rename(&part, dest).map_err(|e| format!("{}: {e}", dest.display()))
 }
 
-/// yt-dlp.exe в папку адаптера.
+/// Распакованный yt-dlp в папку адаптера: качает и проверяет сам адаптер (`--install-ytdlp`), тем же кодом, что и
+/// при обновлении. Проценты он печатает строками.
 pub fn fetch_ytdlp(dir: &Path, progress: &dyn Fn(f32)) -> Result<(), String> {
-    let sums = get_text(YTDLP_SUMS_URL)?;
-    let hash = find_sha256(&sums, "yt-dlp.exe").ok_or("в SHA2-256SUMS нет yt-dlp.exe")?;
-    download_verified(YTDLP_URL, &hash, &dir.join(crate::plan::YTDLP_EXE), progress)
+    use std::io::BufRead;
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    let mut child = std::process::Command::new(dir.join(crate::plan::ADAPTER_EXE))
+        .arg("--install-ytdlp")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(crate::win::CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("адаптер не запустился: {e}"))?;
+    if let Some(out) = child.stdout.take() {
+        for pct in std::io::BufReader::new(out).lines().map_while(Result::ok).filter_map(|l| l.trim().parse::<f32>().ok()) {
+            progress(pct / 100.0);
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| format!("адаптер: {e}"))?;
+    if out.status.success() { Ok(()) } else { Err(format!("yt-dlp: {}", String::from_utf8_lossy(&out.stderr).trim())) }
 }
 
 /// deno.exe в папку адаптера: архив во временную папку, распаковка системным tar.exe.
@@ -139,6 +153,19 @@ mod tests {
         assert_eq!(find_sha256(&format!("{H1}\n"), DENO_ZIP).as_deref(), Some(H1));
         assert_eq!(find_sha256(&format!("Hash: {H1}"), DENO_ZIP).as_deref(), Some(H1));
         assert_eq!(find_sha256("garbage", DENO_ZIP), None);
+    }
+
+    /// Живая проверка: `ZERODB_ADAPTER_DIR` — папка с собранным `zerodb-ytdlp.exe`.
+    #[test]
+    #[ignore = "качает yt-dlp с GitHub"]
+    fn adapter_installs_ytdlp() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ZERODB_ADAPTER_DIR").unwrap());
+        let top = std::cell::Cell::new(0.0f32);
+        fetch_ytdlp(&dir, &|f| top.set(top.get().max(f))).unwrap();
+        assert_eq!(top.get(), 1.0);
+        assert!(!dir.join(crate::plan::YTDLP_EXE).exists(), "однофайловый заменён");
+        let missing = fetch_ytdlp(&dir.join("нет"), &|_| {});
+        assert!(missing.is_err());
     }
 
     #[test]

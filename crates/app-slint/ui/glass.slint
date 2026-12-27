@@ -1,0 +1,888 @@
+// Стиль «Liquid Glass»: своя верхняя панель вместо рамки Windows.
+// Образцы и числа — Liquid Glass UI (liquidglass.onemorethink.dev): вкладки — Tabs (размер md), пункты «Фонотеки»,
+// выезжающие из стрелки, — Button Group (md) с reveal. Пружины переведены как в Motion: duration = 2π/ω, bounce = 1 − ζ.
+// Преломления стекла, как в WebGL-оригинале, нет (software-рендерер): стекло — полупрозрачная заливка со светлым ободком.
+
+
+// Место, за которое таскают окно: перенос начинается с третьего пикселя (иначе двойной щелчок не дошёл бы),
+// двойной щелчок разворачивает окно.
+import { AccountAvatar } from "account.slint";
+import { Glass, Icon, IconButton, OtherDevice, PageBg } from "base.slint";
+import { Icons } from "icons.slint";
+import { SearchField, SearchNav } from "search_field.slint";
+import { Glassy, Motion, Palette, Type } from "theme.slint";
+export component WindowDragArea inherits TouchArea {
+    callback drag();
+    callback toggle-maximize();
+    private property <bool> sent: false;
+    pointer-event(e) => {
+        if (e.kind == PointerEventKind.down) {
+            root.sent = false;
+        }
+    }
+    moved => {
+        if (self.pressed && !root.sent && (Math.abs(self.mouse-x - self.pressed-x) > 3px || Math.abs(self.mouse-y - self.pressed-y) > 3px)) {
+            root.sent = true;
+            root.drag();
+        }
+    }
+    double-clicked => { root.toggle-maximize(); }
+}
+
+component WindowButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> danger: false;
+    in property <length> bar-h;
+    callback clicked();
+    width: Glassy.window-button-w;
+    height: root.bar-h - 12px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    // видимая часть: капсула по середине панели; щелчок ловит вся клетка до края окна
+    Rectangle {
+        x: 2px;
+        y: (root.bar-h - self.height) / 2;
+        width: parent.width - 4px;
+        height: 28px;
+        border-radius: 14px;
+        background: !ta.has-hover ? transparent : root.danger ? #E5484D : ta.pressed ? Palette.glass-pressed : Palette.glass-hover;
+        animate background { duration: ta.pressed ? 0ms : Motion.hover; easing: ease-out-quad; }
+        Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            size: 15px;
+            width: self.size;
+            height: self.size;
+            source: root.icon;
+            colorize: root.danger && ta.has-hover ? #FFFFFF : ta.has-hover ? Palette.text : Palette.secondary;
+        }
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// «Свернуть», «Развернуть», «Закрыть»: рисуются поверх всего окна, чтобы работать и над «Сейчас играет», и над окнами.
+export component WindowButtons inherits Rectangle {
+    in property <bool> maximized: false;
+    // высота панели под кнопками: они стоят по её середине (у «Сейчас играет» шапка выше)
+    in property <length> bar-h: Glassy.bar-h;
+    callback minimize();
+    callback toggle-maximize();
+    callback close();
+    width: Glassy.window-buttons-w;
+    height: root.bar-h - 12px;
+    WindowButton {
+        bar-h: root.bar-h;
+        x: 0;
+        y: 0;
+        icon: Icons.window-minimize;
+        label: @tr("Свернуть окно");
+        clicked => { root.minimize(); }
+    }
+    WindowButton {
+        bar-h: root.bar-h;
+        x: Glassy.window-button-w;
+        y: 0;
+        icon: root.maximized ? Icons.window-restore : Icons.window-maximize;
+        label: root.maximized ? @tr("Вернуть размер окна") : @tr("Развернуть окно");
+        clicked => { root.toggle-maximize(); }
+    }
+    WindowButton {
+        bar-h: root.bar-h;
+        x: 2 * Glassy.window-button-w;
+        y: 0;
+        icon: Icons.x;
+        label: @tr("Закрыть окно");
+        danger: true;
+        clicked => { root.close(); }
+    }
+}
+
+// Отрезок вкладок: значок и слово; фон рисует линза под ним. compact — только значок.
+component GlassTab inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> selected: false;
+    in property <bool> lit: false;      // выбран и линза стоит на месте, либо под курсором
+    in property <bool> compact: false;
+    callback clicked();
+    property <color> ink: root.lit ? Palette.text : Palette.secondary;
+    animate ink { duration: Motion.hover; easing: ease-out-quad; }
+    width: root.compact ? 36px : 14px + 16px + 6px + word.preferred-width + 14px;
+    height: 32px;
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+    Icon {
+        x: root.compact ? 10px : 14px;
+        y: 8px;
+        size: 16px;
+        width: self.size;
+        height: self.size;
+        source: root.icon;
+        colorize: root.ink;
+    }
+    word := Text {
+        x: 36px;
+        height: parent.height;
+        visible: !root.compact;
+        text: root.label;
+        color: root.ink;
+        font-size: Type.cap;
+        font-weight: Type.semibold;
+        vertical-alignment: center;
+    }
+}
+
+// Вкладки (Tabs): капсула-дорожка, по которой едет стеклянная линза. В пути линза раздувается и становится
+// прозрачнее, на месте садится. Линзу можно тащить мышью: отпустили — встаёт на ближайшую вкладку.
+export component GlassTabs inherits Rectangle {
+    in property <int> current: 0;       // −1 — ни одна (открыт экран «Фонотеки»)
+    in property <bool> compact: false;
+    callback picked(int);
+
+    width: t2.x + t2.width + 4px;
+    height: 40px;
+    border-radius: 20px;
+    background: Glassy.track;
+    border-width: 1px;
+    border-color: Glassy.track-rim;
+
+    property <int> last: 0;             // где линза была: при current = −1 она гаснет на месте
+    changed current => {
+        if (root.current >= 0) {
+            root.last = root.current;
+        }
+    }
+    init => {
+        if (root.current >= 0) {
+            root.last = root.current;
+        }
+    }
+    // первая раскладка — без пружины
+    property <bool> ready: false;
+    Timer {
+        interval: 60ms;
+        running: !root.ready;
+        triggered => { root.ready = true; }
+    }
+
+    pure function left(i: int) -> length { return i == 0 ? t0.x : i == 1 ? t1.x : t2.x; }
+    pure function span(i: int) -> length { return i == 0 ? t0.width : i == 1 ? t1.width : t2.width; }
+    pure function at(mx: length) -> int { return mx < t1.x - 2px ? 0 : mx < t2.x - 2px ? 1 : 2; }
+
+    property <bool> dragging: false;
+    property <int> hot: ta.has-hover ? root.at(ta.mouse-x) : -1;
+    property <int> aim: root.dragging ? root.at(ta.mouse-x) : root.last;
+    property <length> goal-w: root.span(root.aim);
+    property <length> goal-x: root.dragging
+        ? Math.clamp(ta.mouse-x - root.goal-w / 2, 4px, root.width - 4px - root.goal-w)
+        : root.left(root.aim);
+    property <length> lens-x: root.goal-x;
+    property <length> lens-w: root.goal-w;
+    animate lens-x, lens-w {
+        duration: !root.ready ? 0ms : root.dragging ? Motion.glass-drag : Motion.glass-slide;
+        easing: root.dragging ? spring(0) : spring(0.25);
+    }
+    property <bool> traveling: root.dragging || Math.abs(root.lens-x - root.goal-x) > root.goal-w * 0.06;
+    // раздувание линзы: ширина +12 %, высота +35 % (TRAVEL_W, TRAVEL_H); под нажатием на месте — тоже
+    property <float> swell: root.traveling || (ta.pressed && root.hot == root.current) ? 1 : 0;
+    animate swell { duration: Motion.glass-press; easing: spring(0.4); }
+    property <float> clear: Math.clamp(root.swell, 0, 1);
+    property <bool> lens-on: root.current >= 0 || root.dragging;
+    property <float> lens-a: root.lens-on ? 1 : 0;
+    animate lens-a { duration: Motion.pop; easing: ease-out-quad; }
+
+    Rectangle {
+        width: root.lens-w * (1 + 0.12 * root.swell);
+        height: 32px * (1 + 0.35 * root.swell);
+        x: root.lens-x + (root.lens-w - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: self.height / 2;
+        background: Glassy.lens.with-alpha(Glassy.lens-alpha * (1 - 0.45 * root.clear) * root.lens-a);
+        border-width: 1px;
+        border-color: Glassy.lens-rim.with-alpha(Glassy.lens-rim-alpha * (1 + root.clear) * root.lens-a);
+    }
+
+    t0 := GlassTab {
+        x: 4px;
+        y: 4px;
+        icon: Icons.house;
+        label: @tr("Главная");
+        compact: root.compact;
+        selected: root.current == 0;
+        lit: root.hot == 0 || (root.current == 0 && !root.traveling);
+        clicked => { root.picked(0); }
+    }
+    t1 := GlassTab {
+        x: t0.x + t0.width + 4px;
+        y: 4px;
+        icon: Icons.heart;
+        label: @tr("Избранное");
+        compact: root.compact;
+        selected: root.current == 1;
+        lit: root.hot == 1 || (root.current == 1 && !root.traveling);
+        clicked => { root.picked(1); }
+    }
+    t2 := GlassTab {
+        x: t1.x + t1.width + 4px;
+        y: 4px;
+        icon: Icons.list-music;
+        label: @tr("Плейлисты");
+        compact: root.compact;
+        selected: root.current == 2;
+        lit: root.hot == 2 || (root.current == 2 && !root.traveling);
+        clicked => { root.picked(2); }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        moved => {
+            if (self.pressed && !root.dragging && Math.abs(self.mouse-x - self.pressed-x) >= 4px) {
+                root.dragging = true;
+            }
+        }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                let i = root.at(self.mouse-x);
+                let inside = self.mouse-x >= 0 && self.mouse-x <= self.width && self.mouse-y >= 0 && self.mouse-y <= self.height;
+                if (root.dragging || inside) {
+                    root.last = i;
+                    root.dragging = false;
+                    root.picked(i);
+                }
+            } else if (e.kind == PointerEventKind.cancel) {
+                root.dragging = false;
+                root.last = Math.max(root.current, 0);
+            }
+        }
+    }
+}
+
+struct GroupItem {
+    icon: image,
+    label: string,
+}
+
+// Стрелка и пункты «Фонотеки» (Button Group): при наведении тело вытягивается вправо и открывает значки; под курсором
+// значок показывает своё слово, соседи раздвигаются (reveal). Свёрнутая группа показывает открытый раздел «Фонотеки».
+export component LibraryGroup inherits Rectangle {
+    in property <int> current: -1;      // раздел 0…4, −1 — открыт не он
+    in property <bool> narrow: false;   // узкое окно: без слов, под телом — сплошная подложка
+    callback picked(int);
+
+    property <[GroupItem]> items: [
+        { icon: Icons.music, label: @tr("Треки") },
+        { icon: Icons.disc, label: @tr("Альбомы") },
+        { icon: Icons.mic, label: @tr("Исполнители") },
+        { icon: Icons.clock, label: @tr("История") },
+        { icon: Icons.bar-chart, label: @tr("Статистика") },
+    ];
+    property <bool> open: false;
+    property <int> hot: -1;
+    // чьё слово видно: под курсором, иначе — открытого раздела
+    property <int> worded: root.open && root.hot >= 0 ? root.hot : root.current;
+
+    // Ширина каждого слова. Курсор, перешедший на соседа справа, остаётся на нём, хотя слово слева свернулось: для
+    // этого слово не должно быть шире соседнего больше чем на ячейку значка (36 px) — для нынешних слов это так.
+    sizes := VerticalLayout {
+        visible: false;
+        s0 := Text { text: @tr("Треки"); font-size: Type.cap; font-weight: Type.semibold; }
+        s1 := Text { text: @tr("Альбомы"); font-size: Type.cap; font-weight: Type.semibold; }
+        s2 := Text { text: @tr("Исполнители"); font-size: Type.cap; font-weight: Type.semibold; }
+        s3 := Text { text: @tr("История"); font-size: Type.cap; font-weight: Type.semibold; }
+        s4 := Text { text: @tr("Статистика"); font-size: Type.cap; font-weight: Type.semibold; }
+    }
+    pure function word-w(i: int) -> length {
+        return root.narrow ? 0px : 10px + (i == 0 ? s0.preferred-width : i == 1 ? s1.preferred-width : i == 2 ? s2.preferred-width
+            : i == 3 ? s3.preferred-width : s4.preferred-width);
+    }
+    property <length> first-x: 45px;    // стрелка 4 + 32 и разделитель 9
+    pure function cell-w(i: int) -> length {
+        return !root.open && i != root.current ? 0px
+            : 36px + (i == root.worded ? root.word-w(i) : 0px);
+    }
+    pure function cell-x(i: int) -> length {
+        return root.first-x + (i > 0 ? root.cell-w(0) : 0px) + (i > 1 ? root.cell-w(1) : 0px) + (i > 2 ? root.cell-w(2) : 0px)
+            + (i > 3 ? root.cell-w(3) : 0px) + (i > 4 ? root.cell-w(4) : 0px);
+    }
+    // ширина свёрнутой группы: поле поиска в узком окне не сжимается, раскрытая группа ложится поверх него
+    out property <length> rest-w: root.current < 0 ? 40px : root.first-x + 36px + root.word-w(root.current) + 4px;
+    property <bool> bare: !root.open && root.current < 0;
+    property <length> body-w: root.bare ? 40px : root.cell-x(5) + 4px;
+    animate body-w { duration: Motion.glass-reveal; easing: spring(0); }
+
+    function hit() {
+        let mx = ta.mouse-x;
+        if (root.open && root.hot >= 0 && mx >= root.cell-x(root.hot) && mx < root.cell-x(root.hot) + root.cell-w(root.hot)) {
+            return;
+        }
+        root.hot = !root.open || mx < root.cell-x(0) ? -1 : mx < root.cell-x(1) ? 0 : mx < root.cell-x(2) ? 1
+            : mx < root.cell-x(3) ? 2 : mx < root.cell-x(4) ? 3 : mx < root.cell-x(5) ? 4 : -1;
+    }
+    // ушли с группы — закрывается не сразу: случайный выход за край не захлопывает её
+    close-timer := Timer {
+        interval: 220ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.open = false;
+            root.hot = -1;
+        }
+    }
+
+    width: root.body-w;
+    height: 40px;
+
+    // тело стекла: под курсором чуть больше, под нажатием ещё больше (HOVER_SCALE 1,04, PRESS_SCALE 1,08)
+    Rectangle {
+        property <length> grow: ta.pressed ? 1.6px : ta.has-hover ? 0.8px : 0px;
+        animate grow { duration: Motion.glass-press; easing: spring(0.4); }
+        x: -self.grow;
+        y: -self.grow;
+        width: root.width + 2 * self.grow;
+        height: root.height + 2 * self.grow;
+        border-radius: self.height / 2;
+        background: root.narrow && root.open ? Palette.surface : ta.has-hover ? Glassy.track-lit : Glassy.track;
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
+        border-width: 1px;
+        border-color: Glassy.track-rim;
+    }
+
+    // стрелка: закрыто — вправо (туда выедут пункты), открыто — влево
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: 32px;
+        height: 32px;
+        accessible-role: button;
+        accessible-label: @tr("Разделы фонотеки");
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        accessible-action-default => { root.open = !root.open; }
+        Icon {
+            x: 8px;
+            y: 8px;
+            size: 16px;
+            width: self.size;
+            height: self.size;
+            source: root.open ? Icons.chevron-left : Icons.chevron-right;
+            colorize: ta.has-hover ? Palette.text : Palette.secondary;
+        }
+    }
+    Rectangle {
+        x: 40px;
+        y: 12px;
+        width: 1px;
+        height: 16px;
+        background: root.bare ? Palette.text.with-alpha(0) : Palette.text.with-alpha(0.2);
+        animate background { duration: Motion.pop; easing: ease-out-quad; }
+    }
+
+    // окно-обрезка: пункты не торчат за край, пока тело растёт
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: Math.max(0px, root.width - 4px);
+        height: root.height;
+        clip: true;
+        for item[i] in root.items : cell := Rectangle {
+            property <bool> lens: root.current == i;
+            property <bool> word: root.worded == i && !root.narrow;
+            property <color> ink: !root.open && !self.lens ? Palette.secondary.with-alpha(0)
+                : self.lens || root.hot == i ? Palette.text : Palette.secondary;
+            animate ink { duration: Motion.pop; easing: ease-out-quad; }
+            property <float> lens-a: self.lens ? 1 : 0;
+            animate lens-a { duration: Motion.pop; easing: ease-out-quad; }
+            x: root.cell-x(i);
+            y: 4px;
+            width: root.cell-w(i);
+            height: 32px;
+            animate x, width { duration: Motion.glass-reveal; easing: spring(0); }
+            accessible-role: button;
+            accessible-label: item.label;
+            accessible-action-default => { root.picked(i); }
+            Rectangle {
+                border-radius: self.height / 2;
+                background: Glassy.lens.with-alpha(Glassy.lens-alpha * cell.lens-a);
+                border-width: 1px;
+                border-color: Glassy.lens-rim.with-alpha(Glassy.lens-rim-alpha * cell.lens-a);
+            }
+            Rectangle {
+                clip: true;
+                Icon {
+                    x: 10px;
+                    y: 8px;
+                    size: 16px;
+                    width: self.size;
+                    height: self.size;
+                    source: item.icon;
+                    colorize: cell.ink;
+                }
+                Text {
+                    x: 32px;
+                    height: parent.height;
+                    text: item.label;
+                    color: cell.word ? cell.ink : cell.ink.with-alpha(0);
+                    animate color { duration: Motion.pop; easing: ease-out-quad; }
+                    font-size: Type.cap;
+                    font-weight: Type.semibold;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => {
+            if (self.has-hover) {
+                close-timer.running = false;
+                root.open = true;
+            } else {
+                close-timer.running = true;
+            }
+        }
+        changed mouse-x => { root.hit(); }
+        clicked => {
+            root.hit();
+            if (root.hot >= 0) {
+                root.picked(root.hot);
+            }
+        }
+    }
+}
+
+// Стрелка с кнопками нижней панели (скорость, таймер сна, мини-плеер, очередь) — та же группа, что «Фонотека» в
+// верхней панели, только выезжает влево: правый край стоит на месте (его держит хозяин: x = край − width).
+// Свёрнутая группа показывает включённое (скорость не 1×, таймер, открытая очередь) значком акцентного цвета.
+export component PlayerGroup inherits Rectangle {
+    in property <string> speed-label: "1×";
+    in property <bool> speed-on: false;
+    in property <bool> sleep-on: false;
+    in property <string> sleep-text;
+    in property <bool> queue-on: false;
+    // раскрытая группа ложится на соседей: при solid под телом матовое стекло (снимок окна), а не сплошная заливка
+    in property <bool> solid: false;
+    // открыто меню, выросшее из кнопки группы: группа не сворачивается, пока оно открыто
+    in property <bool> hold: false;
+    callback picked(int);
+    changed hold => {
+        if (!root.hold && !ta.has-hover) {
+            close-timer.running = true;
+        }
+    }
+
+    // стекло раскрытой группы держим до конца сворачивания (тело ещё шире целевой ширины)
+    property <bool> glass-shown: root.solid && (root.open || root.body-w > root.target-w + 1px);
+
+    property <[GroupItem]> items: [
+        { icon: Icons.gauge, label: root.speed-label },
+        { icon: Icons.moon, label: root.sleep-on ? root.sleep-text : @tr("Сон") },
+        { icon: Icons.picture-in-picture, label: @tr("Мини-плеер") },
+        { icon: Icons.list-music, label: @tr("Очередь") },
+    ];
+    property <bool> open: false;
+    property <int> hot: -1;
+
+    sizes := VerticalLayout {
+        visible: false;
+        s0 := Text { text: root.speed-label; font-size: Type.cap; font-weight: Type.semibold; }
+        s1 := Text { text: root.sleep-on ? root.sleep-text : @tr("Сон"); font-size: Type.cap; font-weight: Type.semibold; }
+        s2 := Text { text: @tr("Мини-плеер"); font-size: Type.cap; font-weight: Type.semibold; }
+        s3 := Text { text: @tr("Очередь"); font-size: Type.cap; font-weight: Type.semibold; }
+    }
+    pure function on(i: int) -> bool {
+        return OtherDevice.active ? false : i == 0 ? root.speed-on : i == 1 ? root.sleep-on : i == 3 ? root.queue-on : false;
+    }
+    pure function word-w(i: int) -> length {
+        return 10px + (i == 0 ? s0.preferred-width : i == 1 ? s1.preferred-width : i == 2 ? s2.preferred-width : s3.preferred-width);
+    }
+    pure function cell-w(i: int) -> length {
+        // у другого устройства нет ни скорости, ни таймера, ни очереди
+        return OtherDevice.active && (i <= 1 || i == 3) ? 0px : !root.open && !root.on(i) ? 0px : 36px + (root.open && i == root.hot ? root.word-w(i) : 0px);
+    }
+    // от правого края до левого края ячейки: стрелка 4 + 32 и разделитель 9, затем ячейки справа налево
+    pure function from-right(i: int) -> length {
+        return 45px + root.cell-w(i) + (i < 1 ? root.cell-w(1) : 0px) + (i < 2 ? root.cell-w(2) : 0px) + (i < 3 ? root.cell-w(3) : 0px);
+    }
+    // левый край ячейки в координатах группы (для меню, которое вырастает из кнопки)
+    public pure function item-x(i: int) -> length { return root.target-w - root.from-right(i); }
+    public pure function item-w(i: int) -> length { return Math.max(36px, root.cell-w(i)); }
+    property <bool> bare: !root.open && !root.on(0) && !root.on(1) && !root.on(3);
+    property <length> target-w: root.bare ? 40px : root.from-right(0) + 4px;
+    property <length> body-w: root.target-w;
+    animate body-w { duration: Motion.glass-reveal; easing: spring(0); }
+
+    function hit() {
+        let r = root.width - ta.mouse-x;
+        if (root.open && root.hot >= 0 && r > root.from-right(root.hot) - root.cell-w(root.hot) && r <= root.from-right(root.hot)) {
+            return;
+        }
+        root.hot = !root.open || r <= 45px ? -1 : r <= root.from-right(3) ? 3 : r <= root.from-right(2) ? 2
+            : r <= root.from-right(1) ? 1 : r <= root.from-right(0) ? 0 : -1;
+    }
+    close-timer := Timer {
+        interval: 220ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (!root.hold) {
+                root.open = false;
+                root.hot = -1;
+            }
+        }
+    }
+
+    width: root.body-w;
+    height: 40px;
+
+    Rectangle {
+        // на software-рендерере размер контейнера с Glass не анимируем — иначе стекло пересэмплируется каждый кадр
+        property <length> grow: !Motion.gpu ? 0px : ta.pressed ? 1.6px : ta.has-hover ? 0.8px : 0px;
+        animate grow { duration: Motion.glass-press; easing: spring(0.4); }
+        x: -self.grow;
+        y: -self.grow;
+        width: root.width + 2 * self.grow;
+        height: root.height + 2 * self.grow;
+        border-radius: self.height / 2;
+
+        // стекло под фоном группы: растёт вместе с телом (родитель — эта подложка)
+        gl := Glass {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            border-radius: parent.height / 2;
+            visible: root.glass-shown;
+        }
+        // фон и рамка — поверх стекла, как у нераскрытой группы
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: parent.height / 2;
+            background: ta.has-hover ? Glassy.track-lit : Glassy.track;
+            animate background { duration: Motion.hover; easing: ease-out-quad; }
+            border-width: 1px;
+            border-color: Glassy.track-rim;
+        }
+    }
+
+    // стрелка: закрыто — влево (туда выедут кнопки), открыто — вправо
+    Rectangle {
+        x: root.width - 36px;
+        y: 4px;
+        width: 32px;
+        height: 32px;
+        accessible-role: button;
+        accessible-label: @tr("Другие кнопки");
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        accessible-action-default => { root.open = !root.open; }
+        Icon {
+            x: 8px;
+            y: 8px;
+            size: 16px;
+            width: self.size;
+            height: self.size;
+            source: root.open ? Icons.chevron-right : Icons.chevron-left;
+            colorize: ta.has-hover ? Palette.text : Palette.secondary;
+        }
+    }
+    Rectangle {
+        x: root.width - 41px;
+        y: 12px;
+        width: 1px;
+        height: 16px;
+        background: root.bare ? Palette.text.with-alpha(0) : Palette.text.with-alpha(0.2);
+        animate background { duration: Motion.pop; easing: ease-out-quad; }
+    }
+
+    // окно-обрезка у левого края: кнопки не торчат за тело, пока оно растёт
+    Rectangle {
+        x: 4px;
+        y: 0;
+        width: Math.max(0px, root.width - 4px);
+        height: root.height;
+        clip: true;
+        for item[i] in root.items : cell := Rectangle {
+            property <bool> word: root.open && root.hot == i;
+            property <color> ink: !root.open && !root.on(i) ? Palette.secondary.with-alpha(0)
+                : root.on(i) ? Palette.accent : root.hot == i ? Palette.text : Palette.secondary;
+            animate ink { duration: Motion.pop; easing: ease-out-quad; }
+            // расстояние от правого края — пружиной, как и ширина тела: правый край ячеек стоит на месте
+            property <length> dr: root.from-right(i);
+            animate dr { duration: Motion.glass-reveal; easing: spring(0); }
+            x: root.width - self.dr - 4px;
+            y: 4px;
+            width: root.cell-w(i);
+            height: 32px;
+            animate width { duration: Motion.glass-reveal; easing: spring(0); }
+            accessible-role: button;
+            accessible-label: item.label;
+            accessible-action-default => { root.picked(i); }
+            Rectangle {
+                border-radius: self.height / 2;
+                background: root.hot == i ? Palette.glass-hover : transparent;
+                animate background { duration: Motion.hover; easing: ease-out-quad; }
+            }
+            Rectangle {
+                clip: true;
+                Icon {
+                    x: 10px;
+                    y: 8px;
+                    size: 16px;
+                    width: self.size;
+                    height: self.size;
+                    source: item.icon;
+                    colorize: cell.ink;
+                }
+                Text {
+                    x: 32px;
+                    height: parent.height;
+                    text: item.label;
+                    color: cell.word ? cell.ink : cell.ink.with-alpha(0);
+                    animate color { duration: Motion.pop; easing: ease-out-quad; }
+                    font-size: Type.cap;
+                    font-weight: Type.semibold;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => {
+            if (self.has-hover) {
+                close-timer.running = false;
+                root.open = true;
+            } else {
+                close-timer.running = true;
+            }
+        }
+        changed mouse-x => { root.hit(); }
+        clicked => {
+            root.hit();
+            if (root.hot >= 0) {
+                root.picked(root.hot);
+            }
+        }
+    }
+}
+
+// Верхняя панель: имя программы и вкладки со стрелкой слева, поиск по центру, аккаунт и настройки справа. Кнопки окна рисует AppWindow поверх всего.
+export component GlassTopBar inherits PageBg {
+    in property <int> page: 13;
+    in property <string> acc-initial;
+    in property <image> acc-avatar;
+    in property <bool> acc-has-avatar: false;
+    // имя аккаунта рядом с аватаркой; пусто — «Войти» (не вошёл)
+    in property <string> acc-name;
+    // запрос на экране поиска (страница 3); на остальных экранах поле пустое
+    in property <string> search-query;
+    callback search-edited(string);
+    callback search-left();     // Esc в пустом поле: вернуть фокус программе
+    callback navigate(int);
+    callback open-account();
+    callback open-settings();
+    callback drag();
+    callback toggle-maximize();
+
+    steady: true;
+    height: Glassy.bar-h;
+
+    property <int> tab: root.page == 13 || root.page == 17 || root.page == 3 ? 0
+        : root.page == 6 ? 1
+        : root.page == 10 || root.page == 11 || root.page == 12 || root.page == 16 ? 2 : -1;
+    property <int> section: root.page == 0 ? 0
+        : root.page == 1 || root.page == 2 ? 1
+        : root.page == 8 || root.page == 9 ? 2
+        : root.page == 7 ? 3
+        : root.page == 15 ? 4 : -1;
+
+    // что не помещается, уходит по очереди: слова вкладок, имя программы, слова пунктов, поиск (Glassy.bar-search), аватарка
+    property <bool> small-tabs: root.width < 1080px;
+    property <bool> show-name: root.width >= 820px;
+    property <bool> narrow: root.width < 760px;
+    property <bool> show-account: root.width >= 440px;
+
+    property <length> left-end: root.show-name ? 20px + name.preferred-width + 20px : 4px;
+    // имя аккаунта в пилюле — только если окно достаточно широкое, иначе поиск потеснит
+    property <bool> show-acc-name: root.width >= 760px && root.show-account;
+    property <string> acc-shown: root.acc-name != "" ? root.acc-name : @tr("Войти");
+    property <length> acc-name-w: Math.min(acc-measure.preferred-width, 140px);
+    // пилюля аккаунта: аватарка 36 + (имя: отступ 8, текст, запас 8); растёт влево от кнопки настроек
+    property <length> acc-w: 36px + (root.show-acc-name ? 8px + root.acc-name-w + 8px : 0px);
+    property <length> right-start: root.width - Glassy.window-buttons-w - (root.show-account ? 52px + root.acc-w : 44px);
+    // поиск — по середине окна; если сбоку тесно, сдвигается и сжимается (и пока раскрывается группа — вместе с ней)
+    property <length> search-from: root.left-end + tabs.width + 8px + (root.narrow ? group.rest-w : group.width) + 16px;
+    property <length> search-to: root.right-start - 12px;
+    // поле — по размеру подписи (значок 36 слева, запас 14 справа), без подсказки «Ctrl K»; не помещается —
+    // короткая подпись «Поиск»
+    property <length> full-w: 36px + full-ph.preferred-width + 14px;
+    property <length> room: Math.max(0px, root.search-to - root.search-from);
+    property <bool> full-fits: root.room >= root.full-w;
+    property <length> search-w: root.full-fits ? root.full-w : Math.min(root.room, 200px);
+    full-ph := Text {
+        visible: false;
+        text: @tr("Поиск по фонотеке и сетевым источникам");
+        font-size: Type.body;
+    }
+
+    property <string> query;
+    property <string> outer-query: root.search-query;
+    changed outer-query => {
+        if (root.page == 3) {
+            root.query = root.search-query;
+        }
+    }
+    changed page => { root.query = root.page == 3 ? root.search-query : ""; }
+    init => { root.query = root.page == 3 ? root.search-query : ""; }
+
+    WindowDragArea {
+        drag => { root.drag(); }
+        toggle-maximize => { root.toggle-maximize(); }
+    }
+
+    name := Text {
+        x: 20px;
+        height: parent.height;
+        visible: root.show-name;
+        text: "ZeroDB";
+        color: Palette.text;
+        font-size: Type.h2;
+        font-weight: Type.bold;
+        letter-spacing: Type.track-title;
+        vertical-alignment: center;
+    }
+
+    // скрытое измерение ширины имени (как full-ph у поиска)
+    acc-measure := Text {
+        visible: false;
+        text: root.acc-shown;
+        font-size: Type.cap;
+    }
+    if root.show-account : Rectangle {
+        x: root.width - Glassy.window-buttons-w - 48px - root.acc-w;
+        y: (root.height - self.height) / 2;
+        width: root.acc-w;
+        height: 36px;
+        border-radius: 18px;
+        background: avatar-ta.pressed ? Palette.glass-pressed : avatar-ta.has-hover ? Palette.glass-hover
+            : root.page == 18 ? Palette.glass-selected : transparent;
+        animate background { duration: avatar-ta.pressed ? 0ms : Motion.hover; easing: ease-out-quad; }
+        accessible-role: button;
+        accessible-label: @tr("Профиль");
+        accessible-action-default => { root.open-account(); }
+        AccountAvatar {
+            x: 4px;
+            y: 4px;
+            width: 28px;
+            height: 28px;
+            size: 28px;
+            initial: root.acc-initial;
+            avatar: root.acc-avatar;
+            has-avatar: root.acc-has-avatar;
+        }
+        acc-name-txt := Text {
+            x: 40px;
+            width: root.acc-name-w;
+            height: parent.height;
+            visible: root.show-acc-name;
+            text: root.acc-shown;
+            color: Palette.text;
+            font-size: Type.cap;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        avatar-ta := TouchArea {
+            mouse-cursor: pointer;
+            width: parent.width;
+            height: parent.height;
+            clicked => { root.open-account(); }
+        }
+    }
+    IconButton {
+        x: root.width - Glassy.window-buttons-w - 42px;
+        y: (root.height - self.height) / 2;
+        icon: Icons.settings;
+        label: @tr("Настройки");
+        base: transparent;
+        clicked => { root.open-settings(); }
+    }
+
+    if Glassy.bar-search : FocusScope {
+        x: Math.clamp((root.width - self.width) / 2, root.search-from, root.search-to - self.width);
+        y: (root.height - self.height) / 2;
+        width: root.search-w;
+        height: 40px;
+        // выбор строки в выдаче — из поля, как на экране поиска
+        capture-key-pressed(event) => {
+            if (root.page != 3) {
+                return reject;
+            }
+            let k = event.text == Key.DownArrow ? 1 : event.text == Key.UpArrow ? 2
+                : event.modifiers.alt && event.text == Key.RightArrow ? 3 : event.modifiers.alt && event.text == Key.LeftArrow ? 4 : 0;
+            if (k > 0) {
+                SearchNav.send(k);
+                return accept;
+            }
+            return reject;
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.query != "") {
+                    root.query = "";
+                    root.search-edited("");
+                } else {
+                    root.search-left();
+                }
+                return accept;
+            }
+            return reject;
+        }
+        field := SearchField {
+            property <int> focus-tick: SearchNav.focus-tick;
+            changed focus-tick => { self.grab(); }
+            // открыли экран поиска из «Сейчас играет» (Ctrl+K): панель создана заново
+            init => {
+                if (root.page == 3 && root.search-query == "") {
+                    self.grab();
+                }
+            }
+            width: parent.width;
+            height: 40px;
+            placeholder: root.full-fits ? @tr("Поиск по фонотеке и сетевым источникам") : @tr("Поиск");
+            show-history: true;
+            show-hint: false;
+            text <=> root.query;
+            edited(t) => { root.search-edited(t); }
+            accepted => {
+                if (root.page == 3) {
+                    SearchNav.send(5);
+                }
+            }
+        }
+    }
+
+    tabs := GlassTabs {
+        x: root.left-end;
+        y: (root.height - self.height) / 2;
+        compact: root.small-tabs;
+        current: root.tab;
+        picked(i) => { root.navigate(i == 0 ? 13 : i == 1 ? 6 : 10); }
+    }
+    group := LibraryGroup {
+        // в совсем узком окне раскрытая группа сдвигается влево, поверх вкладок
+        x: Math.max(4px, Math.min(root.left-end + tabs.width + 8px, root.width - Glassy.window-buttons-w - self.width));
+        y: (root.height - self.height) / 2;
+        narrow: root.narrow;
+        current: root.section;
+        picked(i) => { root.navigate(i == 0 ? 0 : i == 1 ? 1 : i == 2 ? 8 : i == 3 ? 7 : 15); }
+    }
+}

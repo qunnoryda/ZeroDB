@@ -1,0 +1,1196 @@
+// База: стекло, фон, прокрутка, значки, обложка, кнопки, ползунки, переключатели, поля.
+
+import { Icons } from "icons.slint";
+import { Ambient, CoverSync, Glassy, Layout, Motion, Palette, Type } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+// Стекло — единственная поверхность для всего, что лежит поверх страницы: плеер, меню, окна, очередь, капсулы.
+// Ставится первым ребёнком на всю площадь поверхности, с тем же border-radius; сама поверхность — без заливки:
+// на видеокарте размывается то, что уже нарисовано под ней (live_glass.rs), в каждом кадре.
+// На процессоре размытия нет — остаётся почти глухая вуаль (Glassy.veil).
+export component Glass inherits Rectangle {
+    in property <color> tint: Palette.surface;
+    // цвет капсул верхней панели: вместо серой вуали — фон страницы на этом месте и Glassy.track поверх
+    in property <bool> page: false;
+    // угловые свойства равны 0, если задан только общий border-radius: берём большее
+    private property <length> r-tl: Math.max(root.border-top-left-radius, root.border-radius);
+    private property <length> r-tr: Math.max(root.border-top-right-radius, root.border-radius);
+    private property <length> r-bl: Math.max(root.border-bottom-left-radius, root.border-radius);
+    private property <length> r-br: Math.max(root.border-bottom-right-radius, root.border-radius);
+    // Метка просит рендерер размыть то, что под ней. Радиус один на все углы; если скруглены только левые
+    // (карточка у правого края окна), метка шире на радиус — правые скругления срезает обрезка родителя.
+    private property <length> live-r: Math.max(Math.max(root.r-tl, root.r-tr), Math.max(root.r-bl, root.r-br));
+    if Glassy.live : Image {
+        x: 0;
+        y: 0;
+        width: root.width + (root.r-tl > 0 && root.r-tr == 0 ? root.live-r : 0px);
+        height: root.height;
+        source: Motion.live-glass-marker(root.live-r);
+    }
+    if root.page && Ambient.center && Ambient.has-cover : Rectangle {
+        clip: true;
+        border-top-left-radius: root.r-tl;
+        border-top-right-radius: root.r-tr;
+        border-bottom-left-radius: root.r-bl;
+        border-bottom-right-radius: root.r-br;
+        Image {
+            x: -root.absolute-position.x;
+            y: -root.absolute-position.y;
+            width: Ambient.win-w;
+            height: Ambient.win-h;
+            source: Ambient.cover;
+            image-fit: ImageFit.fill;
+            opacity: Glassy.page-veil;
+        }
+    }
+    if root.page && !(Ambient.center && Ambient.has-cover) : Rectangle {
+        background: Palette.canvas.with-alpha(Glassy.page-veil);
+        border-top-left-radius: root.r-tl;
+        border-top-right-radius: root.r-tr;
+        border-bottom-left-radius: root.r-bl;
+        border-bottom-right-radius: root.r-br;
+    }
+    // вуаль — цвет с альфой, а не opacity: элемент с opacity рисуется отдельным слоем
+    Rectangle {
+        background: root.page ? Glassy.track : root.tint.with-alpha(Glassy.veil);
+        border-top-left-radius: root.r-tl;
+        border-top-right-radius: root.r-tr;
+        border-bottom-left-radius: root.r-bl;
+        border-bottom-right-radius: root.r-br;
+    }
+}
+
+// Фон центра экрана: цвет страницы, а при включённом размытии центра — кусок размытой обложки
+// (Ambient.cover растянута на всё окно и стыкуется с панелями); вуаль цвета темы уже вшита в картинку.
+// Экраны и их «липкие» шапки наследуют его вместо сплошного Palette.canvas.
+export component PageBg inherits Rectangle {
+    // false — экран целиком: фон рисует контейнер центра (иначе при проявлении экрана обложка мигала бы);
+    // true — «липкая» шапка поверх прокручиваемого содержимого: свой кусок обложки, кроме времени проявления
+    in property <bool> solid: true;
+    // контейнер центра: рисует всегда, он не проявляется
+    in property <bool> steady: false;
+    property <bool> blur-on: Ambient.center && Ambient.has-cover;
+    property <bool> draw: root.solid && (root.steady || !(root.blur-on && Ambient.fading));
+    background: root.draw ? Palette.canvas : transparent;
+    clip: true;
+    if root.draw && root.blur-on : Image {
+        x: -root.absolute-position.x;
+        y: -root.absolute-position.y;
+        width: Ambient.win-w;
+        height: Ambient.win-h;
+        source: Ambient.cover;
+        image-fit: ImageFit.fill;
+        image-rendering: smooth;
+    }
+}
+
+export global Scroll {
+    // Новое положение содержимого после шага колеса `dy`, в пределах [видимое − содержимое, 0].
+    pure public function step(y: length, dy: length, visible: length, content: length) -> length {
+        return Math.min(0px, Math.max(Math.min(0px, visible - content), y + dy));
+    }
+}
+
+// Ловит вертикальное колесо и отдаёт шаг в `wheel`. Ставится первым ребёнком (под остальными):
+// TouchArea сверху колесо не берут, и событие доходит сюда. Пока `enabled` выключен — пропускает.
+// Действия фонотеки из любых экранов (оценка, редактор тегов). Обработчики — в Rust.
+export global LibraryActions {
+    callback rate(int, int);
+    callback edit-tags(int);
+    // «Радио по треку» из меню строки: id записи (фонотека или выдача)
+    callback start-radio(int);
+    // оценка трека фонотеки 0–5; -1 — не трек фонотеки (оценивать нельзя)
+    pure callback rating-of(int) -> int;
+}
+
+// Закрепление плейлистов: закреплённые стоят первыми на экране «Плейлисты». Обработчики — в Rust.
+// `revision` меняется при каждом изменении списка: передаётся в playlist-pinned, чтобы привязки пересчитались.
+export global PinActions {
+    in property <int> revision;
+    pure callback playlist-pinned(int, int) -> bool;   // id плейлиста, revision
+    callback toggle-playlist(int);                     // id плейлиста
+}
+
+// Ряд перенесённой строки текста песни: ширина рядов до него и своя (px при размере 34) — для караоке.
+export struct LyricSpan { before: float, width: float }
+// Место строки в списке (px) и её ряды (lyrics_blur.rs).
+export struct LyricLayout { top: float, height: float, rows: [LyricSpan] }
+
+// Текст песни на экране «Сейчас играет»: смещение синхронизации, меню «⋯», окно «Свой текст».
+// Состояние и обработчики — в Rust (presenter). Глобальный, чтобы не тянуть свойства через все экраны.
+export global LyricsActions {
+    // подпись смещения («+1,0 с»); пусто, когда смещения нет
+    in-out property <string> offset-text;
+    // пункты меню «⋯» (собирает Rust при открытии, с учётом сети и «Латиница»)
+    in-out property <[string]> menu-items;
+    // окно «Вставить свой текст…»
+    in-out property <bool> paste-open: false;
+    // места строк с учётом переноса; пусто — ещё не посчитано, строки одной высоты
+    in property <[LyricLayout]> layout;
+    // ширина области текста: по ней Rust переносит длинные строки
+    callback width-changed(length);
+    // заливка текущей строки: доля 0…1 (считает Rust по словам и ширине букв)
+    in property <float> progress: 0;
+    // текущая строка короче 1,2 с: переходы быстрее
+    in property <bool> quick: false;
+    // пересчитать текущую строку и заливку по настоящей позиции
+    callback tick();
+    // перемотать песню на строку
+    callback seek-line(int);
+    callback offset-step(int);
+    callback offset-reset();
+    callback menu-open();
+    callback menu-picked(int);
+    callback paste-save(string);
+}
+
+export component WheelForward inherits TouchArea {
+    callback wheel(length);
+    scroll-event(ev) => {
+        if (ev.delta-y == 0 || Motion.smooth-scroll) {
+            return reject;
+        }
+        root.wheel(ev.delta-y);
+        return accept;
+    }
+}
+
+// ScrollView с прокруткой колесом (плавная или прямая — Motion.smooth-scroll). Если содержимое помещается — колесо уходит дальше.
+export component DirectScrollView inherits ScrollView {
+    WheelForward {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        enabled: root.content-height > root.visible-height;
+        wheel(dy) => {
+            root.content-y = Scroll.step(root.content-y, dy, root.visible-height, root.content-height);
+        }
+    }
+    @children
+}
+
+// Фокус для клавиатуры: `ring` — показать рамку. Она видна только при переходе клавишей Tab: после щелчка мышью
+// фокус остаётся (Enter работает), а рамки нет.
+export component KeyFocus inherits FocusScope {
+    out property <bool> ring: false;
+    focus-gained(reason) => { root.ring = reason == FocusReason.tab-navigation; }
+    focus-lost(reason) => { root.ring = false; }
+}
+
+// Иконка в layout: слот фиксированной ширины на всю высоту строки, картинка строго по центру.
+export component Icon inherits Rectangle {
+    in property <image> source;
+    in property <color> colorize: Palette.secondary;
+    in property <length> size: Layout.icon;
+    min-width: root.size;
+    max-width: root.size;
+    min-height: root.size;
+    Image {
+        source: root.source;
+        colorize: root.colorize;
+        width: root.size;
+        height: root.size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        animate colorize { duration: Motion.hover; }
+    }
+}
+
+// Маска скруглённых углов: прямоугольник с отверстием-скруглённым прямоугольником (evenodd), залитый
+// фоном под картинкой. Software-рендерер не обрезает картинки по border-radius — углы закрываем фигурой.
+export component RoundMask inherits Path {
+    in property <length> radius: Layout.radius-s;
+    in property <color> bg: transparent;
+    property <float> w: root.width / 1px;
+    property <float> h: root.height / 1px;
+    property <float> r: Math.min(root.radius / 1px, Math.min(self.w, self.h) / 2);
+    fill: root.bg;
+    fill-rule: evenodd;
+    // viewbox задан явно, а внешний контур выходит за края на 2 px: иначе рендерер не закрашивал
+    // последний столбец и строку, и край картинки проступал тонкой полоской по контуру обложки
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: root.w;
+    viewbox-height: root.h;
+    MoveTo { x: -2; y: -2; }
+    LineTo { x: root.w + 2; y: -2; }
+    LineTo { x: root.w + 2; y: root.h + 2; }
+    LineTo { x: -2; y: root.h + 2; }
+    Close {}
+    // отверстие обходится против часовой стрелки (обратно внешнему контуру): дырка вырезается
+    // и при правиле nonzero, которое на деле применяет рендерер
+    MoveTo { x: root.r; y: 0; }
+    ArcTo { radius-x: root.r; radius-y: root.r; sweep: false; x: 0; y: root.r; }
+    LineTo { x: 0; y: root.h - root.r; }
+    ArcTo { radius-x: root.r; radius-y: root.r; sweep: false; x: root.r; y: root.h; }
+    LineTo { x: root.w - root.r; y: root.h; }
+    ArcTo { radius-x: root.r; radius-y: root.r; sweep: false; x: root.w; y: root.h - root.r; }
+    LineTo { x: root.w; y: root.r; }
+    ArcTo { radius-x: root.r; radius-y: root.r; sweep: false; x: root.w - root.r; y: 0; }
+    Close {}
+}
+
+// Обложка: готовая миниатюра или заглушка с иконкой ноты.
+// Скругление картинки: masked = true и mask-bg = фон, на котором лежит обложка (углы закрываются им).
+// Показывается либо обложка, либо заглушка (has-image).
+export component Cover inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-image: false;
+    in property <length> radius: Layout.radius-s;
+    in property <length> icon-size: 20px;
+    // Значок источника в правом нижнем углу: цветной логотип YouTube, YouTube Music, SoundCloud, Deezer, Spotify; иначе — нет.
+    in property <string> source-mark;
+    // Кнопка «играть» поверх обложки (строка поиска при наведении): затемнение внутри той же обрезки, иначе по
+    // скруглённым углам из-под второй фигуры светит край обложки.
+    in property <bool> play-over: false;
+    in property <bool> play-hover: false;
+    // Значок «развернуть» (нижняя панель): при наведении обложка темнеет, значок проявляется
+    in property <bool> expandable: false;
+    in property <bool> expand-hover: false;
+    in property <bool> masked: false;
+    in property <color> mask-bg: transparent;
+
+    // подложка-заглушка только пока нет картинки: под готовой обложкой её край (светлее фона)
+    // выглядывал тонкой полоской по контуру, когда обложка поднимается при наведении
+    background: root.has-image ? transparent : Palette.pressed;
+    border-radius: root.radius;
+    // обрезка картинки берёт угловые радиусы: задаём их явно (иначе углы картинки квадратные)
+    border-top-left-radius: root.radius;
+    border-top-right-radius: root.radius;
+    border-bottom-left-radius: root.radius;
+    border-bottom-right-radius: root.radius;
+    clip: true;
+
+    if root.has-image : Image {
+        source: root.source;
+        width: root.width;
+        height: root.height;
+        image-fit: cover;
+    }
+    if !root.has-image : Image {
+        source: Icons.music;
+        visible: !root.expand-hover;
+        colorize: Palette.secondary;
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+    }
+    if root.masked && root.radius > 0 : RoundMask {
+        width: root.width;
+        height: root.height;
+        radius: root.radius;
+        bg: root.mask-bg;
+    }
+    if root.source-mark == "YouTube" || root.source-mark == "YouTube Music" || root.source-mark == "SoundCloud" || root.source-mark == "Deezer" || root.source-mark == "Spotify" : Rectangle {
+        property <length> d: root.width >= 96px ? 20px : 16px;
+        width: self.d;
+        height: self.d;
+        x: root.width - self.d - (root.width >= 96px ? 6px : 1px);
+        y: root.height - self.d - (root.width >= 96px ? 6px : 1px);
+        border-radius: self.d / 2;
+        background: Palette.surface;
+        accessible-role: image;
+        accessible-label: root.source-mark;
+        Image {
+            source: root.source-mark == "YouTube" ? Icons.brand-youtube
+                : root.source-mark == "YouTube Music" ? Icons.brand-youtube-music
+                : root.source-mark == "Deezer" ? Icons.brand-deezer
+                : root.source-mark == "Spotify" ? Icons.brand-spotify : Icons.brand-soundcloud;
+            width: parent.d * 0.7;
+            height: parent.d * 0.7;
+        }
+    }
+    if root.expandable : Rectangle {
+        width: root.width;
+        height: root.height;
+        background: root.expand-hover ? #0000008c : #00000000;
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
+        Image {
+            source: Icons.maximize;
+            colorize: #ffffff;
+            // не прозрачным colorize: с ним картинка не красится и видна чёрной
+            opacity: root.expand-hover ? 1 : 0;
+            animate opacity { duration: Motion.hover; easing: ease-out-quad; }
+            width: 20px;
+            height: 20px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+    if root.play-over : Rectangle {
+        width: root.width;
+        height: root.height;
+        background: root.play-hover ? #000000b0 : #0000008c;
+        Image {
+            source: Icons.play;
+            colorize: #ffffff;
+            width: 16px;
+            height: 16px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+}
+
+// Текстовая кнопка-капсула (схема Apple): kind 0 primary — залитая акцентом, 1 secondary — «призрачная»
+// капсула с каймой и текстом акцента, 2 ghost — без каймы. Ширину задаёт вызывающий.
+export component Button inherits Rectangle {
+    // кнопка открыла ChoiceMenu: её содержимое бросает вниз (MenuThrow)
+    property <int> turn: -1;
+    property <length> toss: MenuThrow.active && MenuThrow.turn == root.turn ? MenuThrow.shift : 0px;
+    property <bool> away: MenuThrow.away && MenuThrow.turn == root.turn;
+    // кнопка сейчас летит или стала меню: её собственный фон на месте не рисуется
+    property <bool> lifted: root.away || (MenuThrow.active && MenuThrow.turn == root.turn);
+    // кнопка внутри открытого меню или панели: меню вырастает не из неё, на место она не бросается
+    in property <bool> in-menu: false;
+    function fire() {
+        if (!root.in-menu) {
+            root.turn = MenuThrow.take();
+        }
+        root.clicked();
+    }
+    // нажатие «с правом передумать» (Apple): увёл курсор за кнопку дальше ~10 px — она отжимается;
+    // щелчок засчитывается только при отпускании над кнопкой (TouchArea.clicked)
+    property <bool> down: area.pressed && area.mouse-x > -10px && area.mouse-x < root.width + 10px
+        && area.mouse-y > -10px && area.mouse-y < root.height + 10px;
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <int> kind: 1;
+    // опасное действие (выйти, удалить): заливка цветом ошибки; для kind 0
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    // фон под ghost-кнопкой (чтобы не использовать прозрачность)
+    // фон без наведения: прозрачный — на обычном фоне то же самое, а на «стекле» нет сплошного пятна
+    in property <color> base: transparent;
+    callback clicked();
+
+    height: Layout.control-h;
+    min-width: Layout.control-h;
+    border-radius: root.height / 2;
+    // вторичная и ghost-кнопки: состояния полупрозрачные (glass-*), иначе на стекле — сплошное пятно
+    // Liquid Glass: вторичная капсула (kind 1 без своего base) — стеклянный трек с рамкой вместо акцентной каймы
+    property <bool> glass-sec: root.kind == 1 && root.base.alpha == 0;
+    property <color> fill: !root.enabled ? (root.kind == 0 ? Palette.disabled-bg : root.base)
+        : root.kind == 0 && root.danger ? (root.down ? Palette.error.darker(0.2) : (area.has-hover ? Palette.error.brighter(0.1) : Palette.error))
+        : root.kind == 0 ? (root.down ? Palette.accent-down : (area.has-hover ? Palette.accent-hover : Palette.accent))
+        : (root.down ? Palette.glass-pressed
+            : root.glass-sec ? (area.has-hover ? Glassy.track-lit : Glassy.track)
+            : (area.has-hover ? Palette.glass-hover : root.base));
+    background: root.lifted ? transparent : root.fill;
+    animate background { duration: root.down || root.lifted ? 0ms : Motion.hover; easing: ease-out-quad; }
+    border-width: root.kind == 1 ? 1px : 0px;
+    border-color: root.lifted ? transparent : (root.enabled ? (root.glass-sec ? Glassy.track-rim : Palette.accent) : Palette.disabled-bg);
+    animate border-color { duration: root.lifted ? 0ms : Motion.hover; easing: ease-out-quad; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.fire();
+        }
+    }
+
+    property <color> fg: !root.enabled ? Palette.disabled-fg : (root.kind == 0 ? Palette.on-accent : root.kind == 1 ? Palette.accent : Palette.text);
+
+    // кольцо фокуса: 2 px accent с зазором 2 px
+    Rectangle {
+        x: -4px;
+        y: -4px;
+        width: root.width + 8px;
+        height: root.height + 8px;
+        border-radius: self.height / 2;
+        border-width: 2px;
+        border-color: Palette.accent;
+        visible: keys.ring;
+    }
+
+    // фон и рамка на время броска: сам корень стоит в раскладке и сдвинуться не может
+    if root.lifted && !root.away : Rectangle {
+        y: root.toss;
+        width: root.width;
+        height: root.height;
+        border-radius: self.height / 2;
+        background: root.fill;
+        border-width: root.border-width;
+        border-color: root.glass-sec ? Glassy.track-rim : Palette.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: Layout.space-md;
+        padding-right: Layout.space-md;
+        // при нажатии содержимое сдвигается на 1 px вниз; через отступы, а не y:
+        // явный y у вложенного layout отключает расчёт ширины кнопки по тексту
+        padding-top: (area.pressed ? 2px : 1px) + root.toss;
+        padding-bottom: (area.pressed ? 0px : 1px) - root.toss;
+        alignment: center;
+        spacing: Layout.space-xs;
+        if root.has-icon : Icon {
+            visible: !root.away;
+            source: root.icon;
+            colorize: root.fg;
+        }
+        Text {
+            visible: !root.away;
+            text: root.text;
+            color: root.fg;
+            animate color { duration: Motion.hover; easing: ease-out-quad; }
+            font-size: Type.body;
+            font-weight: root.kind == 0 ? Type.semibold : Type.regular;
+            letter-spacing: Type.track-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    keys := KeyFocus {
+        key-pressed(event) => {
+            if ((event.text == Key.Return || event.text == " ") && root.enabled) {
+                root.fire();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        // мышью фокус не забираем: иначе Space нажимал бы эту кнопку, а не «играть/пауза» (Tab — фокус как обычно)
+        clicked => {
+            root.fire();
+        }
+    }
+}
+
+// Иконочная кнопка — круглая (схема Apple), по умолчанию 36×36, иконка 20. active — иконка accent.
+export component IconButton inherits Rectangle {
+    // кнопка открыла ChoiceMenu: её содержимое бросает вниз (MenuThrow)
+    property <int> turn: -1;
+    property <length> toss: MenuThrow.active && MenuThrow.turn == root.turn ? MenuThrow.shift : 0px;
+    property <bool> away: MenuThrow.away && MenuThrow.turn == root.turn;
+    // кнопка сейчас летит или стала меню: её собственный фон на месте не рисуется
+    property <bool> lifted: root.away || (MenuThrow.active && MenuThrow.turn == root.turn);
+    function fire() {
+        root.turn = MenuThrow.take();
+        root.clicked();
+    }
+    // нажатие «с правом передумать» (Apple): увёл курсор за кнопку дальше ~10 px — она отжимается;
+    // щелчок засчитывается только при отпускании над кнопкой (TouchArea.clicked)
+    property <bool> down: area.pressed && area.mouse-x > -10px && area.mouse-x < root.width + 10px
+        && area.mouse-y > -10px && area.mouse-y < root.height + 10px;
+    property <bool> sunk: root.down && !root.still;
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <length> size: Layout.control-h;
+    in property <length> icon-size: Layout.icon;
+    // фон без наведения: прозрачный — на обычном фоне то же самое, а на «стекле» нет сплошного пятна
+    in property <color> base: transparent;
+    in property <string> label;
+    // сдвиг значка по x при нажатии («назад»/«вперёд» толкаются в свою сторону)
+    in property <length> press-dx: 0px;
+    // без движения при нажатии и включении (кнопки воспроизведения): только подсветка фона
+    in property <bool> still: false;
+    out property <bool> hovered: area.has-hover;
+    // смена значка «перетеканием» (громкость): старый гаснет и сжимается до 60 %, новый растёт из 60 % (Motion.morph)
+    in property <bool> morph-icon: false;
+    callback clicked();
+
+    property <image> shown-icon;
+    property <image> old-icon;
+    // swap — один кадр: новый значок встаёт в 60 % без анимации; morphing — до конца перетекания
+    property <bool> swap: false;
+    property <bool> morphing: false;
+    init => { root.shown-icon = root.icon; }
+    changed icon => {
+        if (root.morph-icon && !Motion.reduced) {
+            root.old-icon = root.shown-icon;
+            root.swap = true;
+            root.morphing = true;
+            swap-timer.running = true;
+            morph-timer.running = true;
+        }
+        root.shown-icon = root.icon;
+    }
+    swap-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.swap = false;
+        }
+    }
+    morph-timer := Timer {
+        interval: Motion.morph + 40ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.morphing = false;
+        }
+    }
+
+    // включение (сердечко, повтор, перемешивание): «ударение» — на 1 кадр значок 70 %, затем пружина 0.5
+    // с перелётом (Motion.thump). bounce держит пружину 0.5 до конца толчка; нажатие её снимает.
+    property <bool> pop: false;
+    property <bool> bounce: false;
+    changed active => {
+        // при прокрутке ListView переиспользует строки — это не нажатие, не «пружиним»
+        if (root.active && !Motion.scrolling && !Motion.reduced && !root.still) {
+            root.pop = true;
+            root.bounce = true;
+            pop-timer.running = true;
+            bounce-timer.running = true;
+        }
+    }
+    pop-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.pop = false;
+        }
+    }
+    bounce-timer := Timer {
+        interval: Motion.thump + 40ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.bounce = false;
+        }
+    }
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.lifted ? transparent : root.down ? Palette.glass-pressed : (area.has-hover ? Palette.glass-hover : root.base);
+    animate background { duration: root.down ? 0ms : Motion.hover; easing: ease-out-quad; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.fire();
+        }
+    }
+
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: self.width / 2;
+        border-width: 2px;
+        border-color: Palette.accent;
+        visible: keys.ring;
+    }
+
+    // уходящий значок при перетекании: гаснет и сжимается к центру
+    if root.morphing : Image {
+        source: root.old-icon;
+        colorize: !root.enabled ? Palette.disabled-fg : (root.active ? Palette.accent : Palette.secondary);
+        width: root.icon-size * (root.swap ? 1.0 : 0.6);
+        height: self.width;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        opacity: root.swap ? 1 : 0;
+        animate width { duration: root.swap ? 0ms : Motion.morph; easing: ease-out-quad; }
+        animate opacity { duration: root.swap ? 0ms : Motion.morph; easing: ease-out-quad; }
+    }
+    // обёртка — ради броска (toss): у самого значка y анимируется пружиной нажатия
+    Rectangle {
+        y: root.toss;
+        visible: !root.away;
+        width: root.width;
+        height: root.height;
+        Image {
+            source: root.icon;
+            colorize: !root.enabled ? Palette.disabled-fg : (root.active ? Palette.accent : Palette.secondary);
+            opacity: root.swap ? 0 : 1;
+            animate opacity { duration: root.swap ? 0ms : Motion.morph; easing: ease-out-quad; }
+            // нажатие — значок уменьшается на 8 %; толчок включения — 70 % на кадр, дальше пружина 0.5 вверх;
+            // перетекание — новый значок растёт из 60 %
+            width: root.icon-size * (root.swap ? 0.6 : (root.pop ? 0.7 : (root.sunk ? 0.92 : 1.0)));
+            height: self.width;
+            x: (root.width - self.width) / 2 + (root.sunk ? root.press-dx : 0px);
+            // при нажатии значок сдвигается на 1 px вниз
+            y: (root.height - self.height) / 2 + (root.sunk ? 1px : 0px);
+            animate width {
+                duration: (root.pop || root.swap) ? 0ms : (root.down ? Motion.press : (root.bounce ? Motion.thump : (root.morphing ? Motion.morph : Motion.spring)));
+                easing: root.pop ? ease-out-quad : (root.down ? ease-out-quad : (root.bounce ? spring(0.5) : (root.morphing ? ease-out-quad : spring(0.18))));
+            }
+            animate x { duration: root.down ? Motion.press : Motion.spring; easing: root.down ? ease-out-quad : spring(0.18); }
+            // нажатие проседает быстро, отпускание возвращается «пружинкой»
+            animate y { duration: root.down ? Motion.press : Motion.spring; easing: root.down ? ease-out-quad : spring(0.18); }
+            animate colorize { duration: Motion.hover; easing: ease-out-quad; }
+        }
+    }
+
+    keys := KeyFocus {
+        key-pressed(event) => {
+            if ((event.text == Key.Return || event.text == " ") && root.enabled) {
+                root.fire();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        // мышью фокус не забираем: иначе Space нажимал бы эту кнопку, а не «играть/пауза» (Tab — фокус как обычно)
+        clicked => {
+            root.fire();
+        }
+    }
+}
+
+// Слайдер 0..1. Заполнение accent, бегунок 12 px с каймой 2 px цвета surface.
+// committed(v) вызывается при отпускании (клик или конец перетаскивания).
+export component Slider inherits Rectangle {
+    in property <float> value: 0;
+    in property <bool> enabled: true;
+    // подпись для программ чтения экрана (пусто — без подписи)
+    in property <string> label: "";
+    // крупный вид (наведение на громкость): дорожка 6, бегунок 16
+    in property <bool> thick: false;
+    // вид Liquid Glass (Slider из Liquid Glass UI): дорожка 6, бегунок — белая пилюля, при нажатии раздувается
+    out property <bool> hovered: area.has-hover || root.dragging;
+    callback committed(float);
+    // во время перетаскивания (громкость меняется сразу)
+    callback moved-to(float);
+
+    property <bool> dragging: false;
+    property <float> drag-value: 0;
+    // дорожка утолщается при наведении (4 → 6 px); заливка и track.y следуют за высотой (анимируется)
+    property <length> track-h: 6px;
+    property <length> thumb: root.thick ? 16px : 12px;
+    // бегунок крупнее при наведении (+4 px) и при перетаскивании (ещё ~30 %, пружиной), центр на месте
+    property <length> thumb-d: (root.thumb + (root.hovered ? 4px : 0px)) * (root.dragging ? 1.3 : 1.0);
+
+    // стекло: пилюля шире на наведении (+4 px, пружиной), без перетаскивания
+    property <length> glass-hover-w: (root.hovered && !root.dragging && root.enabled) ? 4px : 0px;
+    animate glass-hover-w { duration: Motion.spring; easing: spring(0.18); }
+    // стекло: скорость перетаскивания растягивает линзу по ширине (не больше +20 %); возврат — пружиной
+    // (на software растяжение отключено)
+    property <float> speed: 0;
+    property <float> stretch: (Motion.reduced || !Motion.gpu) ? 0 : root.speed;
+    animate stretch { duration: Motion.glass-thumb; easing: spring(0.4); }
+    property <float> drag-prev: 0;
+
+    min-height: 16px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: "\{Math.round(root.value * 100)}%";
+
+    track := Rectangle {
+        x: 0;
+        y: (root.height - self.height) / 2;
+        width: root.width;
+        height: root.track-h;
+        border-radius: root.track-h / 2;
+        background: Glassy.track;
+        // стекло: тонкая рамка дорожки
+        border-width: 1px;
+        border-color: Glassy.track-rim;
+        animate height, border-radius { duration: Motion.hover; easing: ease-out-quad; }
+    }
+
+    fill := Rectangle {
+        x: 0;
+        y: track.y;
+        width: track.width * Math.clamp(root.dragging ? root.drag-value : root.value, 0, 1);
+        height: root.track-h;
+        border-radius: root.track-h / 2;
+        background: root.enabled ? Palette.accent : Palette.disabled-fg;
+        // цвет плавно меняется при включении/выключении; ширину не анимируем — она идёт за тиками
+        animate background { duration: Motion.hover; }
+        animate height, border-radius { duration: Motion.hover; easing: ease-out-quad; }
+    }
+
+
+    // бегунок Liquid Glass: held — снаружи (перемотка держит свой TouchArea поверх ползунка)
+    in property <bool> held: false;
+    property <float> press: root.dragging || root.held ? 1 : 0;
+    animate press { duration: Motion.glass-thumb; easing: spring(0.4); }
+    // выключенный ползунок в стекле — та же пилюля, приглушённая (как бегунки эквалайзера)
+    Rectangle {
+        width: (26px + root.glass-hover-w) * (1 + 0.86 * root.press) * (1 + root.stretch);
+        height: 14px * (1 + 0.76 * root.press);
+        x: Math.max(0px, Math.min(track.width - self.width, fill.width - self.width / 2));
+        y: (root.height - self.height) / 2;
+        border-radius: self.height / 2;
+        // в покое — белая пилюля, при нажатии — прозрачное стекло
+        background: !root.enabled ? Palette.disabled-fg
+            : #FFFFFF.with-alpha(1 - (1 - Glassy.lens-alpha * 0.6) * Math.clamp(root.press, 0, 1));
+        border-width: 1px;
+        border-color: Glassy.lens-rim.with-alpha(0.12 + Glassy.lens-rim-alpha * Math.clamp(root.press, 0, 1));
+    }
+
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.dragging = true;
+                root.drag-value = Math.clamp(self.mouse-x / root.width, 0, 1);
+                root.drag-prev = root.drag-value;
+            }
+            if (event.kind == PointerEventKind.up && root.dragging) {
+                root.dragging = false;
+                root.speed = 0;
+                root.committed(root.drag-value);
+            }
+            if (event.kind == PointerEventKind.cancel) {
+                root.dragging = false;
+                root.speed = 0;
+            }
+        }
+        moved => {
+            if (root.dragging) {
+                root.drag-value = Math.clamp(self.mouse-x / root.width, 0, 1);
+                if (Motion.gpu) {
+                    root.speed = Math.min(0.2, Math.abs(root.drag-value - root.drag-prev) * 8);
+                }
+                root.drag-prev = root.drag-value;
+                root.moved-to(root.drag-value);
+                // нет движения — линза садится обратно (таймер перезапускается на каждом движении)
+                if (Motion.gpu) {
+                    speed-idle.running = false;
+                    speed-idle.running = true;
+                }
+            }
+        }
+    }
+
+    // сброс растяжения, когда указатель перестал двигаться
+    speed-idle := Timer {
+        interval: 60ms;
+        running: false;
+        triggered => {
+            root.speed = 0;
+            self.running = false;
+        }
+    }
+}
+
+// Вертикальный слайдер полосы эквалайзера: 0 внизу, 1 вверху, риска посередине (0 дБ).
+// committed(v) — при отпускании, двойной щелчок — середина (сброс полосы).
+export component VSlider inherits Rectangle {
+    in property <float> value: 0.5;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback committed(float);
+    out property <float> shown: root.dragging ? root.drag-value : root.value;
+    out property <bool> hovered: ta.has-hover || root.dragging;
+
+    property <bool> dragging: false;
+    property <float> drag-value: 0.5;
+    // бегунок крупнее при наведении (12 → 16 px)
+    property <length> thumb-d: root.hovered ? 16px : 12px;
+    // стекло: нажатие раздувает пилюлю в линзу (×1,8 по ширине, ×1,7 по высоте), пружина Motion.glass-thumb
+    property <float> press: root.dragging ? 1 : 0;
+    animate press { duration: Motion.glass-thumb; easing: spring(0.4); }
+
+    width: 24px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: Math.round(root.value * 24 - 12);
+
+    // дорожка утолщается при наведении (4 → 6 px); в стекле — 6 px, в покое, с тонкой рамкой
+    track := Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 6px;
+        width: 6px;
+        height: root.height - 12px;
+        border-radius: self.width / 2;
+        background: Glassy.track;
+        border-width: 1px;
+        border-color: Glassy.track-rim;
+        animate width { duration: Motion.hover; }
+    }
+
+    // риска 0 дБ
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: track.y + track.height / 2;
+        width: 12px;
+        height: 1px;
+        background: Palette.outline;
+    }
+
+    // заливка от середины до бегунка
+    Rectangle {
+        x: track.x;
+        width: track.width;
+        y: track.y + track.height * (1 - Math.max(root.shown, 0.5));
+        height: track.height * Math.abs(root.shown - 0.5);
+        background: root.enabled ? Palette.accent : Palette.disabled-fg;
+        animate background, width { duration: Motion.hover; }
+    }
+
+
+    // стекло: белая пилюля 22×12; при нажатии — прозрачная линза (×1,8 по ширине, ×1,7 по высоте)
+    Rectangle {
+        width: 22px * (1 + 0.8 * root.press);
+        height: 12px * (1 + 0.7 * root.press);
+        x: (root.width - self.width) / 2;
+        y: track.y + track.height * (1 - Math.clamp(root.shown, 0, 1)) - self.height / 2;
+        border-radius: self.height / 2;
+        background: root.enabled ? #FFFFFF.with-alpha(1 - (1 - Glassy.lens-alpha * 0.6) * root.press) : Palette.disabled-fg;
+        border-width: 1px;
+        border-color: Glassy.lens-rim.with-alpha(0.12 + Glassy.lens-rim-alpha * root.press);
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.dragging = true;
+                root.drag-value = Math.clamp(1 - (self.mouse-y - track.y) / track.height, 0, 1);
+            }
+            if (event.kind == PointerEventKind.up && root.dragging) {
+                root.dragging = false;
+                root.committed(root.drag-value);
+            }
+            if (event.kind == PointerEventKind.cancel) {
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if (root.dragging) {
+                root.drag-value = Math.clamp(1 - (self.mouse-y - track.y) / track.height, 0, 1);
+            }
+        }
+        double-clicked => { root.committed(0.5); }
+    }
+}
+
+// Чип фильтра 32 px. Ширину задаёт вызывающий.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected: false;
+    // выбор виден и на тёмном стекле панели: акцентная заливка вместо плотной пилюли
+    in property <bool> accent: false;
+    callback clicked();
+    property <bool> filled: root.selected && root.accent;
+
+    height: 32px;
+    border-radius: root.height / 2;
+    // Liquid Glass: выбранный — плотная белая (#404040 в тёмной) пилюля с текстом, не акцентная заливка
+    background: root.filled ? (area.pressed || area.has-hover ? Palette.accent-hover : Palette.accent)
+        : root.selected
+        ? ((area.pressed ? Palette.glass-pressed : (Palette.dark ? #404040 : #FFFFFF)))
+        : (area.pressed ? Palette.glass-pressed
+            : (area.has-hover ? (Glassy.track-lit)
+                : (Glassy.track)));
+    border-width: 1px;
+    border-color: Glassy.track-rim;
+    animate background, border-color { duration: Motion.hover; easing: ease-out-quad; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    Text {
+        // размер явно: с заданным y Slint 1.19 даёт тексту его собственную высоту, и он «всплывает» вверх
+        width: root.width;
+        height: root.height;
+        text: root.text;
+        color: root.filled ? Palette.on-accent : Palette.text;
+        font-size: Type.cap;
+        font-weight: root.selected ? Type.semibold : Type.regular;
+        letter-spacing: Type.track-body;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        // нажатие — текст проседает на 1 px
+        y: area.pressed ? 1px : 0px;
+        animate color { duration: Motion.hover; }
+        animate y { duration: area.pressed ? Motion.press : Motion.spring; easing: area.pressed ? ease-out-quad : spring(0.18); }
+    }
+
+    // фокус с клавиатуры: Enter/Space — как клик; кольцо как у кнопок
+    keys := KeyFocus {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: self.height / 2;
+        border-width: 2px;
+        border-color: Palette.accent;
+        visible: keys.ring;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Переключатель 40×24.
+export component Toggle inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    // подпись для программ чтения экрана (пусто — без подписи)
+    in property <string> label: "";
+    callback toggled(bool);
+
+    width: 40px;
+    height: 24px;
+    border-radius: 12px;
+    // наведение: включённый чуть светлее акцента, выключенный — на ступень темнее
+    // стекло (Liquid Glass, Switch): выключенный трек — Glassy.track с рамкой, включённый — акцент.
+    // Размер 40×24 оставлен прежним: строки настроек выровнены под него (kit: трек 28 px — не применён).
+    background: !root.enabled ? Palette.disabled-bg
+        : (root.checked ? (area.has-hover ? Palette.accent-hover : Palette.accent)
+                        : ((area.has-hover ? Glassy.track-lit : Glassy.track)));
+    animate background { duration: Motion.hover; easing: ease-out-quad; }
+    border-width: root.checked ? 0px : 1px;
+    border-color: Glassy.track-rim;
+    // в пути (переключение): ручка раздувается в линзу и садится с перелётом; см. travel ниже
+    property <float> travel: 0;
+    animate travel { duration: Motion.spring; easing: spring(0.3); }
+    changed checked => {
+        root.travel = 1;
+        travel-timer.running = false;
+        travel-timer.running = true;
+    }
+    travel-timer := Timer {
+        interval: Motion.spring;
+        running: false;
+        triggered => {
+            root.travel = 0;
+            self.running = false;
+        }
+    }
+    animate border-color { duration: Motion.pop; easing: ease-out-quad; }
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-label: root.label;
+
+    // бегунок выезжает пружиной; при нажатии вытягивается в сторону хода (край у старта стоит, x считается от
+    // нужного края), отпускание — пружинкой
+    // стекло: белая ручка; в пути раздувается ×1,55 в прозрачную линзу и возвращается белой с перелётом (spring 0,3)
+    Rectangle {
+        // центр ручки анимируется сам по себе: если анимировать x, зависящий от растущей ширины,
+        // анимация x перезапускается каждый кадр и ручка трогается только после раздувания
+        property <length> center: root.checked ? root.width - 12px : 12px;
+        animate center { duration: Motion.spring; easing: spring(0.3); }
+        width: 18px * (1 + 0.55 * root.travel);
+        height: 18px * (1 + 0.55 * root.travel);
+        // центр ручки стоит на месте: линза растёт в обе стороны
+        x: self.center - self.width / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: self.height / 2;
+        background: #FFFFFF.with-alpha(1 - (1 - Glassy.lens-alpha * 0.6) * Math.clamp(root.travel, 0, 1));
+        border-width: 1px;
+        border-color: Glassy.lens-rim.with-alpha(0.12 + Glassy.lens-rim-alpha * Math.clamp(root.travel, 0, 1));
+    }
+
+
+    function flip() {
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+    }
+
+    // фокус с клавиатуры: Space/Enter переключают; кольцо как у кнопок
+    keys := KeyFocus {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.flip();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: self.height / 2;
+        border-width: 2px;
+        border-color: Palette.accent;
+        visible: keys.ring;
+    }
+
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.flip();
+        }
+    }
+}
+
+// «Бросок» кнопки, открывшей ChoiceMenu: пока меню из неё не вышло, содержимое кнопки проседает вниз.
+// Кнопка узнаёт себя по номеру последнего нажатия: берёт его (take) перед clicked(). Элемент без броска, который
+// открывает меню, тоже зовёт take() — иначе качнётся кнопка, нажатая раньше.
+// Музыка аккаунта сейчас на другом устройстве: плеер показывает его и управляет им (ставит presenter/devices.rs).
+export global OtherDevice {
+    in property <bool> active: false;
+    // имя остаётся, пока плашка гаснет
+    in property <string> name;
+    // этот трек есть и у себя: избранное работает
+    in property <bool> known: false;
+}
+
+export global MenuThrow {
+    in-out property <bool> active: false;
+    in-out property <length> shift;
+    // меню уже вышло из кнопки: её подпись и значок скрыты, пока оно не вернётся
+    in-out property <bool> away: false;
+    in-out property <int> turn: 0;
+    public function take() -> int {
+        self.turn += 1;
+        return self.turn;
+    }
+}
+
+// Поле формы настроек: TextInput в рамке 36 px; secret — маскированный ввод (пароль, ключ).
+export component FormField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> secret: false;
+    callback accepted();
+    // вставить из буфера обмена (кнопка рядом с полем)
+    public function paste() {
+        input.focus();
+        input.paste();
+    }
+
+    height: Layout.control-h;
+    // однострочное поле — капсула (схема Apple)
+    border-radius: root.height / 2;
+    // полупрозрачное: поля стоят на «стекле» окон и диалогов
+    background: Glassy.track;
+    border-width: 1px;
+    border-color: input.has-focus ? Palette.accent : (Glassy.track-rim);
+    animate border-color { duration: Motion.hover; easing: ease-out-quad; }
+    min-width: 120px;
+
+    input := TextInput {
+        x: Layout.space-md;
+        width: root.width - 2 * Layout.space-md;
+        height: root.height;
+        font-size: Type.body;
+        color: Palette.text;
+        vertical-alignment: center;
+        input-type: root.secret ? InputType.password : InputType.text;
+        text <=> root.text;
+        accepted => { root.accepted(); }
+        accessible-role: text-input;
+        accessible-label: root.placeholder;
+    }
+
+    Text {
+        x: Layout.space-md;
+        width: root.width - 2 * Layout.space-md;
+        height: root.height;
+        text: root.placeholder;
+        color: Palette.secondary;
+        font-size: Type.body;
+        vertical-alignment: center;
+        overflow: elide;
+        visible: root.text == "" && !input.has-focus;
+    }
+}
+
+// Размытый фон из обложки (картинку считает Rust, backdrop.rs) с кроссфейдом при смене картинки.
+// Два слоя, нижний A всегда непрозрачен. Новая картинка идёт в B, и B проявляется поверх старой A;
+// следующая — в A под непрозрачным B, и B гаснет, открывая её. Так середина перехода не просвечивает
+// фоном (как было бы при встречном гашении двух слоёв). Кадры рисуются только Motion.backdrop после смены.
+export component BlurBackdrop inherits Rectangle {
+    in property <image> source;
+    in property <bool> shown: false;
+    // Кроссфейд при смене картинки. Без него картинка меняется сразу: кроссфейд на software-рендерере
+    // перерисовывает всю площадь 0,6 с (замер: ~0,55 с CPU на смену трека для трёх панелей).
+    in property <bool> fade: false;
+    // кроссфейд только на видеокарте: на software новая картинка показывается сразу
+    private property <bool> crossfade: root.fade && Motion.gpu;
+    private property <image> img-a: root.source;
+    private property <image> img-b;
+    private property <bool> a-front: true;
+
+    changed source => {
+        if (!root.crossfade) {
+            root.img-a = root.source;
+            root.a-front = true;
+        } else {
+            if (root.a-front) {
+                root.img-b = root.source;
+            } else {
+                root.img-a = root.source;
+            }
+            root.a-front = !root.a-front;
+        }
+    }
+
+    // Без кроссфейда — одна картинка без opacity: элемент с opacity рисуется отдельным слоем
+    // (замер в 2560 px: два слоя на панель стоили ~2 мс кадра).
+    if !root.crossfade : Image {
+        width: 100%;
+        height: 100%;
+        source: root.img-a;
+        image-fit: ImageFit.cover;
+        image-rendering: smooth;
+        visible: root.shown;
+    }
+    if root.crossfade : Image {
+        width: 100%;
+        height: 100%;
+        source: root.img-a;
+        image-fit: ImageFit.cover;
+        image-rendering: smooth;
+        opacity: root.shown ? 1 : 0;
+        animate opacity { duration: Motion.backdrop; easing: ease-out-quad; }
+    }
+    if root.crossfade : Image {
+        width: 100%;
+        height: 100%;
+        source: root.img-b;
+        image-fit: ImageFit.cover;
+        image-rendering: smooth;
+        opacity: root.shown && !root.a-front ? 1 : 0;
+        animate opacity { duration: Motion.backdrop; easing: ease-out-quad; }
+    }
+}
+
+// Запрос обложки: когда плитка постоит на месте 120 мс (как AlbumTile) и после возврата окна (CoverSync).
+export component CoverAsk {
+    in property <int> index;
+    callback ask(int);
+    property <int> epoch: CoverSync.epoch;
+    // однократный таймер: взводится свойством, после срабатывания гаснет
+    property <bool> armed: true;
+    function arm() {
+        root.armed = true;
+        t.restart();
+    }
+    changed epoch => { root.arm(); }
+    changed index => { root.arm(); }
+    t := Timer {
+        interval: 120ms;
+        running: root.armed;
+        triggered => {
+            root.armed = false;
+            root.ask(root.index);
+        }
+    }
+}

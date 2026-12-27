@@ -8,8 +8,8 @@ use core_model::*;
 use providers::covers::CoverStore;
 
 use super::{Core, Msg};
-use crate::online::{
-    ArtistFetch, ReleaseFetch, fetch_albums, fetch_artist, fetch_discography_tracks, fetch_playlists, fetch_release,
+use crate::online::{NetTrack, 
+    ArtistFetch, ReleaseFetch, fetch_albums, fetch_artist, fetch_discography_tracks, fetch_playlists, fetch_release, adapter_playlists, PLAYLIST_SEARCH_LIMIT,
 };
 
 /// Ключ `kv_settings` со списком сохранённых релизов (JSON).
@@ -17,6 +17,7 @@ const SAVED_RELEASES_KEY: &str = "online.saved_releases";
 
 /// Сервис адаптера, через который играются треки каталога Deezer.
 const DEEZER_SERVICE: &str = "deezer";
+const YTMUSIC_SERVICE: &str = "ytmusic";
 
 /// Ответ рабочего потока.
 pub(super) enum OnlineMsg {
@@ -187,6 +188,24 @@ impl Core {
             return self.emit(CoreEvent::Online(event));
         }
         let (http, memo, tx, dir) = (self.online_http.clone(), self.online_memo.clone(), self.self_tx.clone(), self.covers_dir.clone());
+        // Плейлисты ищут ещё и сервисы адаптеров (YouTube…): каждый в своём потоке, ответ — своим событием.
+        if let OnlineCommand::SearchPlaylists { query } = &cmd {
+            for (adapter_id, service, adapter) in self.adapters.playlist_search_targets() {
+                let (http, memo, tx, dir, query) = (http.clone(), memo.clone(), tx.clone(), dir.clone(), query.clone());
+                let spawned = thread::Builder::new().name("adapter-playlists".into()).spawn(move || {
+                    let found = adapter.search_playlists(&service, &query, PLAYLIST_SEARCH_LIMIT as usize).unwrap_or_else(|e| {
+                        log::info!("поиск плейлистов {service}: {e}");
+                        Vec::new()
+                    });
+                    let store = CoverStore::new(&dir).ok();
+                    let playlists = adapter_playlists(&http, store.as_ref(), &memo, &adapter_id, &service, found);
+                    let _ = tx.send(Msg::Online(OnlineMsg::Playlists { query, playlists }));
+                });
+                if let Err(e) = spawned {
+                    log::warn!("поток поиска плейлистов не запущен: {e}");
+                }
+            }
+        }
         let spawned = thread::Builder::new().name("online-artist".into()).spawn(move || {
             let store = CoverStore::new(&dir).ok();
             let msg = match cmd {
@@ -233,10 +252,27 @@ impl Core {
 
     /// Провайдер треков каталога: сервис `deezer` адаптера, если он установлен.
     pub(super) fn deezer_provider(&self) -> (ProviderId, String, bool) {
-        match self.remote.adapter_service(DEEZER_SERVICE) {
+        self.catalog_provider(DEEZER_SERVICE, "Deezer")
+    }
+
+    /// Провайдер треков радио песни: сервис `ytmusic` того же адаптера.
+    pub(super) fn ytmusic_provider(&self) -> (ProviderId, String, bool) {
+        self.catalog_provider(YTMUSIC_SERVICE, "YouTube Music")
+    }
+
+    /// Через кого играет трек каталога.
+    pub(super) fn net_provider(&self, t: &NetTrack) -> (ProviderId, String, bool) {
+        match t {
+            NetTrack::Deezer(_) => self.deezer_provider(),
+            NetTrack::YtMusic(_) => self.ytmusic_provider(),
+        }
+    }
+
+    fn catalog_provider(&self, service: &str, title: &str) -> (ProviderId, String, bool) {
+        match self.remote.adapter_service(service) {
             Some((pid, name)) => (pid, name, true),
             // Без адаптера строки всё равно показываем, но слушать их нельзя (UI выключает кнопки).
-            None => (adapter_provider_id("zerodb-ytdlp", DEEZER_SERVICE), "Deezer".to_owned(), false),
+            None => (adapter_provider_id("zerodb-ytdlp", service), title.to_owned(), false),
         }
     }
 

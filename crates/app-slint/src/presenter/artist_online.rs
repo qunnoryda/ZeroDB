@@ -167,8 +167,6 @@ impl Presenter {
     pub(super) fn on_online_event(&mut self, ui: &AppWindow, e: OnlineEvent) {
         match e {
             OnlineEvent::Artist(a) => {
-                // исполнитель текущего трека — для блока «Об исполнителе» на панели «Сейчас играет»
-                self.now_artist_online(ui, &a);
                 if a.query != self.online_artist.query {
                     return;
                 }
@@ -321,11 +319,9 @@ impl Presenter {
     pub(super) fn open_release(&mut self, release: OnlineRelease, artist: String) {
         let Some(ui) = self.ui() else { return };
         let album = OnlineAlbum { release: release.clone(), artist: artist.clone() };
-        self.sidebar_touch_release(&album);
         self.albums_online.current = Some(album);
         self.sync_album_saved(&ui);
         self.open_album = None;
-        self.pin_revision_changed();
         self.online_artist.release_tracks = Some(Vec::new());
         self.online_artist.pending_release = Some(release.id);
         self.fill_online_album_header(&ui, &release, &artist);
@@ -379,7 +375,6 @@ impl Presenter {
         self.online_artist.release_tracks = None;
         self.online_artist.pending_release = None;
         self.albums_online.current = None;
-        self.pin_revision_changed();
         if let Some(ui) = self.ui() {
             self.sync_album_saved(&ui);
         }

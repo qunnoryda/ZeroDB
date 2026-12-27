@@ -38,14 +38,14 @@ pub(crate) fn parse(content: &str, base_dir: Option<&Path>) -> Result<ParsedPlay
         match event {
             Event::Eof => break,
             Event::Start(e) => {
-                stack.push(String::from_utf8_lossy(e.local_name().as_ref()).into_owned());
+                stack.push(e.local_name().as_ref().to_owned());
                 buf.clear();
                 if stack.len() == 3 && stack[2] == "track" {
                     track = Some(TrackAcc::default());
                 }
             }
             Event::End(e) => {
-                let local = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                let local = e.local_name().as_ref().to_owned();
                 let depth = stack.len();
                 let value = buf.trim().to_string();
                 buf.clear();
@@ -61,7 +61,10 @@ pub(crate) fn parse(content: &str, base_dir: Option<&Path>) -> Result<ParsedPlay
                             "creator" => acc.artist = non_empty(&value),
                             "album" => acc.album = non_empty(&value),
                             "duration" => acc.duration_ms = value.parse().ok(),
-                            "identifier" => acc.isrc = isrc_from_identifier(&value),
+                            // Берём первый ISRC: последующие <identifier> (например, ссылки) не затирают его.
+                            "identifier" if acc.isrc.is_none() => {
+                                acc.isrc = isrc_from_identifier(&value)
+                            }
                             _ => {}
                         }
                     }
@@ -78,15 +81,11 @@ pub(crate) fn parse(content: &str, base_dir: Option<&Path>) -> Result<ParsedPlay
                 stack.pop();
             }
             Event::Text(t) => {
-                let text = t
-                    .decode()
-                    .map_err(|e| ParseError::Malformed(e.to_string()))?;
-                buf.push_str(&text);
+                buf.push_str(&t);
             }
             Event::GeneralRef(r) => {
                 let raw = r.into_inner();
-                let reference = String::from_utf8_lossy(&raw);
-                let reference: &str = &reference;
+                let reference: &str = &raw;
                 match resolve_reference(reference) {
                     Some(ch) => buf.push_str(&ch),
                     None => {
@@ -97,7 +96,7 @@ pub(crate) fn parse(content: &str, base_dir: Option<&Path>) -> Result<ParsedPlay
                 }
             }
             Event::CData(c) => {
-                buf.push_str(&String::from_utf8_lossy(&c.into_inner()));
+                buf.push_str(&c.into_inner());
             }
             _ => {}
         }

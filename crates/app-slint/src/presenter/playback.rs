@@ -24,6 +24,8 @@ pub(super) struct PlaybackExtras {
     sleep: Option<(SleepTimer, Instant)>,
     /// Когда пришёл последний снимок воспроизведения (для текущей позиции между снимками).
     playback_at: Option<Instant>,
+    /// Последняя показанная в UI скорость воспроизведения.
+    last_speed: Option<f32>,
 }
 
 /// «1×», «1,25×», «0,5×».
@@ -47,24 +49,32 @@ fn countdown(ms: u64) -> String {
 impl Presenter {
     /// Скорость и таймер сна из снимка воспроизведения.
     pub(super) fn show_playback_extras(&mut self, ui: &AppWindow, p: &PlaybackSnapshot) {
-        ui.set_speed(p.speed);
-        ui.set_speed_label(speed_label(p.speed).into());
-        ui.set_speed_index(speed_index(p.speed));
+        if self.extras.last_speed != Some(p.speed) {
+            self.extras.last_speed = Some(p.speed);
+            ui.set_speed(p.speed);
+            ui.set_speed_label(speed_label(p.speed).into());
+            ui.set_speed_index(speed_index(p.speed));
+        }
         self.extras.sleep = p.sleep_timer.map(|t| (t, Instant::now()));
         self.extras.playback_at = Some(Instant::now());
         self.show_sleep_text(ui);
     }
 
     fn show_sleep_text(&self, ui: &AppWindow) {
-        let text = match self.extras.sleep {
+        let active = self.extras.sleep.is_some();
+        let text: SharedString = match self.extras.sleep {
             Some((SleepTimer::At { remaining_ms }, at)) => {
-                countdown(remaining_ms.saturating_sub(at.elapsed().as_millis() as u64))
+                countdown(remaining_ms.saturating_sub(at.elapsed().as_millis() as u64)).into()
             }
-            Some((SleepTimer::EndOfTrack, _)) => tr("после трека"),
-            None => String::new(),
+            Some((SleepTimer::EndOfTrack, _)) => tr("после трека").into(),
+            None => SharedString::new(),
         };
-        ui.set_sleep_active(self.extras.sleep.is_some());
-        ui.set_sleep_text(text.into());
+        if ui.get_sleep_active() != active {
+            ui.set_sleep_active(active);
+        }
+        if ui.get_sleep_text() != text {
+            ui.set_sleep_text(text);
+        }
     }
 
     /// Раз в секунду: обратный отсчёт таймера сна и позиция в системном окне Windows.
@@ -107,6 +117,10 @@ impl Presenter {
             _ => None,
         };
         self.core.send(UiCommand::SetSleepTimer { timer });
+    }
+
+    pub fn resume_playback_changed(&self, enabled: bool) {
+        self.core.send(UiCommand::SetResumePlayback { enabled });
     }
 
     pub fn crossfade_changed(&self, seconds: i32) {

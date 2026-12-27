@@ -83,7 +83,8 @@ pub struct MatchPoolEntry {
 }
 
 /// Колонки строки плейлиста: `id, name, source_kind, import_format, updated_at, track_count,
-/// duration_ms, doubtful, not_found, cover_key`. Агрегаты считаются одним GROUP BY по плейлистам.
+/// duration_ms, doubtful, not_found, cover_key, preview`. Просмотр — плейлист без `uid` (его не
+/// трогает синхронизация). Агрегаты считаются одним GROUP BY по плейлистам.
 fn playlist_row_sql() -> String {
     format!(
         "SELECT p.id, p.name, p.source_kind, p.import_format, p.updated_at,
@@ -91,7 +92,8 @@ fn playlist_row_sql() -> String {
                 COALESCE(agg.doubtful, 0), COALESCE(agg.not_found, 0),
                 (SELECT r.cover_key FROM playlist_items pi JOIN recordings r ON r.id = pi.recording_id
                  WHERE pi.playlist_id = p.id AND r.cover_key IS NOT NULL
-                 ORDER BY pi.position LIMIT 1)
+                 ORDER BY pi.position LIMIT 1),
+                p.uid IS NULL
          FROM playlists p
          LEFT JOIN (
              SELECT pi.playlist_id AS pid,
@@ -165,6 +167,7 @@ fn row_to_playlist(r: &rusqlite::Row<'_>) -> rusqlite::Result<PlaylistRow> {
         doubtful_count: u32::try_from(r.get::<_, i64>(7)?).unwrap_or(u32::MAX),
         not_found_count: u32::try_from(r.get::<_, i64>(8)?).unwrap_or(u32::MAX),
         cover_key: cover.map(CoverKey),
+        preview: r.get(10)?,
     })
 }
 
@@ -177,11 +180,12 @@ fn row_to_track_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PlaylistTrackRow>
     let status: Option<String> = r.get(11)?;
     let badge = match (candidate, provider.as_deref()) {
         (None, _) => AvailabilityBadge::MetadataOnly,
-        (Some(_), Some("local")) => AvailabilityBadge::LocalReady,
+        // Файл, открытый из Проводника (`opened`), лежит на диске и не сетевой.
+        (Some(_), Some("local" | "opened")) => AvailabilityBadge::LocalReady,
         (Some(_), _) => AvailabilityBadge::Downloadable,
     };
     let source = match provider.as_deref() {
-        Some("local") | None => None,
+        Some("local") | Some("opened") | None => None,
         Some(_) => provider_name,
     };
     Ok(PlaylistTrackRow {
@@ -294,6 +298,56 @@ impl Db {
         Ok(PlaylistId(self.conn.last_insert_rowid()))
     }
 
+    /// Плейлист-просмотр: как обычный, но без `uid` — его нет в `list_playlists` и в синхронизации.
+    pub fn create_preview_playlist(
+        &self,
+        name: &str,
+        kind: PlaylistKind,
+        format: Option<PlaylistImportFormat>,
+    ) -> Result<PlaylistId> {
+        let id = self.create_playlist(name, kind, format)?;
+        self.conn.execute("UPDATE playlists SET uid = NULL WHERE id = ?1", params![id.0])?;
+        Ok(id)
+    }
+
+    /// «Добавить в фонотеку»: просмотр становится обычным плейлистом (получает `uid`; строки
+    /// помечаются изменёнными, чтобы синхронизация отправила их вместе с ним). `false` — это не просмотр.
+    pub fn keep_preview_playlist(&mut self, id: PlaylistId) -> Result<bool> {
+        let now = now_ms();
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE playlists SET uid = lower(hex(randomblob(16))), updated_at = ?2 WHERE id = ?1 AND uid IS NULL",
+            params![id.0, now],
+        )?;
+        if n > 0 {
+            tx.execute("UPDATE playlist_items SET updated_at = ?2 WHERE playlist_id = ?1", params![id.0, now])?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    /// Удаляет просмотр (без меток удаления для синхронизации). `false` — это не просмотр.
+    pub fn delete_preview_playlist(&mut self, id: PlaylistId) -> Result<bool> {
+        let is_preview: bool = self
+            .conn
+            .query_row("SELECT uid IS NULL FROM playlists WHERE id = ?1", params![id.0], |r| r.get(0))
+            .optional()?
+            .unwrap_or(false);
+        if !is_preview {
+            return Ok(false);
+        }
+        self.conn.execute("UPDATE playlist_items SET uid = NULL WHERE playlist_id = ?1", params![id.0])?;
+        self.delete_playlist(id)?;
+        Ok(true)
+    }
+
+    /// Все просмотры, оставшиеся с прошлого запуска.
+    pub fn preview_playlist_ids(&self) -> Result<Vec<PlaylistId>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM playlists WHERE uid IS NULL")?;
+        let ids = stmt.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(ids.into_iter().map(PlaylistId).collect())
+    }
+
     pub fn rename_playlist(&self, id: PlaylistId, name: &str) -> Result<()> {
         let n = self.conn.execute(
             "UPDATE playlists SET name = ?2, updated_at = ?3 WHERE id = ?1",
@@ -336,9 +390,9 @@ impl Db {
         Ok(())
     }
 
-    /// Все плейлисты, сначала недавно изменённые.
+    /// Все плейлисты фонотеки (без просмотров), сначала недавно изменённые.
     pub fn list_playlists(&self) -> Result<Vec<PlaylistRow>> {
-        let sql = format!("{} ORDER BY p.updated_at DESC, p.id DESC", playlist_row_sql());
+        let sql = format!("{} WHERE p.uid IS NOT NULL ORDER BY p.updated_at DESC, p.id DESC", playlist_row_sql());
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], row_to_playlist)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -398,13 +452,33 @@ impl Db {
 
     /// Добавляет строки в конец одной транзакцией. Возвращает их идентификаторы по порядку.
     pub fn add_playlist_items(&mut self, id: PlaylistId, items: &[NewPlaylistItem]) -> Result<Vec<PlaylistItemId>> {
+        self.insert_playlist_items(id, items, false)
+    }
+
+    /// Добавляет строки в начало (порядок `items` сохраняется), прежние сдвигаются вниз.
+    pub fn add_playlist_items_front(&mut self, id: PlaylistId, items: &[NewPlaylistItem]) -> Result<Vec<PlaylistItemId>> {
+        self.insert_playlist_items(id, items, true)
+    }
+
+    fn insert_playlist_items(&mut self, id: PlaylistId, items: &[NewPlaylistItem], front: bool) -> Result<Vec<PlaylistItemId>> {
         let now = now_ms();
         let tx = self.conn.transaction()?;
-        let mut position: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_items WHERE playlist_id = ?1",
-            params![id.0],
-            |r| r.get(0),
-        )?;
+        let mut position: i64 = if front {
+            if !items.is_empty() {
+                renumber(&tx, id)?;
+                tx.execute(
+                    "UPDATE playlist_items SET position = position + ?2 WHERE playlist_id = ?1",
+                    params![id.0, items.len() as i64],
+                )?;
+            }
+            0
+        } else {
+            tx.query_row(
+                "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_items WHERE playlist_id = ?1",
+                params![id.0],
+                |r| r.get(0),
+            )?
+        };
         let mut out = Vec::with_capacity(items.len());
         {
             let mut stmt = tx.prepare_cached(

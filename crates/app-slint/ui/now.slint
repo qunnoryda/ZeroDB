@@ -1,0 +1,1019 @@
+// Экран «Сейчас играет».
+
+
+// ---------- 5: Сейчас играет (полноэкранный: без верхней панели и плеера; очередь — поверх справа)
+// Широкое окно (ширина ≥ 900 и шире высоты): обложка и сведения слева, текст песни справа на всю высоту.
+// Узкое окно: вертикально; обложка уменьшается, чтобы под текстом оставалось ≥ 4 строк.
+
+// блок сведений: название (в широком режиме — до 2 строк), исполнитель, бейдж
+import { BlurBackdrop, Cover, IconButton, LyricsActions, OtherDevice, Slider } from "base.slint";
+import { WindowDragArea } from "glass.slint";
+import { Icons } from "icons.slint";
+import { LyricsPane } from "lyrics.slint";
+import { VolumePopButton } from "popups.slint";
+import { PlayButton } from "shell.slint";
+import { Fmt, Fonts, Glassy, Layout, Motion, NowFlight, Palette, Type } from "theme.slint";
+import { DislikeButton, WaveActions } from "wave.slint";
+export component NowTrackInfo inherits VerticalLayout {
+    // бейдж источника текущего трека: «Локально», «Jamendo», «Audius»…
+    in property <string> source: "Локально";
+    // формат и битрейт текущего трека («FLAC · 44,1 кГц»); пусто — строка скрыта
+    in property <string> format;
+    in property <bool> wide: false;
+    in property <bool> has-track: false;
+    in property <string> title;
+    in property <string> artist;
+    callback open-artist(string);
+    // смена трека (ставит экран): блок мгновенно уезжает за край со стороны нового трека и возвращается
+    in property <bool> swapping: false;
+    property <length> swap-x: root.swapping ? Motion.track-dir * Motion.slide-offset * 2 : 0px;
+    // строка источника и формат видны (при бездействии на большом экране — скрыты)
+    in property <bool> details-shown: true;
+
+    // название в обёртке: Text внутри layout не двигается по x, поэтому сдвигается его обёртка-потомок
+    Rectangle {
+        height: root.wide ? 92px : 40px;
+        Text {
+            x: root.swap-x;
+            width: parent.width;
+            height: parent.height;
+            text: root.title;
+            font-family: Fonts.meta;
+            color: root.has-track ? Palette.text : Palette.secondary;
+            font-size: Type.h1;
+            font-weight: Type.semibold;
+            letter-spacing: Type.track-display;
+            horizontal-alignment: center;
+            vertical-alignment: root.wide ? bottom : center;
+            wrap: root.wide ? word-wrap : no-wrap;
+            overflow: elide;
+            opacity: (Motion.entering || root.swapping) ? 0 : 1;
+            animate opacity {
+                delay: Motion.entering ? 0ms : Motion.stagger(1);
+                duration: (Motion.entering || root.swapping) ? 0ms : Motion.enter;
+                easing: ease-out-quint;
+            }
+            animate x { duration: root.swapping ? 0ms : Motion.enter; easing: spring(0); }
+        }
+    }
+
+    Rectangle { height: 4px; }
+
+    // исполнитель — ссылка на его страницу (если трек с исполнителем)
+    Rectangle {
+        height: 24px;
+        Text {
+            x: root.swap-x;
+            width: parent.width;
+            height: parent.height;
+            text: root.artist;
+            font-family: Fonts.meta;
+            color: Palette.secondary;
+            font-size: Type.h3;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            opacity: (Motion.entering || root.swapping) ? 0 : 1;
+            animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: (Motion.entering || root.swapping) ? 0ms : Motion.enter; easing: ease-out-quint; }
+            animate x { duration: root.swapping ? 0ms : Motion.enter; easing: spring(0); }
+        }
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            enabled: root.has-track && root.artist != "";
+            mouse-cursor: pointer;
+            clicked => { root.open-artist(root.artist); }
+        }
+    }
+
+    Rectangle { height: Layout.space-sm; }
+
+    // строка источника и формат: при бездействии уезжают вниз за край (клип); место в вёрстке сохраняется,
+    // чтобы обложка не прыгала
+    Rectangle {
+        height: 22px;
+        clip: true;
+        HorizontalLayout {
+            y: root.details-shown ? 0px : 40px;
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            animate y { duration: Motion.enter; easing: spring(0); }
+            if root.has-track && root.source != "" : Text {
+                text: root.source == "Локально" ? @tr("Локально") : root.source == "Офлайн" ? @tr("Офлайн") : root.source;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    if root.has-track && root.format != "" : Rectangle {
+        height: 20px;
+        clip: true;
+        Text {
+            y: root.details-shown ? 4px : 40px;
+            width: parent.width;
+            height: 16px;
+            text: root.format;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            animate y { duration: Motion.enter; easing: spring(0); }
+        }
+    }
+}
+
+// обложка «Сейчас играет»: тень под ней мягко растёт при наведении; при смене трека въезжает со стороны нового
+export component NowCover inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-image: false;
+    in property <bool> swapping: false;
+    // играет ли трек: на паузе внутренние слои чуть уменьшаются к центру (как в Apple Music)
+    in property <bool> playing: true;
+    // масштаб внутренних слоёв (сам NowCover в раскладке не меняется, место для полёта — прежнее)
+    property <float> k: root.playing ? 1 : Motion.pause-scale;
+    // сжатие/рост от центра: одно анимируемое число; ширина и высота ниже считаются из него
+    // (без своих animate width/height и без анимации x — иначе x догоняет движущуюся цель)
+    property <float> kk: root.k;
+    animate kk { duration: Motion.breathe; easing: spring(0); }
+    // место обложки в окне: туда прилетает обложка из нижней панели (полёт NowFlight)
+    callback placed(length, length, length);
+    property <Point> at: self.absolute-position;
+    init => { root.placed(self.absolute-position.x, self.absolute-position.y, self.width); }
+    changed at => { root.placed(self.absolute-position.x, self.absolute-position.y, self.width); }
+    changed width => { root.placed(self.absolute-position.x, self.absolute-position.y, self.width); }
+    property <length> swap-x: root.swapping ? Motion.track-dir * Motion.slide-offset * 2 : 0px;
+    // сдвиг при смене трека — отдельным числом, складывается с центрированием
+    property <length> sx: root.swap-x;
+    animate sx { duration: root.swapping ? 0ms : Motion.enter; easing: spring(0); }
+
+    // подложка той же формы, что и обложка: даёт тень (сама обложка её полностью закрывает)
+    Rectangle {
+        width: root.width * root.kk;
+        height: root.height * root.kk;
+        x: root.sx + (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Palette.pressed;
+        // радиус как у скругления в пикселях обложки (+1 px — подложка не выглядывает по дуге)
+        border-radius: self.width / 16 + 1px;
+        // тень крупной обложки «Сейчас играет» (правило 3); размытие постоянно, чтобы не пересчитывать на CPU
+        drop-shadow-color: Palette.cover-shadow;
+        drop-shadow-blur: 30px;
+        drop-shadow-offset-x: 3px;
+        drop-shadow-offset-y: area.has-hover ? 7px : 5px;
+        opacity: (Motion.entering || root.swapping) ? 0 : 1;
+        animate opacity { duration: (Motion.entering || root.swapping) ? 0ms : Motion.enter; easing: ease-out-quint; }
+        animate drop-shadow-offset-y { duration: Motion.hover; easing: ease-out-quad; }
+    }
+    Cover {
+        width: root.width * root.kk;
+        height: root.height * root.kk;
+        x: root.sx + (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        source: root.source;
+        has-image: root.has-image;
+        // скругление уже в пикселях обложки (artwork::rounded, сторона / 16): на размытом фоне
+        // маска цветом канваса давала тёмные уголки
+        radius: self.width / 16;
+        icon-size: 96px;
+        opacity: (Motion.entering || root.swapping) ? 0 : 1;
+        animate opacity { duration: (Motion.entering || root.swapping) ? 0ms : Motion.enter; easing: ease-out-quint; }
+    }
+    // только для наведения: без обработчиков, клики не перехватывает
+    area := TouchArea {
+        width: parent.width;
+        height: parent.height;
+    }
+}
+
+// Перемотка и ряд управления экрана «Сейчас играет». В широком режиме — под обложкой в левой колонке,
+// по краям ряда громкость, текст песни и полноэкранный режим (side); в узком — внизу экрана, как раньше.
+export component NowControls inherits VerticalLayout {
+    in property <bool> has-track: false;
+    in property <bool> is-playing: false;
+    in property <int> position-ms: 0;
+    in property <int> duration-ms: 0;
+    in property <bool> shuffle: false;
+    in property <int> repeat-mode: 0;
+    in property <float> volume: 0.8;
+    in property <bool> muted: false;
+    in property <bool> fullscreen: false;
+    // громкость, текст песни и полноэкранный режим по краям ряда
+    in property <bool> side: false;
+    in property <bool> lyrics-open: false;
+    callback toggle-lyrics();
+    callback toggle-play();
+    callback next();
+    callback previous();
+    callback seek(int);
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback set-volume(float);
+    callback toggle-mute();
+    callback request-fullscreen(bool);
+    property <float> progress: root.duration-ms > 0 ? (root.position-ms / 1.0) / root.duration-ms : 0;
+    spacing: Layout.space-sm;
+
+        // перемотка на всю ширину: время · слайдер · время
+        HorizontalLayout {
+            height: 20px;
+            spacing: Layout.space-xs;
+            Text {
+                min-width: 44px;
+                max-width: 44px;
+                text: Fmt.time(root.position-ms);
+                color: Palette.secondary;
+                font-size: Type.cap;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                // перемотка проявляется лесенкой при открытии экрана
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(3); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+            }
+            Slider {
+                horizontal-stretch: 1;
+                value: root.progress;
+                enabled: root.has-track && root.duration-ms > 0;
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                committed(v) => { root.seek(Math.round(v * root.duration-ms)); }
+            }
+            Text {
+                min-width: 44px;
+                max-width: 44px;
+                text: Fmt.time(root.duration-ms);
+                color: Palette.secondary;
+                font-size: Type.cap;
+                vertical-alignment: center;
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(5); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+            }
+        }
+
+        // ряд управления: громкость · перемешать · назад · Play 56 · вперёд · повтор · текст · полный экран.
+        // Места считаются от ширины, без раскладки: Play — ровно по центру, хотя справа кнопок больше
+        row := Rectangle {
+            height: 56px;
+            property <length> bs: root.side && self.width < 440px ? 36px : 44px;
+            property <length> edge: root.side ? 2 * self.bs : 0px;
+            property <length> gap: Math.clamp((self.width - 2 * self.edge - 4 * self.bs - 56px) / 4, 2px, Layout.space-md);
+            property <length> x0: (self.width - 4 * self.bs - 56px - 4 * self.gap) / 2;
+            property <length> by: (self.height - self.bs) / 2;
+            IconButton {
+                x: row.x0;
+                y: row.by;
+                icon: Icons.shuffle;
+                size: row.bs;
+                still: true;
+                icon-size: 24px;
+                active: root.shuffle;
+                enabled: root.has-track && !OtherDevice.active;
+                label: @tr("Перемешать");
+                base: transparent;
+                clicked => { root.toggle-shuffle(); }
+            }
+            IconButton {
+                x: row.x0 + row.bs + row.gap;
+                y: row.by;
+                icon: Icons.skip-back;
+                size: row.bs;
+                still: true;
+                icon-size: 24px;
+                enabled: root.has-track;
+                label: @tr("Предыдущий трек");
+                base: transparent;
+                press-dx: -3px;
+                clicked => { root.previous(); }
+            }
+            PlayButton {
+                x: row.x0 + 2 * (row.bs + row.gap);
+                y: 0;
+                size: 56px;
+                still: true;
+                icon-size: 24px;
+                playing: root.is-playing;
+                enabled: root.has-track;
+                clicked => { root.toggle-play(); }
+            }
+            IconButton {
+                x: row.x0 + 2 * (row.bs + row.gap) + 56px + row.gap;
+                y: row.by;
+                icon: Icons.skip-forward;
+                size: row.bs;
+                still: true;
+                icon-size: 24px;
+                enabled: root.has-track;
+                label: @tr("Следующий трек");
+                base: transparent;
+                press-dx: 3px;
+                clicked => { root.next(); }
+            }
+            IconButton {
+                x: row.x0 + 3 * (row.bs + row.gap) + 56px + row.gap;
+                y: row.by;
+                icon: root.repeat-mode == 2 ? Icons.repeat-1 : Icons.repeat;
+                size: row.bs;
+                still: true;
+                icon-size: 24px;
+                active: root.repeat-mode != 0;
+                enabled: root.has-track && !OtherDevice.active;
+                label: @tr("Повтор");
+                base: transparent;
+                clicked => { root.cycle-repeat(); }
+            }
+            if root.side : IconButton {
+                x: row.width - 2 * row.bs;
+                y: row.by;
+                size: row.bs;
+                icon-size: 24px;
+                icon: Icons.mic;
+                active: root.lyrics-open;
+                label: root.lyrics-open ? @tr("Скрыть текст песни") : @tr("Показать текст песни");
+                base: transparent;
+                clicked => { root.toggle-lyrics(); }
+            }
+            if root.side : IconButton {
+                x: row.width - row.bs;
+                y: row.by;
+                size: row.bs;
+                icon-size: 24px;
+                icon: root.fullscreen ? Icons.minimize : Icons.maximize;
+                active: root.fullscreen;
+                label: root.fullscreen ? @tr("Выйти из полноэкранного режима") : @tr("Полноэкранный режим");
+                base: transparent;
+                clicked => { root.request-fullscreen(!root.fullscreen); }
+            }
+            // свободное место рядом с громкостью (справа по краю две кнопки, слева одна)
+            if root.side && WaveActions.can-dislike : DislikeButton {
+                x: row.bs;
+                y: row.by;
+                size: row.bs;
+                icon-size: 24px;
+            }
+            // последней: раскрытая полоса ложится поверх кнопок (вправо; вверх она закрыла бы перемотку)
+            if root.side : VolumePopButton {
+                open-right: true;
+                x: 0;
+                y: (row.height + self.size) / 2 - self.height;
+                size: row.bs;
+                icon-size: 24px;
+                base: transparent;
+                volume: root.volume;
+                muted: root.muted;
+                set-volume(v) => { root.set-volume(v); }
+                toggle-mute => { root.toggle-mute(); }
+            }
+        }
+}
+
+export component NowPlayingScreen inherits Rectangle {
+    in property <bool> has-track: false;
+    in property <bool> is-playing: false;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> source: "Локально";
+    in property <string> format;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    // размытая обложка во весь фон (маленькая картинка, растягивается со сглаживанием)
+    in property <image> backdrop;
+    in property <bool> has-backdrop: false;
+    in property <int> position-ms: 0;
+    in property <int> duration-ms: 0;
+    in property <bool> shuffle: false;
+    in property <int> repeat-mode: 0;
+    // текст песни: state 0 пусто, 1 синхронно, 2 обычный, 3 инструментал, 4 не найден
+    in property <int> lyrics-state: 0;
+    in property <[string]> lyrics-lines;
+    // картинки строк текста (lyrics_blur.rs) — для LyricsPane
+    in property <[image]> lyrics-pic-sharp;
+    in property <[image]> lyrics-pic-b1;
+    in property <[image]> lyrics-pic-b2;
+    in property <[image]> lyrics-pic-b3;
+    // плотности картинок (пикселей на логический px при базовом размере): чёткая, b1, b2, b3
+    in property <[float]> lyrics-pic-density;
+    in property <int> lyrics-index: -1;
+    // музыка играет и окно видно: текст следит за песней
+    in property <bool> lyrics-ticking: false;
+    in property <string> lyrics-plain;
+    in property <string> lyrics-caption;
+    // меню «…»: запись (-1 — нет), сетевые метаданные
+    in property <float> volume: 0.8;
+    in property <bool> muted: false;
+    callback set-volume(float);
+    callback toggle-mute();
+    // полноэкранный режим окна (состояние ведёт окно); запрос на смену — через коллбэк
+    in property <bool> fullscreen: false;
+    callback request-fullscreen(bool);
+    // окно без рамки («Liquid Glass»): его тащат за заголовок экрана
+    callback window-drag();
+    callback window-toggle-maximize();
+    // место справа под кнопки окна
+    property <length> buttons-w: Glassy.window-buttons ? Glassy.window-buttons-w : 0px;
+    // текст песни: скрыт — обложка и сведения уезжают в центр; состояние хранит окно
+    in-out property <bool> lyrics-open: true;
+    // доля показа текста 0..1. Анимируется она, а не x/y: они зависят от размера окна, и при его смене
+    // спрятанный текст проезжал бы через экран
+    property <float> lyrics-t: root.lyrics-open ? 1 : 0;
+    animate lyrics-t { duration: Motion.expand; easing: spring(0); }
+    // счётчик нажатий клавиш (окно): каждое нажатие будит панель
+    in property <int> activity-tick: 0;
+    // экран начал уход: окно сразу показывает страницу под ним (она проступает сквозь уходящий фон)
+    callback closing();
+    callback collapse();
+    // экран снова открыт (окно): если он ещё уходит, уход отменяется (reopen), а экран остаётся на месте
+    in property <bool> is-open: true;
+    callback reopened();
+    changed is-open => {
+        if (root.is-open && root.leaving) {
+            root.reopen();
+        }
+    }
+    // счётчик: внешний запрос закрыть через leave() (Esc из окна), чтобы закрытие шло с полётом
+    in property <int> close-tick: 0;
+    changed close-tick => { root.leave(); }
+    callback toggle-play();
+    callback next();
+    callback previous();
+    callback seek(int);
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback open-artist(string);
+
+    property <bool> wide: root.width >= 900px && root.width > root.height;
+    // средняя область: между верхней панелью и нижним блоком (перемотка 20 + транспорт 56 + отступы 12+12+32);
+    // в широком режиме нижнего блока нет — управление под обложкой, средняя область до низа экрана
+    property <length> mid-h: root.height - Layout.topbar-h - (root.wide ? 2 * Layout.space-md : 132px);
+    property <length> mid-w: root.width - Layout.page-pad * 2;
+    // дополнительная высота строки формата/битрейта под источником (4 + 16 px)
+    property <length> format-h: (root.has-track && root.format != "") ? 20px : 0px;
+    // широкий режим: левая колонка 40% ширины (не уже 360 px): обложка, сведения и управление; текст — вся правая часть
+    property <length> left-w: Math.max(360px, root.mid-w * 0.4);
+    // блок управления под сведениями: отступ 24 + перемотка 20 + 12 + ряд 56
+    property <length> controls-h: 112px;
+    // обложка — сколько позволяют ширина колонки и высота за вычетом сведений и управления. Сведения
+    // в широком режиме: название 92 (до двух строк) + 4 + исполнитель 24 + бейдж с отступами ~46 = 166 px
+    // (плюс строка формата); запас 16 px — чтобы ряд кнопок не обрезался внизу
+    property <length> info-wide-h: 182px;
+    property <length> cover-wide: Math.max(160px, Math.min(760px, Math.min(root.mid-h - root.info-wide-h - root.format-h - root.controls-h - Layout.space-md, root.left-w - 2 * Layout.space-md)));
+    // узкий режим: под обложкой остаётся минимум 4 строки текста (160 px) плюс сведения, отступы и подпись
+    property <length> cover-narrow: Math.max(160px, Math.min(400px, Math.min(root.mid-h - 314px - root.format-h, root.mid-w)));
+    property <length> cover-px: root.wide ? root.cover-wide : root.cover-narrow;
+    // узкий режим: высота блока «обложка + сведения» (название 40, исполнитель 24, значок 22, отступы 40, формат)
+    property <length> narrow-head-h: root.cover-px + 16px + 102px + root.format-h;
+    property <float> progress: root.duration-ms > 0 ? (root.position-ms / 1.0) / root.duration-ms : 0;
+
+    // строка текста — по позиции: в паузе (перемотка) только отсюда, при игре ещё и по таймеру LyricsPane
+    changed position-ms => {
+        if (root.lyrics-state == 1 && root.lyrics-open) {
+            LyricsActions.tick();
+        }
+    }
+    // текст открыли или он загрузился в паузе: строка должна встать на место сразу, не ждать тика позиции
+    changed lyrics-open => {
+        if (root.lyrics-state == 1 && root.lyrics-open) {
+            LyricsActions.tick();
+        }
+    }
+    changed lyrics-state => {
+        if (root.lyrics-state == 1 && root.lyrics-open) {
+            LyricsActions.tick();
+        }
+    }
+    init => {
+        if (root.lyrics-state == 1 && root.lyrics-open) {
+            LyricsActions.tick();
+        }
+        root.wake-up();
+    }
+
+    // смена трека: обложка и сведения мгновенно уезжают со стороны нового трека и возвращаются (одноразовый таймер)
+    property <bool> swapping: false;
+    changed title => {
+        root.swapping = true;
+        swap-timer.running = true;
+    }
+    swap-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.swapping = false;
+        }
+    }
+
+    // при уходе фон плавно прозрачный (страница под ним проступает); цветом с альфой, не opacity
+    background: Palette.canvas.with-alpha(root.leaving ? 0 : 1);
+    animate background { duration: Motion.backdrop; easing: ease-out-quad; }
+    clip: true;
+
+    // автоскрытие при бездействии: нижняя панель и строка источника уезжают вниз через 3 с без движения мыши
+    // и нажатий клавиш. Панель не прячется, пока курсор над нижней зоной.
+    property <bool> chrome-shown: true;
+    // курсор над управлением: внизу экрана (узкий режим) или над левой колонкой с управлением (широкий)
+    property <bool> pointer-low: wake.has-hover && (wake.mouse-y > root.height - 130px
+        || (root.wide && wake.mouse-x < Layout.page-pad + root.left-w));
+    property <bool> hold-chrome: root.pointer-low;
+    property <length> chrome-dy: root.chrome-shown ? 0px : 110px;
+    function wake-up() {
+        // во время ухода панель не возвращается (движение мыши)
+        if (root.leaving) {
+            return;
+        }
+        root.chrome-shown = true;
+        idle.running = false;
+        idle.running = true;
+    }
+    idle := Timer {
+        interval: 3s;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (!root.hold-chrome) {
+                root.chrome-shown = false;
+            }
+        }
+    }
+    changed activity-tick => { root.wake-up(); }
+
+    // Полёт обложки, как в Apple Music: при открытии большая обложка вылетает из маленькой в нижней панели
+    // (NowFlight) и встаёт на место, при «Свернуть» — улетает обратно. Летит отдельная обложка поверх всего,
+    // настоящая (NowCover) в это время спрятана; геометрия — x/y/размер, без масштаба (software-рендерер).
+    property <bool> flying: true;
+    // панели (сведения, текст, управление) проявляются ещё в полёте — вместе с фоном, и успевают
+    // проявиться до посадки обложки (fly-in < fly): иначе после посадки был кадр «обложка на пустом фоне»
+    property <bool> panels: false;
+    property <float> panels-a: root.panels ? 1 : 0;
+    animate panels-a { duration: root.leaving || !Motion.gpu ? 0ms : Motion.fly-in; easing: ease-out-quad; }
+    // false — летящая обложка у маленькой, true — на месте большой (при уходе — снова у маленькой)
+    property <bool> fly-go: false;
+    property <bool> leaving: false;
+    property <length> cover-x: 0px;
+    property <length> cover-y: 0px;
+    property <length> cover-s: 0px;
+    // старт через кадр: значение из init пришло бы без анимации
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.fly-go = true;
+            fly-end.running = true;
+            panels-start.running = true;
+        }
+    }
+    panels-start := Timer {
+        interval: Motion.fly-in-delay;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (!root.leaving) {
+                root.panels = true;
+            }
+        }
+    }
+    fly-end := Timer {
+        // панели появляются, как только обложка села (по кадрам — к ~fly); ждать дольше —
+        // значит держать пустой экран после посадки
+        interval: Motion.fly;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (!root.leaving) {
+                root.flying = false;
+            }
+        }
+    }
+    leave-end := Timer {
+        // экран убираем, когда размытие и вуаль уже погасли (Motion.backdrop): тогда обложка садится
+        // на страницу, которая уже видна под экраном; срыва кадра при убирании нет
+        interval: Motion.backdrop;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.collapse();
+        }
+    }
+    // «Свернуть» кнопкой: страница под экраном сразу показывается (closing), обложка улетает в нижнюю панель,
+    // фон экрана и размытие гаснут, панели и текст скрыты; затем экран убирается (collapse)
+    function leave() {
+        if (root.leaving) {
+            return;
+        }
+        root.leaving = true;
+        root.closing();
+        root.flying = true;
+        root.panels = false;
+        root.chrome-shown = false;
+        leave-end.running = true;
+    }
+    // открыли снова до конца ухода: таймер убирания останавливаем, экран снова открыт — обложка летит
+    // обратно на место (fly-go уже true), панели и управление проявляются, как при первом открытии
+    function reopen() {
+        leave-end.running = false;
+        root.leaving = false;
+        root.reopened();
+        root.flying = true;
+        root.wake-up();
+        fly-end.running = false;
+        fly-end.running = true;
+        panels-start.running = false;
+        panels-start.running = true;
+    }
+
+    // всё содержимое — внутри этой области: она видит движение мыши даже над кнопками (клики не перехватывает)
+    wake := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        changed mouse-x => { root.wake-up(); }
+        changed mouse-y => { root.wake-up(); }
+
+        // фон: размытая обложка + вуаль цвета темы (чтобы текст читался) + затемнение к краям
+        BlurBackdrop {
+            x: -40px;
+            y: -40px;
+            width: root.width + 80px;
+            height: root.height + 80px;
+            source: root.backdrop;
+            shown: root.has-backdrop && !root.leaving;
+            fade: true;
+        }
+        Rectangle {
+            // своя вуаль (исходная картинка без вшитой вуали): цвет с альфой, а не opacity — opacity рисует отдельным слоем
+            background: root.leaving ? Palette.canvas.with-alpha(0) : root.has-backdrop ? Palette.canvas.with-alpha(Palette.dark ? 0.55 : 0.62) : Palette.canvas;
+            animate background { duration: Motion.backdrop; easing: ease-out-quad; }
+        }
+        Rectangle {
+            background: @linear-gradient(180deg, #00000000 55%, #00000055 100%);
+            visible: root.has-backdrop && Palette.dark && !root.leaving;
+        }
+
+        VerticalLayout {
+            // верх 64: свернуть · заголовок; при бездействии тоже скрывается
+            // (остаются только обложка, название с исполнителем и текст)
+            Rectangle {
+                height: Layout.topbar-h;
+                background: transparent;
+                // панели проявляются в полёте обложки (panels), при уходе прячутся сразу
+                visible: root.panels;
+                opacity: root.chrome-shown ? root.panels-a : 0;
+                animate opacity { duration: Motion.gpu ? Motion.enter : 0ms; easing: ease-out-quad; }
+                if Glassy.window-buttons : WindowDragArea {
+                    width: parent.width;
+                    height: parent.height;
+                    drag => { root.window-drag(); }
+                    toggle-maximize => { root.window-toggle-maximize(); }
+                }
+                HorizontalLayout {
+                    padding-left: Layout.space-md;
+                    padding-right: Layout.space-md + root.buttons-w;
+                    spacing: Layout.space-xs;
+                    alignment: stretch;
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: Icons.chevron-down;
+                            label: @tr("Свернуть");
+                            base: transparent;
+                            clicked => { root.leave(); }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text {
+                            text: @tr("Сейчас играет");
+                            color: Palette.text;
+                            font-size: Type.h2;
+                            font-weight: Type.semibold;
+                            letter-spacing: Type.track-title;
+                            horizontal-alignment: left;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                    // в узком окне у ряда управления нет свободного места
+                    if !root.wide && WaveActions.can-dislike : VerticalLayout {
+                        alignment: center;
+                        DislikeButton { }
+                    }
+                }
+            }
+
+            // тело: средняя область (обложка и сведения · текст песни), перемотка, транспорт
+            VerticalLayout {
+                vertical-stretch: 1;
+                padding-left: Layout.page-pad;
+                padding-right: Layout.page-pad;
+                padding-top: Layout.space-md;
+                padding-bottom: Layout.space-md;
+
+                middle := Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    clip: true;
+
+                    // широкий режим: обложка и сведения слева; текст справа. Текст скрыт — колонка с обложкой
+                    // плавно уезжает по x в центр экрана, текст уезжает вправо за край
+                    if root.wide : Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+
+                        // обложка и сведения — по центру свободной высоты, управление прижато к низу экрана
+                        VerticalLayout {
+                            x: (1 - root.lyrics-t) * (parent.width - root.left-w) / 2;
+                            y: 0px;
+                            width: root.left-w;
+                            height: parent.height;
+                            // сведения и управление проявляются в полёте обложки, при уходе прячутся сразу
+                            visible: root.panels;
+                            opacity: root.panels-a;
+                            Rectangle { vertical-stretch: 1; }
+                            HorizontalLayout {
+                                alignment: center;
+                                NowCover {
+                                    min-width: root.cover-px;
+                                    max-width: root.cover-px;
+                                    min-height: root.cover-px;
+                                    max-height: root.cover-px;
+                                    source: root.cover;
+                                    has-image: root.has-cover;
+                                    swapping: root.swapping;
+                                    playing: root.is-playing;
+                                    // пока летит обложка из нижней панели, настоящая спрятана
+                                    visible: !root.flying;
+                                    placed(x, y, s) => {
+                                        root.cover-x = x;
+                                        root.cover-y = y;
+                                        root.cover-s = s;
+                                    }
+                                }
+                            }
+                            Rectangle { height: Layout.space-md; }
+                            NowTrackInfo {
+                                wide: true;
+                                details-shown: root.chrome-shown;
+                                // при уходе название и исполнитель исчезают вместе с улетающей обложкой
+                                swapping: root.swapping || root.leaving;
+                                has-track: root.has-track;
+                                title: root.title;
+                                artist: root.artist;
+                                source: root.source;
+                                format: root.format;
+                                open-artist(n) => { root.open-artist(n); }
+                            }
+                            Rectangle { min-height: Layout.space-lg; vertical-stretch: 1; }
+                            // управление под обложкой: при бездействии гаснет, как верхняя панель
+                            NowControls {
+                                side: true;
+                                opacity: root.chrome-shown ? 1 : 0;
+                                animate opacity { duration: Motion.gpu ? Motion.enter : 0ms; easing: ease-out-quad; }
+                                has-track: root.has-track;
+                                is-playing: root.is-playing;
+                                position-ms: root.position-ms;
+                                duration-ms: root.duration-ms;
+                                shuffle: root.shuffle;
+                                repeat-mode: root.repeat-mode;
+                                volume: root.volume;
+                                muted: root.muted;
+                                fullscreen: root.fullscreen;
+                                lyrics-open: root.lyrics-open;
+                                toggle-lyrics => { root.lyrics-open = !root.lyrics-open; }
+                                toggle-play => { root.toggle-play(); }
+                                next => { root.next(); }
+                                previous => { root.previous(); }
+                                seek(ms) => { root.seek(ms); }
+                                toggle-shuffle => { root.toggle-shuffle(); }
+                                cycle-repeat => { root.cycle-repeat(); }
+                                set-volume(v) => { root.set-volume(v); }
+                                toggle-mute => { root.toggle-mute(); }
+                                request-fullscreen(f) => { root.request-fullscreen(f); }
+                            }
+                        }
+
+                        LyricsPane {
+                            x: parent.width - root.lyrics-t * self.width;
+                            y: 0px;
+                            width: parent.width - root.left-w - Layout.space-lg * 2;
+                            height: parent.height;
+                            visible: root.panels && (root.lyrics-open || root.lyrics-t > 0.001);
+                            opacity: root.panels-a;
+                            shown: root.panels && root.lyrics-open;
+                            lyrics-state: root.lyrics-state;
+                            lyrics-lines: root.lyrics-lines;
+                            pic-sharp: root.lyrics-pic-sharp;
+                            pic-b1: root.lyrics-pic-b1;
+                            pic-b2: root.lyrics-pic-b2;
+                            pic-b3: root.lyrics-pic-b3;
+                            pic-density: root.lyrics-pic-density;
+                            lyrics-index: root.lyrics-index;
+                            playing: root.lyrics-ticking;
+                            lyrics-plain: root.lyrics-plain;
+                            wide-bar: true;
+                            lyrics-caption: root.lyrics-caption;
+                        }
+                    }
+
+                    // узкий режим: вертикально
+                    if !root.wide : Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+
+                        // обложка и сведения; текст скрыт — блок плавно по центру высоты
+                        VerticalLayout {
+                            x: 0px;
+                            y: (1 - root.lyrics-t) * (parent.height - root.narrow-head-h) / 2;
+                            width: parent.width;
+                            height: root.narrow-head-h;
+                            visible: root.panels;
+                            opacity: root.panels-a;
+
+                            HorizontalLayout {
+                                alignment: center;
+                                NowCover {
+                                    min-width: root.cover-px;
+                                    max-width: root.cover-px;
+                                    min-height: root.cover-px;
+                                    max-height: root.cover-px;
+                                    source: root.cover;
+                                    has-image: root.has-cover;
+                                    swapping: root.swapping;
+                                    playing: root.is-playing;
+                                    // пока летит обложка из нижней панели, настоящая спрятана
+                                    visible: !root.flying;
+                                    placed(x, y, s) => {
+                                        root.cover-x = x;
+                                        root.cover-y = y;
+                                        root.cover-s = s;
+                                    }
+                                }
+                            }
+
+                            Rectangle { height: Layout.space-md; }
+
+                            NowTrackInfo {
+                                wide: false;
+                                details-shown: root.chrome-shown;
+                                // при уходе название и исполнитель исчезают вместе с улетающей обложкой
+                                swapping: root.swapping || root.leaving;
+                                has-track: root.has-track;
+                                title: root.title;
+                                artist: root.artist;
+                                source: root.source;
+                                format: root.format;
+                                open-artist(n) => { root.open-artist(n); }
+                            }
+
+                        }
+
+                        LyricsPane {
+                            x: 0px;
+                            y: parent.height - root.lyrics-t * self.height;
+                            width: parent.width;
+                            height: parent.height - root.narrow-head-h - 12px;
+                            visible: root.panels && (root.lyrics-open || root.lyrics-t > 0.001);
+                            opacity: root.panels-a;
+                            shown: root.panels && root.lyrics-open;
+                            lyrics-state: root.lyrics-state;
+                            lyrics-lines: root.lyrics-lines;
+                            pic-sharp: root.lyrics-pic-sharp;
+                            pic-b1: root.lyrics-pic-b1;
+                            pic-b2: root.lyrics-pic-b2;
+                            pic-b3: root.lyrics-pic-b3;
+                            pic-density: root.lyrics-pic-density;
+                            lyrics-index: root.lyrics-index;
+                            playing: root.lyrics-ticking;
+                            lyrics-plain: root.lyrics-plain;
+                            wide-bar: false;
+                            lyrics-caption: root.lyrics-caption;
+                        }
+                    }
+                }
+
+                // нижняя панель: перемотка и транспорт; при бездействии уезжает вниз (клип по её высоте)
+                // в широком режиме управление в левой колонке — нижнего блока нет
+                bottom-wrap := Rectangle {
+                    height: root.wide ? 0px : 100px;
+                    // высота держит место в раскладке, поэтому скрытие не сдвигает экран
+                    visible: !root.wide && root.panels;
+                    opacity: root.panels-a;
+                    clip: true;
+                    VerticalLayout {
+                        y: root.chrome-dy;
+                        width: parent.width;
+                        height: parent.height;
+                        animate y { duration: Motion.enter; easing: spring(0); }
+
+                        Rectangle { height: Layout.space-sm; }
+
+                        NowControls {
+                            has-track: root.has-track;
+                            is-playing: root.is-playing;
+                            position-ms: root.position-ms;
+                            duration-ms: root.duration-ms;
+                            shuffle: root.shuffle;
+                            repeat-mode: root.repeat-mode;
+                            toggle-play => { root.toggle-play(); }
+                            next => { root.next(); }
+                            previous => { root.previous(); }
+                            seek(ms) => { root.seek(ms); }
+                            toggle-shuffle => { root.toggle-shuffle(); }
+                            cycle-repeat => { root.cycle-repeat(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // полноэкранный режим: кнопка справа внизу; громкость сдвинута левее, чтобы кнопка поместилась
+        // (узкий режим; в широком обе кнопки — по краям ряда управления под обложкой)
+        if !root.wide : IconButton {
+            visible: root.panels;
+            opacity: root.panels-a;
+            x: root.width - Layout.page-pad - 44px;
+            // центр значка — на центре ряда управления (низ 16 px + половина ряда 28 px)
+            y: root.height - 16px - 28px - 22px + root.chrome-dy;
+            animate y { duration: Motion.enter; easing: spring(0); }
+            size: 44px;
+            icon-size: 24px;
+            icon: root.fullscreen ? Icons.minimize : Icons.maximize;
+            active: root.fullscreen;
+            label: root.fullscreen ? @tr("Выйти из полноэкранного режима") : @tr("Полноэкранный режим");
+            base: transparent;
+            clicked => { root.request-fullscreen(!root.fullscreen); }
+        }
+
+        // показать или скрыть текст — слева, напротив громкости и полного экрана
+        if !root.wide : IconButton {
+            visible: root.panels;
+            opacity: root.panels-a;
+            x: Layout.page-pad;
+            y: root.height - 16px - 28px - 22px + root.chrome-dy;
+            animate y { duration: Motion.enter; easing: spring(0); }
+            size: 44px;
+            icon-size: 24px;
+            icon: Icons.mic;
+            active: root.lyrics-open;
+            label: root.lyrics-open ? @tr("Скрыть текст песни") : @tr("Показать текст песни");
+            base: transparent;
+            clicked => { root.lyrics-open = !root.lyrics-open; }
+        }
+
+        // громкость левее кнопки полноэкранного режима; полоса выезжает вверх, поверх текста песни
+        if !root.wide : VolumePopButton {
+            visible: root.panels;
+            opacity: root.panels-a;
+            // правая часть (кнопка 44 px) стоит слева от полноэкранной кнопки с зазором 8 px
+            x: root.width - Layout.page-pad - 44px - Layout.space-xs - self.width;
+            // центр значка — на центре ряда управления (низ 16 px + половина ряда 28 px)
+            y: root.height - 16px - 28px - self.height + self.size / 2 + root.chrome-dy;
+            animate y { duration: Motion.enter; easing: spring(0); }
+            size: 44px;
+            icon-size: 24px;
+            base: transparent;
+            volume: root.volume;
+            muted: root.muted;
+            set-volume(v) => { root.set-volume(v); }
+            toggle-mute => { root.toggle-mute(); }
+        }
+    }
+
+    // летящая обложка (поверх всего экрана): от маленькой в нижней панели к месту большой и обратно
+    // постоянный элемент: при «Свернуть» он уже стоит на месте большой обложки и едет оттуда к маленькой
+    // (пересоздание по if начинало бы полёт сразу с маленькой обложки — без анимации)
+    Rectangle {
+        visible: root.flying && root.cover-s > 0;
+        property <bool> at-big: root.fly-go && !root.leaving;
+        // размер на месте = видимый размер NowCover: на паузе уменьшен (Motion.pause-scale) от центра,
+        // поэтому летит сразу в свой итоговый размер, без пути через полный
+        property <float> fly-k: root.is-playing ? 1 : Motion.pause-scale;
+        x: (self.at-big ? root.cover-x + root.cover-s * (1 - self.fly-k) / 2 : NowFlight.mini-x) - root.absolute-position.x;
+        y: (self.at-big ? root.cover-y + root.cover-s * (1 - self.fly-k) / 2 : NowFlight.mini-y) - root.absolute-position.y;
+        width: self.at-big ? root.cover-s * self.fly-k : NowFlight.mini-size;
+        height: self.width;
+        animate x, y, width {
+            duration: root.leaving ? Motion.fly-back : Motion.fly;
+            // одна и та же пружина туда и обратно (симметрия пути), как запуск приложения в iOS: response 0,42, damping 0,9
+            easing: spring(0.1);
+        }
+        Cover {
+            width: parent.width;
+            height: parent.height;
+            source: root.cover;
+            has-image: root.has-cover;
+            // скругление уже в пикселях обложки (сторона / 16), как у NowCover
+            radius: self.width / 16;
+            masked: false;
+            icon-size: Math.max(20px, self.width / 4);
+        }
+    }
+}
+

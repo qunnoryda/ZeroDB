@@ -20,9 +20,11 @@ pub mod netease;
 pub mod oembed;
 pub mod ovh;
 pub mod ratelimit;
+pub mod words;
+pub mod ytmusic;
 
 pub use coverart::CoverArtArchive;
-pub use deezer::{Deezer, DzAlbum, DzAlbumDetail, DzArtist, DzPlaylist, DzTrack};
+pub use deezer::{Deezer, DzAlbum, DzAlbumDetail, DzArtist, DzPlaylist, DzRanked, DzSound, DzTrack};
 pub use error::{MetaError, Result};
 pub use genius::{Genius, GeniusSong};
 pub use http::{Http, Service, USER_AGENT};
@@ -36,3 +38,4 @@ pub use matching::{
 };
 pub use musicbrainz::{MbRecording, MbRelease, MusicBrainz, escape_lucene};
 pub use ratelimit::RateLimiter;
+pub use ytmusic::{YtMusic, YtTrack};

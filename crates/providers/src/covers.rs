@@ -6,9 +6,10 @@
 //! Все файлы пишутся через `<имя>.part` + `rename`, поэтому наполовину записанной миниатюры не бывает.
 //! Миниатюры никогда не увеличиваются: если оригинал меньше `size`, файл содержит оригинал.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail};
@@ -55,7 +56,8 @@ impl Format {
 #[derive(Clone, Debug)]
 pub struct CoverStore {
     root: PathBuf,
-    known: Arc<Mutex<HashSet<String>>>,
+    /// Ключ -> уже известный акцент (`None`, если полнота проверена через `contains`/`thumbnail_path`).
+    known: Arc<Mutex<HashMap<String, Option<u32>>>>,
 }
 
 impl CoverStore {
@@ -74,6 +76,9 @@ impl CoverStore {
             bail!("обложка больше {} МиБ", MAX_INPUT_BYTES / (1024 * 1024));
         }
         let key = blake3::hash(image_bytes).to_hex().to_string();
+        if let Some(accent) = self.known_accent(&key) {
+            return Ok((CoverKey(key), accent));
+        }
         let dir = self.dir_for(&key);
         let accent_path = dir.join(format!("{key}.accent"));
 
@@ -82,45 +87,44 @@ impl CoverStore {
                 .iter()
                 .all(|&(size, fmt)| self.file_path(&key, size, fmt).is_file())
         {
-            self.remember(&key);
+            self.remember(&key, Some(accent));
             return Ok((CoverKey(key), accent));
         }
 
-        let dims_reader = ImageReader::new(Cursor::new(image_bytes)).with_guessed_format()?;
-        let (w, h) = dims_reader
+        let reader = ImageReader::new(Cursor::new(image_bytes)).with_guessed_format()?;
+        let format = reader.format();
+        let (w, h) = reader
             .into_dimensions()
             .context("не удалось прочитать размеры обложки")?;
         if w > MAX_DIMENSION || h > MAX_DIMENSION {
             bail!("обложка {w}x{h} превышает {MAX_DIMENSION} px");
         }
-        let img = ImageReader::new(Cursor::new(image_bytes))
-            .with_guessed_format()?
+        let format = format.context("не удалось определить формат обложки")?;
+        let img = ImageReader::with_format(Cursor::new(image_bytes), format)
             .decode()
             .context("не удалось декодировать обложку")?;
 
         fs::create_dir_all(&dir).with_context(|| format!("создание {}", dir.display()))?;
-        let longest = w.max(h);
-        for (size, fmt) in SIZES {
-            let resized;
-            let out: &DynamicImage = if longest > size {
-                resized = img.thumbnail(size, size);
-                &resized
-            } else {
-                &img
-            };
+        // Идём по убыванию (512 -> 256 -> 128 -> 64), уменьшая каждую следующую из предыдущей.
+        let mut current = img;
+        for (size, fmt) in SIZES.into_iter().rev() {
+            if current.width().max(current.height()) > size {
+                current = current.thumbnail(size, size);
+            }
             let mut buf = Vec::new();
             match fmt {
-                Format::Png => out.write_with_encoder(PngEncoder::new(&mut buf))?,
-                Format::Jpeg => out
+                Format::Png => current.write_with_encoder(PngEncoder::new(&mut buf))?,
+                Format::Jpeg => current
                     .to_rgb8()
                     .write_with_encoder(JpegEncoder::new_with_quality(&mut buf, JPEG_QUALITY))?,
             }
             atomic_write(&self.file_path(&key, size, fmt), &buf)?;
         }
 
-        let accent = accent_rgb(&img);
+        // accent_rgb усредняет цвета по 16×16, поэтому достаточно самой маленькой миниатюры.
+        let accent = accent_rgb(&current);
         atomic_write(&accent_path, format!("{accent:06x}").as_bytes())?;
-        self.remember(&key);
+        self.remember(&key, Some(accent));
         Ok((CoverKey(key), accent))
     }
 
@@ -163,7 +167,7 @@ impl CoverStore {
             .iter()
             .all(|&(size, fmt)| self.file_path(key, size, fmt).is_file());
         if complete {
-            self.remember(key);
+            self.remember(key, None);
         }
         complete
     }
@@ -172,15 +176,31 @@ impl CoverStore {
         self.known
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains(key)
+            .contains_key(key)
     }
 
-    fn remember(&self, key: &str) {
+    fn known_accent(&self, key: &str) -> Option<u32> {
+        self.known
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .copied()
+            .flatten()
+    }
+
+    fn remember(&self, key: &str, accent: Option<u32>) {
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         if known.len() >= KNOWN_LIMIT {
             known.clear();
         }
-        known.insert(key.to_owned());
+        match accent {
+            Some(a) => {
+                known.insert(key.to_owned(), Some(a));
+            }
+            None => {
+                known.entry(key.to_owned()).or_insert(None);
+            }
+        }
     }
 
     fn dir_for(&self, key: &str) -> PathBuf {
@@ -205,13 +225,23 @@ fn read_accent(path: &Path) -> Option<u32> {
 }
 
 /// Запись через `.part` и `rename`: читатель видит либо старый файл, либо полностью новый.
+/// Имя временного файла уникально: два потока, сохраняющие одну обложку, не пишут в один `.part`
+/// (иначе второй `rename` падает, а первый переносит файл, в который ещё пишет другой поток).
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let mut part = path.as_os_str().to_owned();
-    part.push(".part");
+    part.push(format!(".{}.{n}.part", std::process::id()));
     let part = PathBuf::from(part);
-    fs::write(&part, bytes).with_context(|| format!("запись {}", part.display()))?;
-    fs::rename(&part, path).with_context(|| format!("переименование в {}", path.display()))?;
-    Ok(())
+    let result = fs::write(&part, bytes)
+        .with_context(|| format!("запись {}", part.display()))
+        .and_then(|()| {
+            fs::rename(&part, path).with_context(|| format!("переименование в {}", path.display()))
+        });
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result
 }
 
 /// Приглушённый акцент: среднее по уменьшенной до 16×16 картинке, затем HSL-ограничение.
@@ -347,6 +377,28 @@ mod tests {
         assert!(r > ((accent >> 8) & 0xFF), "красный доминирует");
         // Насыщенность ограничена: оттенок не должен быть почти чистым красным.
         assert!(r <= 0xB0, "акцент приглушён: {accent:06x}");
+    }
+
+    #[test]
+    fn concurrent_store_of_same_cover_does_not_collide() {
+        // Несколько потоков сохраняют одну обложку одновременно: все должны получить результат,
+        // а миниатюра на диске — читаться целиком.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = CoverStore::new(tmp.path()).unwrap();
+        let bytes = png_bytes(300, 300, [10, 200, 30]);
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (s, b) = (store.clone(), bytes.clone());
+                std::thread::spawn(move || s.store(&b))
+            })
+            .collect();
+        let mut key = None;
+        for h in handles {
+            let (k, _) = h.join().unwrap().expect("параллельное сохранение обложки");
+            key = Some(k);
+        }
+        let key = key.unwrap();
+        image::open(thumb_file(tmp.path(), &key.0, 512)).expect("миниатюра читается целиком");
     }
 
     #[test]

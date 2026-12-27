@@ -4,22 +4,28 @@
 #![forbid(unsafe_code)]
 
 pub mod live;
+pub mod mp4;
+pub mod stream;
 pub mod adapters;
 pub mod playlists;
 pub mod equalizer;
 pub mod online;
 pub mod stats;
+pub mod profile;
 pub mod home;
 pub mod i18n;
 pub mod smart;
+pub mod wave;
 
 pub use stats::*;
+pub use profile::*;
 pub use home::*;
 pub use smart::*;
 pub use adapters::*;
 pub use playlists::*;
 pub use equalizer::*;
 pub use online::*;
+pub use wave::*;
 
 // ============================================================================
 // 1. Идентификаторы и версионирование
@@ -290,6 +296,26 @@ pub enum RepeatMode {
     One,
 }
 
+impl RepeatMode {
+    /// Значение настройки `playback.repeat`.
+    pub fn as_setting(self) -> &'static str {
+        match self {
+            RepeatMode::Off => "off",
+            RepeatMode::All => "all",
+            RepeatMode::One => "one",
+        }
+    }
+
+    pub fn from_setting(value: &str) -> Option<Self> {
+        match value {
+            "off" => Some(RepeatMode::Off),
+            "all" => Some(RepeatMode::All),
+            "one" => Some(RepeatMode::One),
+            _ => None,
+        }
+    }
+}
+
 /// Режим ReplayGain: `Off` не меняет громкость, `Track` и `Album` берут соответствующий тег
 /// (с откатом на другой, если тега нет).
 #[derive(Copy, Clone, Eq, PartialEq, Debug, Default)]
@@ -356,15 +382,25 @@ impl ThemeMode {
 pub struct UiPrefs {
     pub theme: ThemeMode,
     pub reduce_motion: bool,
+    /// Быстрая анимация меню (режим Quick). Хранится только на этом устройстве.
+    pub quick_menus: bool,
+    /// То же для меню выбора (Quick); отдельно от `quick_menus`.
+    pub quick_select: bool,
+    /// Liquid Glass: окно «Настройки» вытекает из верха окна быстро (Quick); по умолчанию — да.
+    pub quick_sheet: bool,
+    /// Liquid Glass: меню «⋯» вырастает из кнопки быстро (Quick).
+    pub quick_dots: bool,
     /// Показывать в Discord, что играет (Rich Presence).
     pub discord_presence: bool,
     /// Проверять обновления на GitHub при запуске.
     pub check_updates: bool,
+    /// «Добавить в плейлист» ставит треки в начало плейлиста, а не в конец.
+    pub playlist_add_top: bool,
 }
 
 impl Default for UiPrefs {
     fn default() -> Self {
-        Self { theme: ThemeMode::default(), reduce_motion: false, discord_presence: true, check_updates: true }
+        Self { theme: ThemeMode::default(), reduce_motion: false, quick_menus: false, quick_select: false, quick_sheet: true, quick_dots: false, discord_presence: true, check_updates: true, playlist_add_top: false }
     }
 }
 
@@ -454,6 +490,8 @@ pub enum UiCommand {
     SetSpeed { speed: f32 },
     /// Кроссфейд между треками, мс (0 — беспрерывный переход). Сохраняется.
     SetCrossfade { ms: u32 },
+    /// Продолжать трек с места, где его остановили в прошлый раз. Сохраняется.
+    SetResumePlayback { enabled: bool },
     /// Таймер сна; `None` — выключить.
     SetSleepTimer { timer: Option<SleepTimerRequest> },
     /// Запросить список устройств вывода: придёт `OutputDevices`.
@@ -467,6 +505,9 @@ pub enum UiCommand {
         candidate_id: Option<CandidateId>,
         mode: EnqueueMode,
     },
+    /// Несколько записей одной командой (список, альбом, избранное): очередь пересобирается
+    /// и рассылается один раз. `mode` — `AppendEnd` или `PlayNext` (порядок списка сохраняется).
+    EnqueueRecordings { recording_ids: Vec<RecordingId>, mode: EnqueueMode },
     RemoveQueueEntry { entry_id: QueueEntryId },
     MoveQueueEntry { entry_id: QueueEntryId, new_index: usize },
     SelectEntryCandidate { entry_id: QueueEntryId, candidate_id: CandidateId },
@@ -491,6 +532,8 @@ pub enum UiCommand {
         local_only: bool,
     },
     CancelSearch { request_id: SearchRequestId },
+    /// Повторить запрос к одному источнику в рамках уже идущей выдачи: остальные источники не прерываются.
+    RetrySearchSource { request_id: SearchRequestId, provider_id: ProviderId },
     GetRecordingDetails { recording_id: RecordingId },
     GetCandidateDetails { candidate_id: CandidateId },
     RequestCover { cover_key: CoverKey, bucket_px: u16 },
@@ -511,10 +554,16 @@ pub enum UiCommand {
     Online(OnlineCommand),
     /// 2.0: «Главная» — итоги, новые релизы, «давно не слушали» (core/service/home.rs).
     Home(HomeCommand),
+    /// «Моя волна».
+    Wave(WaveCommand),
     /// Скробблинг в ListenBrainz (1.5).
     Scrobble(ScrobbleCommand),
     /// Аккаунт ZeroDB (облако Supabase): вход, регистрация, выход.
     Account(AccountCommand),
+    /// Перенести музыку на устройство аккаунта (в том числе на это): тот же трек, место и очередь.
+    MoveMusic { device: String },
+    /// Комната «Слушать вместе» (ADR 0006).
+    Room(RoomCommand),
     /// Корректное завершение ядра.
     Shutdown,
 }
@@ -580,6 +629,8 @@ pub enum CoreEvent {
         online_metadata: bool,
         /// Кроссфейд, мс (0 — выключен).
         crossfade_ms: u32,
+        /// Продолжать треки с места остановки.
+        resume_playback: bool,
         /// Выбранное устройство вывода (`None` — системное по умолчанию).
         output_device: Option<String>,
     },
@@ -649,6 +700,8 @@ pub enum CoreEvent {
     Online(OnlineEvent),
     /// 2.0: события экрана «Главная».
     Home(HomeEvent),
+    /// «Моя волна»: состояние потока.
+    Wave(WaveState),
     /// Лайки и плейлисты аккаунта в сервисе адаптера (ответ на `AdapterCommand::Collections`).
     AdapterCollections { adapter_id: String, service: String, result: Result<Vec<CollectionRow>, String> },
     /// Ход импорта плейлиста из сервиса адаптера.
@@ -657,6 +710,10 @@ pub enum CoreEvent {
     Scrobble(ScrobbleStatus),
     /// Аккаунт ZeroDB: состояние после старта и после каждого действия.
     Account(AccountStatus),
+    /// Устройства аккаунта в сети: после каждого изменения списка или связи.
+    Devices(DevicesStatus),
+    /// Комната: приходит при запуске и при каждом изменении.
+    Room(RoomStatus),
     /// Ошибка, которую стоит показать пользователю.
     Error { message: String },
 }
@@ -737,6 +794,10 @@ pub enum LibraryCommand {
     MoveFavorite { recording_id: RecordingId, new_index: usize },
     /// Запросить последние `limit` прослушиваний (сначала новые).
     ListHistory { limit: u32 },
+    /// Запросить всю историю (экран «История»: отбор и сортировка).
+    ListAllHistory,
+    /// Посчитать страницу «Профиль»: ядро пришлёт `LibraryEvent::Profile`.
+    GetProfile(ProfileQuery),
     /// Очистить историю прослушиваний; избранное не меняется.
     ClearHistory,
     /// Убрать одно прослушивание из истории.
@@ -873,6 +934,10 @@ pub enum LibraryEvent {
     Favorites { rows: Vec<LibraryTrackRow> },
     /// Последние прослушивания, сначала новые. Ядро присылает их после каждой записи и очистки.
     History { rows: Vec<HistoryEntry> },
+    /// Вся история, сначала новые (ответ на `LibraryCommand::ListAllHistory`).
+    AllHistory { rows: Vec<HistoryEntry> },
+    /// Ответ на `LibraryCommand::GetProfile`.
+    Profile(ProfileSummary),
     /// Текст песни для записи (обычно — для текущего трека). `None` — текста нет или он не найден.
     Lyrics { recording_id: RecordingId, lyrics: Option<LyricsData> },
     /// Настройка «Латиница» для текстов песен (присылается при запуске вместе со снимком).
@@ -897,11 +962,21 @@ pub enum LibraryEvent {
     Stats { period: StatsPeriod, summary: StatsSummary },
 }
 
-/// Строка синхронизированного текста.
+/// Слово (или слог) строки: `text` — с пробелом после слова. `end_ms: None` — до следующего слова.
 #[derive(Clone, Debug, PartialEq)]
+pub struct LyricWord {
+    pub start_ms: u64,
+    pub end_ms: Option<u64>,
+    pub text: String,
+}
+
+/// Строка синхронизированного текста. Пустой `text` — пение здесь закончилось (проигрыш).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LyricLine {
     pub time_ms: u64,
     pub text: String,
+    /// Слова по времени; пусто, если источник разметил только строки.
+    pub words: Vec<LyricWord>,
 }
 
 /// Текст песни. `synced` пуст, если есть только обычный текст.
@@ -1183,6 +1258,202 @@ pub struct AccountStatus {
     pub avatar_rev: u64,
     /// Открыт браузер для входа через Google/GitHub, ядро ждёт ответа.
     pub waiting_browser: bool,
+    /// Чем вошли: `google`, `github`, `email`; пусто — вход не выполнен или ещё неизвестно.
+    pub provider: String,
+}
+
+/// Устройства аккаунта, которые сейчас в сети (ADR 0004).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DevicesStatus {
+    pub link: DevicesLink,
+    /// Это устройство первым, остальные по имени. Без связи — пусто.
+    pub devices: Vec<DeviceRow>,
+    /// Музыка сейчас на другом устройстве: его и показывает плеер (ADR 0004, «Один проигрыватель на аккаунт»).
+    pub active: Option<ActiveDevice>,
+    /// На это устройство музыка сейчас переносится.
+    pub moving: Option<String>,
+}
+
+/// Другое устройство, на котором музыка аккаунта.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveDevice {
+    pub id: String,
+    pub name: String,
+    pub playing: DevicePlaying,
+    /// Своя запись этого трека, если она есть: избранное, текст, обложка.
+    pub recording: Option<RecordingId>,
+    pub cover_key: Option<CoverKey>,
+}
+
+/// Связь с каналом устройств.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum DevicesLink {
+    /// Вход в аккаунт не выполнен.
+    #[default]
+    SignedOut,
+    /// Подключаемся (или ждём интернет).
+    Connecting,
+    Online,
+    /// На сервере не применён SQL 0004.
+    NotSetUp,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceRow {
+    pub id: String,
+    pub name: String,
+    pub platform: DevicePlatform,
+    /// Это устройство.
+    pub this: bool,
+    /// Музыка аккаунта сейчас на нём.
+    pub active: bool,
+    /// Что на нём играет (у этого устройства — всегда `None`).
+    pub playing: Option<DevicePlaying>,
+}
+
+/// Что сделать на другом устройстве.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum DeviceAction {
+    Play,
+    Pause,
+    Next,
+    Previous,
+    Seek { position_ms: u64 },
+    SetVolume { volume: f32 },
+}
+
+/// Трек на другом устройстве и всё, чтобы досчитать позицию между сообщениями.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevicePlaying {
+    pub title: String,
+    pub artist: String,
+    pub status: DevicePlayStatus,
+    /// Позиция в момент `at`.
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+    pub speed: f64,
+    /// Громкость 0…1; `None` — устройство её не сообщило.
+    pub volume: Option<f32>,
+    /// Не ответило на последнюю команду.
+    pub silent: bool,
+    /// Когда сообщение получено (свои монотонные часы).
+    pub at: std::time::Instant,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DevicePlayStatus {
+    Playing,
+    Paused,
+    Loading,
+}
+
+impl DevicePlaying {
+    /// Позиция в момент `now`: идёт только при воспроизведении и не дальше конца трека.
+    pub fn position_at(&self, now: std::time::Instant) -> u64 {
+        let mut position = self.position_ms;
+        if self.status == DevicePlayStatus::Playing {
+            position += (now.saturating_duration_since(self.at).as_millis() as f64 * self.speed) as u64;
+        }
+        self.duration_ms.map_or(position, |d| position.min(d))
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DevicePlatform {
+    Windows,
+    Android,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomCommand {
+    /// Создать комнату: это устройство — ведущий.
+    Create,
+    /// Войти по коду или ссылке.
+    Join { code: String },
+    Leave,
+    /// Ведущий: могут ли гости управлять музыкой.
+    SetEveryone { on: bool },
+}
+
+/// Комната «Слушать вместе» (ADR 0006).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoomStatus {
+    /// Код без дефиса; пусто — комнаты нет.
+    pub code: String,
+    /// Связь с каналом есть.
+    pub online: bool,
+    /// Это устройство — ведущий.
+    pub hosting: bool,
+    /// Гости управляют музыкой.
+    pub everyone: bool,
+    /// Ведущий первым, остальные по имени.
+    pub members: Vec<RoomMember>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomMember {
+    pub name: String,
+    pub host: bool,
+    pub this: bool,
+}
+
+/// Знаки кода комнаты: без похожих I, L, O, 0, 1.
+const ROOM_ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+pub const ROOM_CODE_LEN: usize = 8;
+
+/// Код комнаты из 8 байт случайности на входе итератора; `None` — байтов не хватило.
+pub fn room_code_from(bytes: impl IntoIterator<Item = u8>) -> Option<String> {
+    let n = ROOM_ALPHABET.len();
+    // Хвост диапазона отбрасываем: иначе первые знаки выпадали бы чаще.
+    let limit = 256 / n * n;
+    let code: String = bytes
+        .into_iter()
+        .map(usize::from)
+        .filter(|b| *b < limit)
+        .map(|b| char::from(ROOM_ALPHABET.as_bytes()[b % n]))
+        .take(ROOM_CODE_LEN)
+        .collect();
+    (code.len() == ROOM_CODE_LEN).then_some(code)
+}
+
+/// Код из того, что ввели или вставили: `abcd-efgh`, `ABCDEFGH`, `zerodb://room/ABCD-EFGH`.
+pub fn parse_room_code(text: &str) -> Option<String> {
+    let text = text.trim().trim_end_matches('/');
+    let tail = text.rsplit(['/', '#']).next().unwrap_or(text);
+    let code: String = tail.chars().filter(|c| !matches!(c, '-' | ' ')).map(|c| c.to_ascii_uppercase()).collect();
+    (code.chars().count() == ROOM_CODE_LEN && code.chars().all(|c| ROOM_ALPHABET.contains(c))).then_some(code)
+}
+
+/// Код для показа: `ABCD-EFGH`.
+pub fn show_room_code(code: &str) -> String {
+    match (code.get(..4), code.get(4..)) {
+        (Some(a), Some(b)) if !b.is_empty() => format!("{a}-{b}"),
+        _ => code.to_owned(),
+    }
+}
+
+/// Ссылка-приглашение.
+pub fn room_link(code: &str) -> String {
+    format!("zerodb://room/{}", show_room_code(code))
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+
+    #[test]
+    fn code_survives_link_and_typing() {
+        let code = room_code_from([0, 255, 30, 31, 8, 9, 10, 11, 12]).unwrap();
+        assert_eq!(code, "A9AJKMNP", "255 — за пределом, пропущен");
+        assert_eq!(room_code_from([255; 40]), None);
+        for text in [room_link(&code), show_room_code(&code), code.to_lowercase(), format!("  {} ", room_link(&code)) + "/"] {
+            assert_eq!(parse_room_code(&text).as_deref(), Some(code.as_str()), "{text}");
+        }
+        for bad in ["", "ABCD", "ABCD-EFG0", "zerodb://room/", "https://x/ABCDEFGHJ"] {
+            assert_eq!(parse_room_code(bad), None, "{bad}");
+        }
+    }
 }
 
 /// Состояние синхронизации коллекции (плейлисты, избранное, история).

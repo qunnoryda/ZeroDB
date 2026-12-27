@@ -5,14 +5,9 @@
 //! Ошибки приходят в двух видах: новый `{"code":400,"error_code":"…","msg":"…"}` и старый OAuth
 //! `{"error":"invalid_grant","error_description":"…"}`; разбираются оба.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 
-use crate::{Config, now_secs};
-
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-const TOTAL_TIMEOUT: Duration = Duration::from_secs(25);
+use crate::{Config, now_secs, shared_agent};
 
 /// Сессия входа. `Debug` написан вручную: токены в выводе скрыты.
 #[derive(Clone, PartialEq, Eq)]
@@ -26,6 +21,8 @@ pub struct Session {
     pub email: String,
     /// Имя из профиля провайдера (Google/GitHub): `user_metadata`. Пусто, если в профиле его нет.
     pub display_name: String,
+    /// Чем вошли последний раз по данным сервера: `google`, `github`, `email`. Пусто — не прислал.
+    pub provider: String,
 }
 
 impl std::fmt::Debug for Session {
@@ -161,7 +158,23 @@ pub fn parse_session(body: &str, now: i64) -> Option<Session> {
         user_id: user["id"].as_str().unwrap_or("").to_owned(),
         email: user["email"].as_str().unwrap_or("").to_owned(),
         display_name,
+        provider: last_provider(user),
     })
+}
+
+/// Способ последнего входа: из привязанных к аккаунту — тот, которым входили позже всего
+/// (`last_sign_in_at` в ISO 8601, сравнивается как строка), иначе — тот, с которым аккаунт создан.
+fn last_provider(user: &Value) -> String {
+    user["identities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| Some((i["last_sign_in_at"].as_str()?, i["provider"].as_str()?)))
+        .max()
+        .map(|(_, provider)| provider)
+        .or_else(|| user["app_metadata"]["provider"].as_str())
+        .unwrap_or("")
+        .to_owned()
 }
 
 /// Клиент Supabase Auth. Дёшево клонируется (общий пул соединений).
@@ -173,14 +186,7 @@ pub struct AuthClient {
 
 impl AuthClient {
     pub fn new(config: Config) -> Self {
-        let agent_config = ureq::Agent::config_builder()
-            .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_global(Some(TOTAL_TIMEOUT))
-            .user_agent(concat!("ZeroDB/", env!("CARGO_PKG_VERSION")))
-            // Коды ответа разбирает `parse_error`, а не библиотека.
-            .http_status_as_error(false)
-            .build();
-        Self { config, agent: ureq::Agent::new_with_config(agent_config) }
+        Self { config, agent: shared_agent() }
     }
 
     pub fn config(&self) -> &Config {
@@ -200,7 +206,7 @@ impl AuthClient {
         }
         let mut resp = req.send(body.to_string()).map_err(|e| AuthError::Network(e.to_string()))?;
         let status = resp.status().as_u16();
-        let text = resp.body_mut().read_to_string().unwrap_or_default();
+        let text = resp.body_mut().read_to_string().map_err(|e| AuthError::Network(e.to_string()))?;
         Ok((status, text))
     }
 
@@ -270,7 +276,7 @@ impl AuthClient {
             .call()
             .map_err(|e| AuthError::Network(e.to_string()))?;
         let status = resp.status().as_u16();
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        let body = resp.body_mut().read_to_string().map_err(|e| AuthError::Network(e.to_string()))?;
         if !(200..300).contains(&status) {
             return Err(parse_error(status, &body));
         }
@@ -292,6 +298,19 @@ mod tests {
         assert_eq!(parse_session(body, 0).unwrap().display_name, "Анна");
         let bare = r#"{"access_token":"a","refresh_token":"r","expires_in":60,"user":{"id":"u"}}"#;
         assert_eq!(parse_session(bare, 0).unwrap().display_name, "");
+    }
+
+    #[test]
+    fn provider_is_the_latest_identity_or_the_first_one() {
+        let parse = |user: &str| {
+            parse_session(&format!(r#"{{"access_token":"a","refresh_token":"r","user":{user}}}"#), 0).unwrap().provider
+        };
+        let two = r#"{"app_metadata":{"provider":"google"},"identities":[
+            {"provider":"google","last_sign_in_at":"2026-12-01T10:00:00Z"},
+            {"provider":"github","last_sign_in_at":"2026-12-20T10:00:00Z"}]}"#;
+        assert_eq!(parse(two), "github");
+        assert_eq!(parse(r#"{"app_metadata":{"provider":"google"}}"#), "google");
+        assert_eq!(parse("{}"), "");
     }
 
     #[test]
@@ -327,6 +346,7 @@ mod tests {
             user_id: "u".into(),
             email: "e".into(),
             display_name: String::new(),
+            provider: String::new(),
         };
         let text = format!("{s:?}");
         assert!(!text.contains("secret-access") && !text.contains("secret-refresh"));
@@ -438,5 +458,12 @@ mod tests {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let client = AuthClient::new(Config::new(&format!("http://127.0.0.1:{port}"), "k"));
         assert!(matches!(client.recover("a@b.c"), Err(AuthError::Network(_))));
+    }
+
+    #[test]
+    fn truncated_body_is_network_error_not_success() {
+        // Обрыв при чтении тела на 200 раньше давал «успех» (пустое тело → подтверждение почты).
+        let client = AuthClient::new(Config::new(&crate::testutil::serve_truncated(200), "k"));
+        assert!(matches!(client.sign_up("a@b.c", "pw"), Err(AuthError::Network(_))));
     }
 }

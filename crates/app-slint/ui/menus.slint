@@ -1,0 +1,468 @@
+// Общее для экранов: шапка, меню трека и альбома, заголовок таблицы.
+
+
+// появление блока (пустое состояние, плашка ошибки): въезжает на 8 px вниз и проявляется за Motion.enter;
+// старт — через кадр после создания, иначе начального состояния не видно
+import { LibraryActions, PageBg } from "base.slint";
+import { Icons } from "icons.slint";
+import { PopMenuBox } from "popups.slint";
+import { Layout, Motion, Palette, TrackCols, Type } from "theme.slint";
+export component RevealIn inherits Rectangle {
+    in property <color> fill: transparent;
+    property <bool> shown: false;
+    start := Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.shown = true;
+        }
+    }
+    Rectangle {
+        x: 0;
+        y: root.shown ? 0px : 8px;
+        width: parent.width;
+        height: parent.height;
+        background: root.fill;
+        opacity: root.shown ? 1 : 0;
+        animate y, opacity { duration: Motion.enter; easing: ease-out-quad; }
+        @children
+    }
+}
+
+// Шапка экрана — одна на все: заголовок, подпись под ним, справа — действия экрана (@children).
+export component TopBar inherits PageBg {
+    in property <string> title;
+    in property <string> subtitle;
+    height: Layout.page-head-h;
+
+    HorizontalLayout {
+        padding-left: Layout.page-pad;
+        padding-right: Layout.page-pad;
+        spacing: Layout.space-md;
+        alignment: stretch;
+        // обёртка в раскладке: сама не двигается, двигается внутренний блок заголовка
+        Rectangle {
+            horizontal-stretch: 1;
+            // заголовок и подпись выезжают слева (slide-offset) и проявляются при смене экрана
+            title-block := Rectangle {
+                x: Motion.entering ? -Motion.slide-offset : 0px;
+                width: parent.width;
+                height: parent.height;
+                animate x { duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
+                VerticalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: root.title;
+                        color: Palette.text;
+                        font-size: Type.h1;
+                        font-weight: Type.semibold;
+                        letter-spacing: Type.track-display;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        opacity: Motion.entering ? 0 : 1;
+                        animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    }
+                    Text {
+                        text: root.subtitle;
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        opacity: Motion.entering ? 0 : 1;
+                        animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    }
+                }
+            }
+        }
+        // правые элементы: по центру шапки — на одной высоте с кнопкой панели в углу окна
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: Layout.space-md;
+                @children
+            }
+        }
+    }
+}
+
+// Пункт контекстного меню 36 px.
+// Подложка всплывающего меню: создаётся при каждом открытии и через кадр «проявляется» —
+// по `shown` пункты выезжают каскадом, а сама подложка опускается на место.
+export component MenuBox inherits Rectangle {
+    out property <bool> shown: false;
+    // положение корня всплывающего окна в окне приложения (для «стекла»)
+    // меню открыто вверх от кнопки (над ней): подложка растёт снизу вверх
+    in property <bool> from-bottom: false;
+    // полная высота меню (высота всплывающего окна): задаёт место объявления
+    in property <length> full-h;
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.shown = true;
+        }
+    }
+    // подложка и окно-обрезка с пунктами — общий PopMenuBox (в Liquid Glass — тело из кнопки «⋯»)
+    PopMenuBox {
+        width: root.width;
+        height: root.full-h;
+        y: 0px;
+        shown: root.shown;
+        from-bottom: root.from-bottom;
+        @children
+    }
+}
+
+export component MenuItem inherits Rectangle {
+    in property <string> text;
+    // иконка 16 px слева (необязательна); текст тогда сдвигается на 40 px от края
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    // каскад появления: номер пункта и флаг подложки (MenuBox.shown)
+    in property <int> order: 0;
+    in property <bool> shown: true;
+    // недоступный пункт: серый текст и иконка, щелчок не проходит
+    in property <bool> enabled: true;
+    callback clicked();
+    // отступ содержимого от края: иконка и текст двигаются вместе (каскад + сдвиг по наведению)
+    property <length> base-x: root.has-icon ? 40px : 12px;
+    height: 36px;
+    border-radius: Layout.radius-s;
+    background: !root.enabled ? transparent : area.pressed ? Palette.glass-pressed : (area.has-hover ? Palette.glass-hover : transparent);
+    animate background { duration: Motion.hover; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    opacity: root.shown ? 1 : 0;
+    animate opacity { delay: root.shown ? root.order * (Motion.reduced ? 0ms : 30ms) : 0ms; duration: root.shown ? Motion.pop : 0ms; easing: ease-out-quad; }
+    if root.has-icon : Image {
+        x: (root.shown ? 12px : 4px) + (area.has-hover ? 2px : 0px);
+        animate x { delay: root.shown && !area.has-hover ? root.order * (Motion.reduced ? 0ms : 30ms) : 0ms; duration: Motion.pop; easing: ease-out-quad; }
+        y: (root.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: root.icon;
+        colorize: root.enabled ? Palette.secondary : Palette.disabled-fg;
+    }
+    Text {
+        x: (root.shown ? root.base-x : root.base-x - 8px) + (area.has-hover ? 2px : 0px);
+        animate x { delay: root.shown && !area.has-hover ? root.order * (Motion.reduced ? 0ms : 30ms) : 0ms; duration: Motion.pop; easing: ease-out-quad; }
+        width: root.width - root.base-x - 12px;
+        height: root.height;
+        text: root.text;
+        color: root.enabled ? Palette.text : Palette.disabled-fg;
+        font-size: Type.body;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Контекстное меню строки ⋯ (общее для экранов с таблицей треков): 248 px, пункты по 36 px с иконкой слева.
+export component TrackMenu inherits PopupWindow {
+    // очередь («Играть следующим», «В конец очереди»); у «Сейчас играет» выключено
+    in property <bool> queue-items: true;
+    // «Добавить в плейлист…» (экраны с попапом плейлистов)
+    in property <bool> playlist-item: false;
+    // «Обновить обложку и текст»: только когда сетевые метаданные включены
+    in property <bool> online-metadata: false;
+    // история: «Убрать из истории»
+    in property <bool> history-item: false;
+    // запись строки: для оценки и «Изменить теги…» (только треки фонотеки)
+    in property <int> track-id: -1;
+    callback play-next();
+    callback enqueue();
+    callback playlist-requested();
+    callback refresh-metadata();
+    callback remove-history();
+    // оценка на момент открытия меню; -1 — не трек фонотеки
+    property <int> rating: LibraryActions.rating-of(root.track-id);
+    property <bool> library-track: root.rating >= 0;
+    property <int> menu-rows: (root.queue-items ? 2 : 0) + (root.playlist-item ? 1 : 0) + (root.online-metadata ? 1 : 0) + (root.history-item ? 1 : 0)
+        + (root.library-track ? 2 : 0) + (root.track-id != -1 ? 1 : 0);
+    width: 264px;
+    height: root.menu-rows * 36px + 8px;
+    box := MenuBox {
+        full-h: root.height;
+        VerticalLayout {
+            padding: 4px;
+            // оценка: пять звёзд; щелчок по текущей снимает оценку (текст выровнен по пунктам с иконкой)
+            if root.library-track : Rectangle {
+                height: 36px;
+                HorizontalLayout {
+                    padding-left: 40px;
+                    padding-right: Layout.space-xs;
+                    spacing: 2px;
+                    Text {
+                        text: @tr("Оценка");
+                        color: Palette.text;
+                        font-size: Type.body;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    for n in 5 : Rectangle {
+                        width: 24px;
+                        accessible-role: button;
+                        accessible-label: @tr("{} из 5", n + 1);
+                        Text {
+                            text: n < root.rating || star-area.has-hover ? "★" : "☆";
+                            color: n < root.rating ? Palette.accent : (star-area.has-hover ? Palette.accent-hover : Palette.secondary);
+                            font-size: Type.h3;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            animate color { duration: Motion.hover; }
+                        }
+                        star-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                LibraryActions.rate(root.track-id, n + 1 == root.rating ? 0 : n + 1);
+                                root.close();
+                            }
+                        }
+                    }
+                }
+            }
+            if root.queue-items : MenuItem {
+                order: 0;
+                shown: box.shown;
+                text: @tr("Играть следующим");
+                has-icon: true;
+                icon: Icons.list-start;
+                clicked => {
+                    root.play-next();
+                    root.close();
+                }
+            }
+            if root.queue-items : MenuItem {
+                order: 1;
+                shown: box.shown;
+                text: @tr("В конец очереди");
+                has-icon: true;
+                icon: Icons.list-end;
+                clicked => {
+                    root.enqueue();
+                    root.close();
+                }
+            }
+            if root.playlist-item : MenuItem {
+                order: 2;
+                shown: box.shown;
+                text: @tr("Добавить в плейлист…");
+                has-icon: true;
+                icon: Icons.list-plus;
+                clicked => {
+                    root.playlist-requested();
+                    root.close();
+                }
+            }
+            if root.online-metadata : MenuItem {
+                order: 3;
+                shown: box.shown;
+                text: @tr("Обновить обложку и текст");
+                has-icon: true;
+                icon: Icons.refresh;
+                clicked => {
+                    root.refresh-metadata();
+                    root.close();
+                }
+            }
+            if root.library-track : MenuItem {
+                order: 4;
+                shown: box.shown;
+                text: @tr("Изменить теги…");
+                has-icon: true;
+                icon: Icons.tag;
+                clicked => {
+                    LibraryActions.edit-tags(root.track-id);
+                    root.close();
+                }
+            }
+            if root.history-item : MenuItem {
+                order: 6;
+                shown: box.shown;
+                text: @tr("Убрать из истории");
+                has-icon: true;
+                icon: Icons.x;
+                clicked => {
+                    root.remove-history();
+                    root.close();
+                }
+            }
+            // радио от этого трека: похожие треки ставятся в очередь (см. radio в ядре)
+            if root.track-id != -1 : MenuItem {
+                order: 7;
+                shown: box.shown;
+                text: @tr("Радио по треку");
+                has-icon: true;
+                icon: Icons.radio;
+                clicked => {
+                    LibraryActions.start-radio(root.track-id);
+                    root.close();
+                }
+            }
+        }
+    }
+}
+
+// Контекстное меню плитки альбома (ПКМ): 248 px, 5 пунктов по 36 px.
+// album-index — индекс в списке альбомов фонотеки (albums): игра и очередь.
+// Открытие страницы делает экран (у него свой индекс плитки), поэтому здесь только запросы.
+export component AlbumMenu inherits PopupWindow {
+    in property <int> album-index: -1;
+    // альбом из фонотеки (индекс в albums); у сетевого альбома index = -1: играть и очередь недоступны
+    property <bool> in-library: root.album-index >= 0;
+    callback open-requested();
+    callback play-requested(bool);     // true = перемешать
+    callback queue-requested(bool);    // true = играть следующим, false = в конец очереди
+    width: 264px;
+    height: 5 * 36px + 8px;
+    box := MenuBox {
+        full-h: root.height;
+        VerticalLayout {
+            padding: 4px;
+            MenuItem {
+                order: 0;
+                shown: box.shown;
+                text: @tr("Открыть");
+                has-icon: true;
+                icon: Icons.arrow-up-right;
+                clicked => {
+                    root.open-requested();
+                    root.close();
+                }
+            }
+            MenuItem {
+                order: 1;
+                shown: box.shown;
+                enabled: root.in-library;
+                text: @tr("Играть");
+                has-icon: true;
+                icon: Icons.play;
+                clicked => {
+                    root.play-requested(false);
+                    root.close();
+                }
+            }
+            MenuItem {
+                order: 2;
+                shown: box.shown;
+                enabled: root.in-library;
+                text: @tr("Перемешать");
+                has-icon: true;
+                icon: Icons.shuffle;
+                clicked => {
+                    root.play-requested(true);
+                    root.close();
+                }
+            }
+            MenuItem {
+                order: 3;
+                shown: box.shown;
+                enabled: root.in-library;
+                text: @tr("Играть следующим");
+                has-icon: true;
+                icon: Icons.list-start;
+                clicked => {
+                    root.queue-requested(true);
+                    root.close();
+                }
+            }
+            MenuItem {
+                order: 4;
+                shown: box.shown;
+                enabled: root.in-library;
+                text: @tr("В конец очереди");
+                has-icon: true;
+                icon: Icons.list-end;
+                clicked => {
+                    root.queue-requested(false);
+                    root.close();
+                }
+            }
+        }
+    }
+}
+
+// Заголовок таблицы треков 32 px: те же колонки и режимы, что у TrackRow (TrackCols).
+// album-label — подпись колонки справа от исполнителя («Альбом» или «Когда» в истории).
+export component TrackTableHead inherits PageBg {
+    in property <int> mode: 2;
+    in property <string> album-label: @tr("Альбом");
+    // как у строк (TrackRow.show-source)
+    in property <bool> show-source: true;
+    // то же поле, что у строк (TrackRow.inset)
+    in property <length> inset: Layout.page-pad - 12px;
+    height: Layout.table-head-h;
+    HorizontalLayout {
+        padding-left: root.inset + TrackCols.pad;
+        padding-right: root.inset + TrackCols.pad;
+        spacing: TrackCols.gap;
+        alignment: stretch;
+        Text {
+            min-width: TrackCols.num;
+            max-width: TrackCols.num;
+            text: "№";
+            color: Palette.secondary;
+            font-size: Type.cap;
+            font-weight: Type.semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Rectangle { min-width: TrackCols.cover; max-width: TrackCols.cover; }
+        Text {
+            horizontal-stretch: 1;
+            text: @tr("Название");
+            color: Palette.secondary;
+            font-size: Type.cap;
+            font-weight: Type.semibold;
+            vertical-alignment: center;
+        }
+        if root.mode >= 1 : Text {
+            min-width: TrackCols.artist;
+            max-width: TrackCols.artist;
+            text: @tr("Исполнитель");
+            color: Palette.secondary;
+            font-size: Type.cap;
+            font-weight: Type.semibold;
+            vertical-alignment: center;
+        }
+        if root.mode == 2 : Text {
+            min-width: root.show-source ? TrackCols.album : TrackCols.when;
+            max-width: self.min-width;
+            text: root.album-label;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            font-weight: Type.semibold;
+            vertical-alignment: center;
+        }
+        if root.mode == 2 && root.show-source : Text {
+            min-width: TrackCols.source;
+            max-width: TrackCols.source;
+            text: @tr("Источник");
+            color: Palette.secondary;
+            font-size: Type.cap;
+            font-weight: Type.semibold;
+            vertical-alignment: center;
+        }
+        Rectangle { min-width: TrackCols.action; max-width: TrackCols.action; }
+        Rectangle { min-width: TrackCols.action; max-width: TrackCols.action; }
+        Text {
+            min-width: TrackCols.duration;
+            max-width: TrackCols.duration;
+            text: @tr("Время");
+            color: Palette.secondary;
+            font-size: Type.cap;
+            font-weight: Type.semibold;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}

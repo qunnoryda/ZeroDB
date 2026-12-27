@@ -1,0 +1,308 @@
+// Общее для плейлистов: кнопки, обложка-мозаика, пункты меню.
+
+
+// ---------- Мелкие компоненты
+
+// Компактная кнопка 32 (строки отчёта, «Найти», «Выбрать»): радиус Layout.radius-s, отступы 12, текст Type.cap.
+import { Button, Icon } from "base.slint";
+import { Icons } from "icons.slint";
+import { Dock, Layout, Motion, Palette, Type } from "theme.slint";
+export component CompactButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <int> kind: 1;                  // 0 primary, 1 secondary, 2 ghost
+    in property <color> base: transparent;
+    callback clicked();
+
+    property <color> fg: root.kind == 0 ? Palette.on-accent : Palette.text;
+
+    height: 32px;
+    width: label.preferred-width + (root.has-icon ? 46px : 24px);
+    horizontal-stretch: 0;
+    border-radius: Layout.radius-s;
+    background: root.kind == 0 ? (area.pressed ? Palette.accent-down : (area.has-hover ? Palette.accent-hover : Palette.accent))
+        : (root.kind == 1 ? (area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : Palette.surface))
+        : (area.pressed ? Palette.pressed : (area.has-hover ? Palette.hover : root.base)));
+    border-width: root.kind == 1 ? 1px : 0px;
+    border-color: Palette.outline;
+    // плавная смена цвета при наведении и нажатии
+    animate background { duration: area.pressed ? Motion.press : Motion.hover; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: Layout.space-sm;
+        padding-right: Layout.space-sm;
+        spacing: 6px;
+        alignment: center;
+        if root.has-icon : Icon {
+            size: 16px;
+            source: root.icon;
+            colorize: root.fg;
+        }
+        label := Text {
+            text: root.text;
+            color: root.fg;
+            font-size: Type.cap;
+            font-weight: Type.semibold;
+            vertical-alignment: center;
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Бейдж 22 (радиус 11), ширина по тексту: «Только метаданные», «Проверить: N» (состояния, требующие внимания).
+// «Локально» и источник в строках — тихий текст без плашки (playlist.slint).
+// kind: 0 локально, 1 онлайн-источник, 2 только метаданные, 3 проверка (accent).
+export component PlBadge inherits Rectangle {
+    in property <string> text;
+    in property <int> kind: 1;
+    callback clicked();
+
+    height: 22px;
+    width: label.width + 20px;
+    horizontal-stretch: 0;
+    border-radius: Layout.radius-m;
+    background: root.kind == 0 ? Palette.success-soft
+        : (root.kind == 1 ? Palette.pressed : (root.kind == 2 ? Palette.disabled-bg : Palette.selected));
+    animate background { duration: Motion.hover; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    label := Text {
+        x: 10px;
+        y: 0;
+        width: self.preferred-width;
+        height: parent.height;
+        text: root.text;
+        color: root.kind == 0 ? Palette.success
+            : (root.kind == 1 ? Palette.secondary : (root.kind == 2 ? Palette.disabled-fg : Palette.accent));
+        font-size: Type.cap;
+        font-weight: Type.semibold;
+        vertical-alignment: center;
+    }
+
+    // на весь бейдж; объявлен последним, поэтому перехватывает клик
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Мозаика обложки: ≥ 4 обложки — 2×2 (квадранты (size − 4) / 2, зазор 4); 1–3 — первая; 0 — заглушка.
+export component PlaylistCover inherits Rectangle {
+    in property <[image]> covers;
+    in property <length> size: 184px;
+
+    width: root.size;
+    height: root.size;
+    border-radius: Layout.radius-l;
+    // обрезка картинок берёт угловые радиусы — задаём явно (маска фоном на «стекле» видна квадратом)
+    border-top-left-radius: Layout.radius-l;
+    border-top-right-radius: Layout.radius-l;
+    border-bottom-left-radius: Layout.radius-l;
+    border-bottom-right-radius: Layout.radius-l;
+    clip: true;
+    background: root.covers.length >= 4 ? transparent : Palette.pressed;
+
+    if root.covers.length >= 4 : Image {
+        x: 0;
+        y: 0;
+        width: (root.size - 4px) / 2;
+        height: (root.size - 4px) / 2;
+        source: root.covers[0];
+        image-fit: cover;
+    }
+    if root.covers.length >= 4 : Image {
+        x: (root.size + 4px) / 2;
+        y: 0;
+        width: (root.size - 4px) / 2;
+        height: (root.size - 4px) / 2;
+        source: root.covers[1];
+        image-fit: cover;
+    }
+    if root.covers.length >= 4 : Image {
+        x: 0;
+        y: (root.size + 4px) / 2;
+        width: (root.size - 4px) / 2;
+        height: (root.size - 4px) / 2;
+        source: root.covers[2];
+        image-fit: cover;
+    }
+    if root.covers.length >= 4 : Image {
+        x: (root.size + 4px) / 2;
+        y: (root.size + 4px) / 2;
+        width: (root.size - 4px) / 2;
+        height: (root.size - 4px) / 2;
+        source: root.covers[3];
+        image-fit: cover;
+    }
+    if root.covers.length >= 1 && root.covers.length < 4 : Image {
+        width: root.size;
+        height: root.size;
+        source: root.covers[0];
+        image-fit: cover;
+    }
+    if root.covers.length == 0 : Icon {
+        x: (root.size - self.width) / 2;
+        y: (root.size - self.height) / 2;
+        size: 40px;
+        source: Icons.list-music;
+        colorize: Palette.secondary;
+    }
+}
+
+// Пункт попап-меню 36 с подсказкой справа (F2, Del) и необязательной иконкой.
+export component PlMenuItem inherits Rectangle {
+    in property <string> text;
+    in property <string> hint;
+    in property <bool> has-icon: false;
+    in property <image> icon;
+    in property <bool> danger: false;
+    // false — пункт ещё не выехал (меню только открылось); enter-index — номер в каскаде
+    in property <bool> shown: true;
+    in property <int> enter-index: 0;
+    callback clicked();
+
+    height: 36px;
+    border-radius: Layout.radius-s;
+    background: area.has-hover ? Palette.glass-hover : transparent;
+    animate background { duration: Motion.hover; }
+    opacity: root.shown ? 1 : 0;
+    animate opacity {
+        delay: root.shown ? Motion.stagger(root.enter-index) : 0ms;
+        duration: root.shown ? Motion.pop : 0ms;
+        easing: ease-out-quad;
+    }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    // содержимое пункта выезжает на pop-offset снизу (внутренний блок: пункт в раскладке меню y не трогает)
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        y: root.shown ? 0px : Motion.pop-offset;
+        animate y {
+            delay: root.shown ? Motion.stagger(root.enter-index) : 0ms;
+            duration: root.shown ? Motion.pop : 0ms;
+            easing: spring(0);
+        }
+
+        HorizontalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding-left: Layout.space-sm;
+            padding-right: Layout.space-sm;
+            spacing: Layout.space-sm;
+            alignment: stretch;
+            if root.has-icon : Icon {
+                source: root.icon;
+                colorize: root.danger ? Palette.error : Palette.secondary;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.text;
+                color: root.danger ? Palette.error : Palette.text;
+                font-size: Type.body;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: root.hint;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Разделитель внутри попапа: 1 px rule с отступом 4.
+export component PlMenuSeparator inherits Rectangle {
+    height: 9px;
+    Rectangle {
+        x: 0;
+        y: 4px;
+        width: parent.width;
+        height: 1px;
+        background: Palette.rule;
+    }
+}
+
+// Снекбар-капсула над плеером: сообщение и необязательное действие справа. Создаётся по `if`, когда есть что показать;
+// убирает его тот, кто показал. Сам занимает всю область родителя (до низа окна), щелчки мимо капсулы пропускает.
+export component Snackbar inherits Rectangle {
+    in property <string> message;
+    in property <string> action;
+    in property <length> max-w: 560px;
+    callback acted();
+    // выезжает снизу с проявлением (создаётся при появлении)
+    property <bool> shown: false;
+
+    box := Rectangle {
+        width: Math.min(parent.width - 48px, root.max-w);
+        height: 52px;
+        x: (parent.width - self.width) / 2;
+        // тост — капсула
+        border-radius: self.height / 2;
+        Timer {
+            interval: 16ms;
+            running: true;
+            triggered => {
+                self.running = false;
+                root.shown = true;
+            }
+        }
+        // появление: подъём на 12 px, проявление быстрее подъёма
+        // нижний край — на Dock.inset выше низа экрана (над плеером)
+        y: parent.height - Dock.inset - self.height + (root.shown ? 0px : (Motion.reduced ? 0px : 12px));
+        opacity: root.shown ? 1 : 0;
+        animate y { duration: Motion.pop-open; easing: spring(0); }
+        animate opacity { duration: Motion.pop-fade; easing: ease-out-quad; }
+        background: Palette.surface;
+        border-width: 1px;
+        border-color: Palette.hairline;
+        accessible-role: text;
+        accessible-label: root.message;
+        TouchArea { }   // клики не проходят к строкам под снекбаром
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 8px;
+            spacing: Layout.space-sm;
+            alignment: stretch;
+            Text {
+                horizontal-stretch: 1;
+                text: root.message;
+                color: Palette.text;
+                font-size: Type.body;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.action != "" : VerticalLayout {
+                alignment: center;
+                Button {
+                    text: root.action;
+                    kind: 2;
+                    base: Palette.surface;
+                    width: 112px;
+                    clicked => { root.acted(); }
+                }
+            }
+        }
+    }
+}

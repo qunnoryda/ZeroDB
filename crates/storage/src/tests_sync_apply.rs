@@ -170,16 +170,19 @@ fn rescan_keeps_tracks_that_favorites_and_history_point_to() {
 #[test]
 fn every_synced_setting_is_tracked_by_the_trigger() {
     let db = Db::open_in_memory().unwrap();
-    for key in crate::SYNCED_SETTINGS {
+    let family: Vec<String> = crate::SYNCED_PREFIXES.iter().map(|p| format!("{p}0")).collect();
+    let keys: Vec<&str> = crate::SYNCED_SETTINGS.iter().copied().chain(family.iter().map(String::as_str)).collect();
+    for key in &keys {
         db.set_setting(key, "v1").unwrap();
     }
+    db.set_setting("wave.queue", "[]").unwrap();
     db.set_setting("playback.volume", "0.5").unwrap();
     // Повторная запись существующей настройки (обычное сохранение в программе) тоже проходит.
-    for key in crate::SYNCED_SETTINGS {
+    for key in &keys {
         db.set_setting(key, "v2").unwrap();
     }
     let changed = db.sync_settings_since(0).unwrap();
-    assert_eq!(changed.len(), crate::SYNCED_SETTINGS.len(), "у каждой настройки из списка есть триггер");
+    assert_eq!(changed.len(), keys.len(), "у каждой настройки из списка есть триггер");
     assert!(changed.iter().all(|s| s.key != "playback.volume"), "громкость не синхронизируется");
 }
 
@@ -210,6 +213,34 @@ fn saved_releases_apply_with_deletion_winning_ties() {
 }
 
 #[test]
+fn copy_search_picks_playlist_items_whose_local_file_is_gone() {
+    let mut db = db_with_root();
+    let gone = local(&mut db, "/music/gone.mp3", "Gone");
+    let unused = local(&mut db, "/music/unused.mp3", "Unused");
+    let kept = local(&mut db, "/music/kept.mp3", "Kept");
+    let csv = db.insert_placeholder_recording("Csv", "Artist", "", None, None, core_model::PlaylistImportFormat::Csv).unwrap();
+    let p = db.create_playlist("Mix", PlaylistKind::Imported, Some(core_model::PlaylistImportFormat::Csv)).unwrap();
+    let item = |rec, key: Option<&str>| NewPlaylistItem {
+        recording_id: rec,
+        preferred_candidate_id: None,
+        source_key: key.map(str::to_owned),
+        raw_import_ref: None,
+    };
+    db.add_playlist_items(p, &[item(gone, None), item(kept, None), item(csv, Some("k"))]).unwrap();
+    for rec in [gone, unused] {
+        db.conn.execute("DELETE FROM local_files WHERE candidate_id IN (SELECT id FROM audio_candidates WHERE recording_id = ?1)", [rec.0]).unwrap();
+        db.conn.execute("DELETE FROM audio_candidates WHERE recording_id = ?1", [rec.0]).unwrap();
+    }
+    assert_eq!(db.sync_recordings_needing_copy(1_000, 100, 10).unwrap(), vec![gone]);
+
+    // копия нашлась у другой записи: строка переходит на неё
+    let candidate = db.playlist_tracks(p).unwrap()[1].candidate_id.unwrap();
+    assert_eq!(db.relink_playlist_items(gone, kept, candidate).unwrap(), 1);
+    assert_eq!(db.playlist_tracks(p).unwrap()[0].candidate_id, Some(candidate));
+    assert!(db.sync_recordings_needing_copy(1_000, 100, 10).unwrap().is_empty());
+}
+
+#[test]
 fn copy_search_picks_synced_placeholders_once_per_period() {
     let mut db = Db::open_in_memory().unwrap();
     let rec = db.sync_apply_recording("r1", &track("Lonely"), 0, 1).unwrap();
@@ -217,4 +248,108 @@ fn copy_search_picks_synced_placeholders_once_per_period() {
     db.sync_mark_copy_tried(rec, 1_000).unwrap();
     assert!(db.sync_recordings_needing_copy(1_050, 100, 10).unwrap().is_empty());
     assert_eq!(db.sync_recordings_needing_copy(1_200, 100, 10).unwrap(), vec![rec]);
+}
+
+#[test]
+fn rating_from_other_device_applies_through_alias() {
+    let mut db = db_with_root();
+    let own = local(&mut db, "/music/c.mp3", "Song C");
+    // Первая привязка через алиас: оценка с сервера новее локальной версии.
+    let far_future = 4_000_000_000_000_i64;
+    let id = db.sync_apply_recording("their-uid", &track("Song C"), 4, far_future).unwrap();
+    assert_eq!(id, own);
+    let rating: i64 = db.conn.query_row("SELECT rating FROM recordings WHERE id = ?1", [own.0], |r| r.get(0)).unwrap();
+    assert_eq!(rating, 4, "оценка применяется в ветке создания алиаса");
+
+    // Повторная версия через найденный алиас (uid другой) тоже применяется.
+    db.sync_apply_recording("their-uid", &track("Song C"), 2, far_future + 1).unwrap();
+    let rating: i64 = db.conn.query_row("SELECT rating FROM recordings WHERE id = ?1", [own.0], |r| r.get(0)).unwrap();
+    assert_eq!(rating, 2, "оценка переносится через алиас, свой uid не меняется");
+    assert_ne!(uid_of(&db, own), "their-uid");
+
+    // Более старая версия не перетирает.
+    db.sync_apply_recording("their-uid", &track("Song C"), 5, far_future - 1).unwrap();
+    let rating: i64 = db.conn.query_row("SELECT rating FROM recordings WHERE id = ?1", [own.0], |r| r.get(0)).unwrap();
+    assert_eq!(rating, 2);
+}
+
+#[test]
+fn favorite_removed_here_does_not_return_with_smaller_uid() {
+    let mut db = Db::open_in_memory().unwrap();
+    let rec = db.sync_apply_recording("r1", &track("Fav"), 0, 1).unwrap();
+    db.set_favorite(rec, true).unwrap();
+    let mine: String = db.conn.query_row("SELECT uid FROM favorites", [], |r| r.get(0)).unwrap();
+    // Меньший uid удалили здесь позже, чем он изменён: при слиянии он не должен вернуться.
+    db.conn
+        .execute("INSERT INTO sync_tombstones (table_name, uid, deleted_at) VALUES ('favorites', '0', 1000)", [])
+        .unwrap();
+    assert_eq!(db.sync_apply_favorite("0", Some(rec), 5, 5, false).unwrap(), ApplyOutcome::Skipped);
+    let now: String = db.conn.query_row("SELECT uid FROM favorites", [], |r| r.get(0)).unwrap();
+    assert_eq!(now, mine);
+}
+
+/// Избранное с телефона: копия известна только по провайдеру и id — её можно слушать, название источника обычное.
+#[test]
+fn network_track_from_phone_is_playable() {
+    let mut db = Db::open_in_memory().unwrap();
+    let mut add = |uid: &str, provider: &str, external: &str| {
+        let mut t = track(uid);
+        t.provider = Some(provider.into());
+        t.external_id = Some(external.into());
+        let id = db.sync_apply_recording(uid, &t, 0, 1_000).unwrap();
+        db.candidate_rows_for_recording(id).unwrap().remove(0)
+    };
+    let yt = add("u1", "adapter:zerodb-ytdlp/youtube", "abcdefghijk");
+    assert_eq!((yt.provider_name.as_str(), yt.stream_allowed, yt.download_allowed), ("YouTube", true, true));
+    assert_eq!(yt.external_url.as_deref(), Some("https://www.youtube.com/watch?v=abcdefghijk"));
+    let sc = add("u2", "adapter:zerodb-ytdlp/soundcloud", "https://soundcloud.com/a/t");
+    assert_eq!((sc.provider_name.as_str(), sc.stream_allowed, sc.download_allowed), ("SoundCloud", true, false));
+    assert_eq!(sc.external_url.as_deref(), Some("https://soundcloud.com/a/t"));
+}
+
+/// Миграция 14 чинит уже записанные копии и не трогает обычные; итог тот же, что у новой записи.
+#[test]
+fn migration_14_repairs_tracks_from_phone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v13.db");
+    let ids = [
+        ("adapter:zerodb-ytdlp/youtube", "abcdefghijk"),
+        ("adapter:zerodb-ytdlp/ytmusic", "abcdefghijk"),
+        ("adapter:zerodb-ytdlp/soundcloud", "https://soundcloud.com/a/t"),
+        ("adapter:zerodb-ytdlp/deezer", "42"),
+        ("audius", "x1"),
+        ("internet_archive", "item/a.mp3"),
+        ("jamendo", "7"),
+        ("opensubsonic:home", "t1"),
+    ];
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(PRAGMAS).unwrap();
+        for sql in &crate::schema::MIGRATIONS[..13] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 13).unwrap();
+        conn.execute(
+            "INSERT INTO recordings (title, title_norm, artist_display, artist_norm, metadata_origin, created_at, updated_at)
+             VALUES ('Old', 'old', 'Artist', 'artist', 'ExternalAdapter', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let add = "INSERT INTO audio_candidates (recording_id, provider_id, provider_display_name, external_id, metadata_origin, download_allowed)
+                   VALUES (1, ?1, ?1, ?2, ?3, 1)";
+        for (provider, external) in ids {
+            conn.execute(add, [provider, external, "ExternalAdapter"]).unwrap();
+        }
+        conn.execute(add, ["audius", "denied", "remote:audius"]).unwrap();
+    }
+    let db = Db::open(&path).unwrap();
+    let rows = db.candidate_rows_for_recording(RecordingId(1)).unwrap();
+    assert_eq!(rows.len(), ids.len() + 1);
+    for (row, (provider, external)) in rows.iter().zip(ids) {
+        let (name, download) = crate::remote::provider_defaults(provider);
+        assert!(row.stream_allowed, "{provider}");
+        assert_eq!((row.provider_name.as_str(), row.download_allowed), (name, download), "{provider}");
+        assert_eq!(row.external_url, crate::remote::track_page(provider, external), "{provider}");
+    }
+    assert!(!rows[ids.len()].stream_allowed, "запрет источника остаётся");
 }

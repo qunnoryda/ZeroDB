@@ -3,6 +3,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -26,12 +28,41 @@ pub fn load(path: &Path) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
+/// Читает конфиг перед изменением и сохранением: отсутствие файла или битый JSON — пустой объект,
+/// ошибка чтения — `Err`, чтобы следующий `save` не стёр существующие аккаунты.
+pub fn load_for_update(path: &Path) -> io::Result<Value> {
+    match fs::read_to_string(path) {
+        Ok(s) => Ok(serde_json::from_str::<Value>(&s)
+            .ok()
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn save(path: &Path, cfg: &Value) -> io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    let tmp = unique_tmp_path(path);
     let text = serde_json::to_string_pretty(cfg).map_err(io::Error::other)?;
     fs::write(&tmp, text)?;
-    fs::rename(&tmp, path)
+    let res = fs::rename(&tmp, path);
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Временный файл рядом с конфигом с уникальным именем (pid, время, счётчик): два процесса
+/// или два вызова не пишут в один `.tmp` и не затирают данные друг друга.
+fn unique_tmp_path(path: &Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!("{name}.{}.{nanos}.{seq}.tmp", std::process::id()))
 }
 
 fn non_empty_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -140,11 +171,48 @@ mod tests {
     }
 
     #[test]
+    fn save_uses_unique_tmp_and_leaves_no_tmp_behind() {
+        let dir = std::env::temp_dir().join(format!("zerodb-cfg-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(CONFIG_NAME);
+        // Раньше имя было общим (`…json.tmp`), и параллельные записи делили один файл.
+        assert_ne!(unique_tmp_path(&file), unique_tmp_path(&file));
+        save(&file, &json!({"accounts": {"youtube": {"browser": "edge"}}})).unwrap();
+        save(&file, &json!({"x": 1})).unwrap();
+        assert_eq!(load(&file), json!({"x": 1}));
+        let leftovers = fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "tmp"))
+            .count();
+        assert_eq!(leftovers, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn set_and_remove_account() {
         let mut cfg = json!({});
         set_account(&mut cfg, "youtube", json!({"browser": "edge"}));
         assert_eq!(status(&cfg, "youtube")["connected"], true);
         remove_account(&mut cfg, "youtube");
         assert_eq!(status(&cfg, "youtube")["connected"], false);
+    }
+
+    #[test]
+    fn load_for_update_missing_and_broken_json() {
+        let dir = std::env::temp_dir().join(format!("zerodb-cfg-upd-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(CONFIG_NAME);
+        assert_eq!(load_for_update(&file).unwrap(), json!({}));
+        fs::write(&file, "{broken").unwrap();
+        assert_eq!(load_for_update(&file).unwrap(), json!({}));
+        fs::write(&file, "[1, 2]").unwrap();
+        assert_eq!(load_for_update(&file).unwrap(), json!({}));
+        fs::write(&file, r#"{"accounts": {"youtube": {"browser": "firefox"}}}"#).unwrap();
+        assert_eq!(
+            load_for_update(&file).unwrap(),
+            json!({"accounts": {"youtube": {"browser": "firefox"}}})
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

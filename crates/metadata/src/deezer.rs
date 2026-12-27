@@ -28,6 +28,21 @@ pub struct DzTrack {
     pub cover_xl: Option<String>,
 }
 
+/// Трек из списка Deezer вместе с популярностью (`rank`, до миллиона; 0 — неизвестна).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DzRanked {
+    pub track: DzTrack,
+    pub rank: u64,
+}
+
+/// Громкость и темп записи (`/track/{id}`). Ноль — Deezer не знает.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DzSound {
+    /// Громкость записи, дБ: тихое фортепиано — около −19, плотная электроника — около −5.
+    pub gain: f32,
+    pub bpm: f32,
+}
+
 /// Исполнитель Deezer (`/search/artist`, `/artist/{id}`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DzArtist {
@@ -131,6 +146,37 @@ impl Deezer {
         }
     }
 
+    /// Популярные треки исполнителя с их популярностью; недоступные для прослушивания пропущены.
+    pub fn artist_top_ranked(&self, artist_id: u64, limit: u32) -> Result<Vec<DzRanked>> {
+        self.ranked(&format!("{BASE}/artist/{artist_id}/top"), limit)
+    }
+
+    /// «Радио» исполнителя: его треки и треки похожих, подобранные Deezer.
+    pub fn artist_radio(&self, artist_id: u64, limit: u32) -> Result<Vec<DzRanked>> {
+        self.ranked(&format!("{BASE}/artist/{artist_id}/radio"), limit)
+    }
+
+    /// Общий хит-парад.
+    pub fn chart(&self, limit: u32) -> Result<Vec<DzRanked>> {
+        self.ranked(&format!("{BASE}/chart/0/tracks"), limit)
+    }
+
+    fn ranked(&self, url: &str, limit: u32) -> Result<Vec<DzRanked>> {
+        let limit = limit.to_string();
+        match self.http.get_text(Service::Deezer, url, &[("limit", limit.as_str())])? {
+            Some(body) => parse_ranked(&body),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Громкость и темп трека. `Ok(None)` — такого трека нет.
+    pub fn track_sound(&self, track_id: u64) -> Result<Option<DzSound>> {
+        match self.http.get_text(Service::Deezer, &format!("{BASE}/track/{track_id}"), &[])? {
+            Some(body) => parse_sound(&body),
+            None => Ok(None),
+        }
+    }
+
     /// Похожие исполнители (связи Deezer: `/artist/{id}/related`), до `limit`.
     pub fn artist_related(&self, artist_id: u64, limit: u32) -> Result<Vec<DzArtist>> {
         let url = format!("{BASE}/artist/{artist_id}/related");
@@ -217,6 +263,39 @@ pub fn parse_search(json: &str) -> Result<Vec<DzTrack>> {
     let data = v.get("data").cloned().unwrap_or(Value::Array(Vec::new()));
     let raw: Vec<RawTrack> = serde_json::from_value(data)?;
     Ok(raw.into_iter().map(DzTrack::from).collect())
+}
+
+/// Parse a track list keeping `rank`; без названия, без исполнителя и `readable: false` пропускаются.
+pub fn parse_ranked(json: &str) -> Result<Vec<DzRanked>> {
+    let v: Value = serde_json::from_str(json)?;
+    if is_no_data(&v)? {
+        return Ok(Vec::new());
+    }
+    let Some(data) = v.get("data").and_then(Value::as_array) else { return Ok(Vec::new()) };
+    let mut out = Vec::with_capacity(data.len());
+    for item in data {
+        if item.get("readable").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        // Один испорченный элемент не должен стоить всего списка.
+        let Ok(raw) = serde_json::from_value::<RawTrack>(item.clone()) else { continue };
+        let track = DzTrack::from(raw);
+        if track.id == 0 || track.title.trim().is_empty() || track.artist.trim().is_empty() {
+            continue;
+        }
+        out.push(DzRanked { track, rank: item.get("rank").and_then(Value::as_u64).unwrap_or(0) });
+    }
+    Ok(out)
+}
+
+/// Parse `gain` and `bpm` of `/track/{id}`.
+pub fn parse_sound(json: &str) -> Result<Option<DzSound>> {
+    let v: Value = serde_json::from_str(json)?;
+    if is_no_data(&v)? {
+        return Ok(None);
+    }
+    let num = |key: &str| v.get(key).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    Ok(Some(DzSound { gain: num("gain"), bpm: num("bpm") }))
 }
 
 /// Parse a `{"data":[...]}` list of artists or albums (or an error envelope).
@@ -427,6 +506,27 @@ mod artist_tests {
         assert_eq!(found[1].nb_tracks, None);
         assert!(parse_playlist_search(r#"{"error":{"code":800,"message":"no data"}}"#).unwrap().is_empty());
         assert!(parse_playlist_search(r#"{"error":{"code":4,"message":"quota"}}"#).is_err());
+    }
+
+    #[test]
+    fn parses_ranked_tracks_and_sound() {
+        let list = parse_ranked(
+            r#"{"data":[
+                {"id":1,"title":"Одна","rank":900000,"readable":true,"artist":{"name":"А"}},
+                {"id":2,"title":"Закрытая","rank":5,"readable":false,"artist":{"name":"А"}},
+                {"id":3,"title":"","artist":{"name":"А"}},
+                {"id":"не число","title":"Сломанная","artist":{"name":"А"}},
+                {"id":4,"title":"Без ранга","artist":{"name":"Б"}}],"total":5}"#,
+        )
+        .unwrap();
+        assert_eq!(list.iter().map(|t| (t.track.id, t.rank)).collect::<Vec<_>>(), [(1, 900_000), (4, 0)]);
+        assert!(parse_ranked(r#"{"error":{"code":800,"message":"no data"}}"#).unwrap().is_empty());
+        assert!(parse_ranked(r#"{"error":{"code":4,"message":"quota"}}"#).is_err());
+
+        let sound = parse_sound(r#"{"id":1,"title":"x","bpm":123.4,"gain":-9.5}"#).unwrap();
+        assert_eq!(sound, Some(DzSound { gain: -9.5, bpm: 123.4 }));
+        assert_eq!(parse_sound(r#"{"id":1,"bpm":0}"#).unwrap(), Some(DzSound::default()));
+        assert_eq!(parse_sound(r#"{"error":{"code":800}}"#).unwrap(), None);
     }
 
     #[test]

@@ -1,0 +1,627 @@
+// Экраны фонотеки: треки, избранное, альбомы, исполнители.
+
+import { Button, DirectScrollView, PageBg, Scroll } from "base.slint";
+import { Icons } from "icons.slint";
+import { AlbumMenu, RevealIn, TopBar, TrackMenu, TrackTableHead } from "menus.slint";
+import { ChoiceMenu } from "popups.slint";
+import { AlbumTile, ArtistRow, EmptyState, TrackRow } from "rows.slint";
+import { SearchField } from "search_field.slint";
+import { Dock, Fmt, Glassy, Layout, Motion, Palette, TrackCols, Type } from "theme.slint";
+import { AlbumData, ArtistData, TrackRowData } from "types.slint";
+import { ListView } from "std-widgets.slint";
+
+// ---------- 0: Треки
+export component TracksScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
+    in property <[TrackRowData]> tracks;
+    in property <int> track-count: 0;
+    in property <bool> scanning: false;
+    in property <string> scan-status;
+    in-out property <string> search-query;
+    callback play-track(int);
+    callback play-all(bool);
+    callback toggle-favorite(int);
+    callback play-next-track(int);
+    callback enqueue-track(int);
+    callback playlist-picker-requested(int, length, length);
+    callback request-track-cover(int);
+    callback search-edited(string);
+    callback navigate(int);
+    // порядок списка: подписи и выбранный
+    in property <[string]> sort-items;
+    in property <int> sort-index: 0;
+    callback sort-picked(int);
+
+    clip: true;
+
+    // режим колонок: общий для заголовка и строк (TrackCols.mode-for)
+    property <int> mode: TrackCols.mode-for(root.width);
+    in property <bool> online-metadata: false;
+    callback refresh-metadata(int);
+    property <int> menu-id: -1;
+    property <length> menu-x;
+    property <length> menu-y;
+
+    // Колесо над строкой: прокрутка без сглаживания (см. TrackRow.wheel-direct), границы как у ListView.
+    function scroll-list(dy: float) {
+        let lo = Math.min(0px, list.height - list.content-height);
+        list.content-y = Math.min(0px, Math.max(lo, list.content-y + dy * 1px));
+    }
+
+    function open-menu(id: int, x: length, y: length) {
+        root.menu-id = id;
+        root.menu-x = x - root.absolute-position.x;
+        root.menu-y = y - root.absolute-position.y;
+        ctx-menu.show();
+    }
+
+    // контекстное меню строки ⋯
+    ctx-menu := TrackMenu {
+        x: root.menu-x;
+        y: root.menu-y;
+        track-id: root.menu-id;
+        play-next => { root.play-next-track(root.menu-id); }
+        enqueue => { root.enqueue-track(root.menu-id); }
+        playlist-item: true;
+        playlist-requested => {
+            root.playlist-picker-requested(root.menu-id, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+        }
+        online-metadata: root.online-metadata;
+        refresh-metadata => { root.refresh-metadata(root.menu-id); }
+    }
+
+    VerticalLayout {
+        TopBar {
+            title: @tr("Треки");
+            subtitle: root.scanning ? root.scan-status : Fmt.tracks-label(root.track-count);
+            if !Glassy.bar-search : SearchField {
+                min-width: 280px;
+                max-width: 280px;
+                text: root.search-query;
+                placeholder: @tr("Поиск по фонотеке");
+                show-history: true;
+                edited(t) => {
+                    root.search-query = t;
+                    root.search-edited(t);
+                    root.navigate(3);
+                }
+            }
+        }
+
+        // панель инструментов 52
+        PageBg {
+            height: Layout.toolbar-h;
+            HorizontalLayout {
+                padding-left: Layout.page-pad;
+                padding-right: Layout.page-pad;
+                spacing: Layout.space-xs;
+                alignment: stretch;
+                Button {
+                    text: @tr("Играть");
+                    kind: 0;
+                    has-icon: true;
+                    icon: Icons.play;
+                    width: 120px;
+                    enabled: root.track-count > 0;
+                    clicked => { root.play-all(false); }
+                }
+                Button {
+                    text: @tr("Перемешать");
+                    kind: 1;
+                    has-icon: true;
+                    icon: Icons.shuffle;
+                    width: 172px;
+                    enabled: root.track-count > 0;
+                    clicked => { root.play-all(true); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                sort-btn := Button {
+                    text: @tr("Порядок: {}", (root.sort-items.length > root.sort-index ? root.sort-items[root.sort-index] : ""));
+                    kind: 2;
+                    horizontal-stretch: 0;
+                    width: self.preferred-width;
+                    base: transparent;
+                    has-icon: true;
+                    icon: Icons.chevron-down;
+                    clicked => { sort-menu.show(); }
+                }
+            }
+            sort-menu := ChoiceMenu {
+                // окно меню — во всё окно; меню вырастает из кнопки «Порядок» (координаты окна)
+                host-x: parent.absolute-position.x;
+                host-y: parent.absolute-position.y;
+                anchor-x: sort-btn.absolute-position.x;
+                anchor-y: sort-btn.absolute-position.y;
+                anchor-w: sort-btn.width;
+                anchor-h: sort-btn.height;
+                menu-width: 240px;
+                items: root.sort-items;
+                current: root.sort-index;
+                picked(i) => { root.sort-picked(i); }
+            }
+        }
+
+        TrackTableHead { mode: root.mode; }
+
+        list := ListView {
+            changed content-y => { Motion.scroll-tick += 1; }
+            vertical-stretch: 1;
+            for track[i] in root.tracks : TrackRow {
+                width: list.width;
+                tail: i == root.tracks.length - 1 ? Dock.inset : 0px;
+                mode: root.mode;
+                index: i;
+                recording-id: track.recording-id;
+                title: track.title;
+                artist: track.artist;
+                album: track.album;
+                duration: track.duration;
+                cover: track.cover;
+                has-cover: track.has-cover;
+                favorite: track.favorite;
+                rating: track.rating;
+                playing: track.playing;
+                want-cover: true;
+                base: transparent;
+                play => { root.play-track(i); }
+                favorite-clicked(id) => { root.toggle-favorite(id); }
+                menu-requested(id, x, y) => { root.open-menu(id, x, y); }
+                wheel-direct: !Motion.smooth-scroll;
+                wheel(dy) => { root.scroll-list(dy); }
+                cover-requested(idx) => { root.request-track-cover(idx); }
+            }
+        }
+    }
+}
+
+// ---------- 6: Избранное: та же таблица, что у «Треки»; очередь = список избранного (с выбранной строки)
+export component FavoritesScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
+    in property <[TrackRowData]> tracks;
+    // сохранённые релизы (сердечко на странице онлайн-альбома)
+    in property <[AlbumData]> saved-albums;
+    callback open-saved-album(int);
+    callback request-saved-album-cover(int);
+    callback play-track(int);
+    callback play-all(bool);
+    callback toggle-favorite(int);
+    callback play-next-track(int);
+    callback enqueue-track(int);
+    callback playlist-picker-requested(int, length, length);
+    callback request-track-cover(int);
+    // перенос строки мышью (как в плейлисте): (строка из, позиция после удаления)
+    callback move-favorite(int, int);
+    property <int> drag-from: -1;
+    property <bool> drag-active: false;
+    property <int> drag-gap: -1;
+    // указатель при перетаскивании в координатах видимой области списка (для автопрокрутки)
+    property <length> drag-view-y: 0px;
+    property <length> autoscroll-edge: 48px;
+
+    clip: true;
+
+    property <int> mode: TrackCols.mode-for(root.width);
+    in property <bool> online-metadata: false;
+    callback refresh-metadata(int);
+    property <int> menu-id: -1;
+    property <length> menu-x;
+    property <length> menu-y;
+
+    function open-menu(id: int, x: length, y: length) {
+        root.menu-id = id;
+        root.menu-x = x - root.absolute-position.x;
+        root.menu-y = y - root.absolute-position.y;
+        ctx-menu.show();
+    }
+
+    ctx-menu := TrackMenu {
+        x: root.menu-x;
+        y: root.menu-y;
+        track-id: root.menu-id;
+        play-next => { root.play-next-track(root.menu-id); }
+        enqueue => { root.enqueue-track(root.menu-id); }
+        playlist-item: true;
+        playlist-requested => {
+            root.playlist-picker-requested(root.menu-id, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+        }
+        online-metadata: root.online-metadata;
+        refresh-metadata => { root.refresh-metadata(root.menu-id); }
+    }
+
+    function begin-drag(from: int) {
+        root.drag-from = from;
+        root.drag-active = true;
+        root.drag-gap = from;
+    }
+
+    function update-drag(content-y-pos: length) {
+        if (!root.drag-active) {
+            return;
+        }
+        root.drag-view-y = content-y-pos + list.content-y;
+        root.drag-gap = Math.max(0, Math.min(root.tracks.length, Math.round(content-y-pos / Layout.row-h)));
+    }
+
+    function finish-drag() {
+        if (!root.drag-active) {
+            return;
+        }
+        let from = root.drag-from;
+        let gap = root.drag-gap;
+        root.drag-from = -1;
+        root.drag-active = false;
+        root.drag-gap = -1;
+        if (from < 0 || gap < 0 || gap == from || gap == from + 1) {
+            return;
+        }
+        // при переносе вниз индекс после удаления исходной строки сдвигается на 1
+        let to = gap > from ? gap - 1 : gap;
+        root.move-favorite(from, to);
+    }
+
+    function cancel-drag() {
+        root.drag-from = -1;
+        root.drag-active = false;
+        root.drag-gap = -1;
+    }
+
+    VerticalLayout {
+        TopBar {
+            title: @tr("Избранное");
+            subtitle: root.saved-albums.length > 0
+                ? Fmt.tracks-label(root.tracks.length) + " · " + Fmt.albums-label(root.saved-albums.length)
+                : Fmt.tracks-label(root.tracks.length);
+        }
+
+        // «Альбомы и релизы»: ряд плиток с прокруткой по горизонтали (Shift+колесо или колесо по ряду)
+        if root.saved-albums.length > 0 : Rectangle {
+            height: 24px + 12px + 214px + Layout.space-xl;
+            Text {
+                x: Layout.page-pad;
+                y: 0px;
+                height: 24px;
+                text: @tr("Альбомы и релизы");
+                color: Palette.secondary;
+                font-size: Type.cap;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+            }
+            // шаг плиток 184 = 160 + промежуток 24; плитки создаются только в видимой части ряда (с запасом в одну плитку)
+            saved-row := Flickable {
+                x: 0;
+                y: 36px;
+                width: parent.width;
+                height: 214px;
+                content-width: Math.max(self.width, Layout.page-pad * 2 + root.saved-albums.length * 184px - Layout.gutter);
+                interactive: true;
+                for album[i] in root.saved-albums : saved-cell := Rectangle {
+                    x: Layout.page-pad + i * 184px;
+                    y: 0;
+                    width: 160px;
+                    height: 214px;
+                    if saved-cell.x + 160px + 184px >= -saved-row.content-x && saved-cell.x <= -saved-row.content-x + saved-row.width + 184px : AlbumTile {
+                        x: 0;
+                        y: 0;
+                        width: 160px;
+                        index: i;
+                        enter-index: i + 2;
+                        title: album.title;
+                        artist: album.artist;
+                        cover: album.cover;
+                        has-cover: album.has-cover;
+                        want-cover: true;
+                        clicked => { root.open-saved-album(i); }
+                        cover-requested(idx) => { root.request-saved-album-cover(idx); }
+                    }
+                }
+            }
+        }
+
+        // панель инструментов 52: проявляется при открытии экрана
+        PageBg {
+            height: Layout.toolbar-h;
+            opacity: Motion.entering ? 0 : 1;
+            animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+            HorizontalLayout {
+                padding-left: Layout.page-pad;
+                padding-right: Layout.page-pad;
+                spacing: Layout.space-xs;
+                alignment: stretch;
+                Button {
+                    text: @tr("Играть");
+                    kind: 0;
+                    has-icon: true;
+                    icon: Icons.play;
+                    width: 120px;
+                    enabled: root.tracks.length > 0;
+                    clicked => { root.play-all(false); }
+                }
+                Button {
+                    text: @tr("Перемешать");
+                    kind: 1;
+                    has-icon: true;
+                    icon: Icons.shuffle;
+                    width: 172px;
+                    enabled: root.tracks.length > 0;
+                    clicked => { root.play-all(true); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+
+        if root.tracks.length == 0 && root.saved-albums.length == 0 : RevealIn {
+            vertical-stretch: 1;
+            EmptyState {
+                width: parent.width;
+                y: 0;
+                height: parent.height - Dock.inset;
+                icon: Icons.heart;
+                title: @tr("Избранное пусто");
+                body: @tr("Здесь появятся треки и альбомы, отмеченные сердечком");
+            }
+        }
+        if root.tracks.length == 0 && root.saved-albums.length > 0 : Rectangle { vertical-stretch: 1; }
+
+        if root.tracks.length > 0 : TrackTableHead { mode: root.mode; }
+
+        Rectangle {
+            vertical-stretch: root.tracks.length > 0 ? 1 : 0;
+            clip: true;
+
+            list := ListView {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                changed content-y => { Motion.scroll-tick += 1; }
+                for track[i] in root.tracks : Rectangle {
+                    width: list.width;
+                    // последняя строка поднимается над плеером: пустое место Dock.inset учитывается в высоте обёртки
+                    height: Layout.row-h + (i == root.tracks.length - 1 ? Dock.inset : 0px);
+
+                    TrackRow {
+                        y: 0;
+                        width: parent.width;
+                        wheel-direct: !Motion.smooth-scroll;
+                        wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy * 1px, list.visible-height, list.content-height); }
+                        mode: root.mode;
+                        index: i;
+                        recording-id: track.recording-id;
+                        title: track.title;
+                        artist: track.artist;
+                        album: track.album;
+                        duration: track.duration;
+                        cover: track.cover;
+                        has-cover: track.has-cover;
+                        source: track.source;
+                        favorite: track.favorite;
+                        rating: track.rating;
+                        playing: track.playing;
+                        want-cover: true;
+                        // перенос строки мышью — за любое место строки, как в плейлисте
+                        draggable: true;
+                        drag-start => { root.begin-drag(i); }
+                        drag-move(y) => { root.update-drag(i * Layout.row-h + y); }
+                        drag-end => { root.finish-drag(); }
+                        drag-cancel => { root.cancel-drag(); }
+                        play => { root.play-track(i); }
+                        favorite-clicked(id) => { root.toggle-favorite(id); }
+                        menu-requested(id, x, y) => { root.open-menu(id, x, y); }
+                        cover-requested(idx) => { root.request-track-cover(idx); }
+                    }
+
+                    // рамка перетаскиваемой строки 2 px accent
+                    Rectangle {
+                        x: Layout.page-pad - 12px;
+                        y: 0;
+                        width: parent.width - 2 * (Layout.page-pad - 12px);
+                        height: Layout.row-h;
+                        border-width: 2px;
+                        border-color: Palette.accent;
+                        border-radius: Layout.radius-m;
+                        visible: root.drag-active && root.drag-from == i;
+                    }
+                }
+            }
+
+            // линия вставки при перетаскивании строки (позиция без анимации — иначе отстаёт от курсора)
+            Rectangle {
+                x: Layout.page-pad;
+                y: Math.max(0px, Math.min(parent.height - 2px, root.drag-gap * Layout.row-h + list.content-y - 1px));
+                width: parent.width - 2 * Layout.page-pad;
+                height: 2px;
+                border-radius: 1px;
+                background: Palette.accent;
+                opacity: (root.drag-active && root.drag-gap >= 0) ? 1 : 0;
+                visible: self.opacity > 0;
+                animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+            }
+
+            // перехватчик на время перетаскивания: если строка-источник уехала за край и ListView
+            // переиспользовал её элемент, движения и отпускание мыши приходят сюда
+            if root.drag-active : TouchArea {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                mouse-cursor: grabbing;
+                changed mouse-y => {
+                    if (self.has-hover) {
+                        root.update-drag(self.mouse-y - list.content-y);
+                    }
+                }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.up) {
+                        root.finish-drag();
+                    }
+                }
+            }
+
+            // автопрокрутка, когда строку тянут к верхнему или нижнему краю списка
+            Timer {
+                interval: 16ms;
+                // нижняя кромка списка — над плеером (высота минус Dock.inset); пустое место в конце не входит в расчёт позиции
+                running: root.drag-active && (root.drag-view-y < root.autoscroll-edge || root.drag-view-y > list.height - Dock.inset - root.autoscroll-edge);
+                triggered => {
+                    let edge = root.autoscroll-edge;
+                    let bottom = list.height - Dock.inset;
+                    let min-y = Math.min(0px, list.height - root.tracks.length * Layout.row-h - Dock.inset);
+                    if (root.drag-view-y < edge) {
+                        let depth = Math.clamp((edge - root.drag-view-y) / edge, 0, 1);
+                        list.content-y = Math.min(0px, list.content-y + 2px + 14px * depth);
+                    } else {
+                        let depth = Math.clamp((root.drag-view-y - (bottom - edge)) / edge, 0, 1);
+                        list.content-y = Math.max(min-y, list.content-y - 2px - 14px * depth);
+                    }
+                    root.update-drag(root.drag-view-y - list.content-y);
+                }
+            }
+        }
+    }
+}
+
+// ---------- 1: Альбомы (сетка плиток, Flickable + for)
+export component AlbumsScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
+    in property <[AlbumData]> albums;
+    in property <int> track-count: 0;
+    in property <bool> scanning: false;
+    in property <string> scan-status;
+    callback open-album(int);
+    callback request-album-cover(int);
+    // меню альбома (ПКМ по плитке): индекс в albums; true у play = перемешать, у queue = следующим
+    callback album-play(int, bool);
+    callback album-queue(int, bool);
+    property <int> menu-tile: -1;
+    property <length> menu-x;
+    property <length> menu-y;
+
+    clip: true;
+
+    // сетка: промежуток 24, поля страницы 32 с обеих сторон: колонок = floor((W − 2·32 + 24) / (192 + 24)),
+    // плитка = (W − 2·32 − 24·(колонок − 1)) / колонок — ряд ровно встаёт от левого поля до правого
+    property <length> grid-gap: Layout.gutter;
+    property <int> cols: Math.max(1, Math.floor((root.width - Layout.page-pad * 2 + root.grid-gap) / (192px + root.grid-gap)));
+    property <length> tile-w: (root.width - Layout.page-pad * 2 - root.grid-gap * (cols - 1)) / cols;
+    property <length> pitch-x: root.tile-w + root.grid-gap;
+    property <length> pitch-y: root.tile-w + 54px + root.grid-gap;
+
+    function open-album-menu(i: int, x: length, y: length) {
+        root.menu-tile = i;
+        root.menu-x = x - root.absolute-position.x;
+        root.menu-y = y - root.absolute-position.y;
+        album-menu.show();
+    }
+
+    VerticalLayout {
+        TopBar {
+            title: @tr("Альбомы");
+            subtitle: root.scanning ? root.scan-status : Fmt.albums-label(root.albums.length);
+        }
+
+        sv := DirectScrollView {
+            changed content-y => { Motion.scroll-tick += 1; }
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            content-width: root.width;
+            // + Dock.inset: последний ряд поднимается над плеером
+            content-height: Math.max(root.height, Math.floor((root.albums.length + root.cols - 1) / root.cols) * root.pitch-y + 32px + Dock.inset);
+
+            // ленивое создание плиток: лёгкая обёртка держит место, AlbumTile живёт только в видимых строках (±2 ряда)
+            for album[i] in root.albums : tile-cell := Rectangle {
+                x: Layout.page-pad + Math.mod(i, root.cols) * root.pitch-x;
+                y: Layout.space-md + Math.floor(i / root.cols) * root.pitch-y;
+                width: root.tile-w;
+                height: root.tile-w + 54px;
+                if tile-cell.y + root.pitch-y >= -sv.content-y - 2 * root.pitch-y
+                    && tile-cell.y <= -sv.content-y + sv.visible-height + 2 * root.pitch-y : AlbumTile {
+                    x: 0;
+                    y: 0;
+                    width: root.tile-w;
+                    index: i;
+                    title: album.title;
+                    artist: album.artist;
+                    cover: album.cover;
+                    has-cover: album.has-cover;
+                    want-cover: true;
+                    has-menu: true;
+                    clicked => { root.open-album(i); }
+                    cover-requested(idx) => { root.request-album-cover(idx); }
+                    menu-requested(x, y) => { root.open-album-menu(i, x, y); }
+                }
+            }
+        }
+    }
+
+    album-menu := AlbumMenu {
+        x: root.menu-x;
+        y: root.menu-y;
+        album-index: root.menu-tile;
+        open-requested => { root.open-album(root.menu-tile); }
+        play-requested(s) => { root.album-play(root.menu-tile, s); }
+        queue-requested(n) => { root.album-queue(root.menu-tile, n); }
+    }
+}
+
+// ---------- 8: Исполнители: строки 56 px (аватар 48, имя, «N альбомов · M треков»)
+export component ArtistsScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
+    in property <[ArtistData]> artists;
+    in property <bool> scanning: false;
+    in property <string> scan-status;
+    callback open-artist(string);
+    callback request-artist-cover(int);
+
+    clip: true;
+
+    VerticalLayout {
+        TopBar {
+            title: @tr("Исполнители");
+            subtitle: root.scanning ? root.scan-status : Fmt.artists-label(root.artists.length);
+        }
+
+        list := ListView {
+            changed content-y => { Motion.scroll-tick += 1; }
+            vertical-stretch: 1;
+            for artist[i] in root.artists : ArtistRow {
+                width: list.width;
+                tail: i == root.artists.length - 1 ? Dock.inset : 0px;
+                wheel-direct: !Motion.smooth-scroll;
+                wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy, list.visible-height, list.content-height); }
+                index: i;
+                name: artist.name;
+                summary: artist.summary;
+                cover: artist.cover;
+                has-cover: artist.has-cover;
+                want-cover: true;
+                clicked => { root.open-artist(artist.name); }
+                cover-requested(idx) => { root.request-artist-cover(idx); }
+            }
+        }
+    }
+}
+
+// ---------- Пустая фонотека (первый запуск)
+export component EmptyLibrary inherits EmptyState {
+    callback add-folder();
+
+    background: transparent;
+    icon: Icons.music;
+    title: @tr("В фонотеке пока пусто");
+    body: @tr("Добавьте папку с музыкой: приложение найдёт треки и альбомы и покажет их здесь. Поддерживаются MP3, FLAC, OGG и WAV.");
+
+    Button {
+        text: @tr("Добавить папку с музыкой");
+        kind: 0;
+        has-icon: true;
+        icon: Icons.folder-plus;
+        width: 264px;
+        clicked => { root.add-folder(); }
+    }
+}

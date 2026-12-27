@@ -11,9 +11,10 @@ use serde::Deserialize;
 use crate::error::Result;
 use crate::http::{Http, Service};
 use crate::lrclib::parse_lrc;
+use crate::words::{without_credits, yrc_to_lrc};
 
 const SEARCH_URL: &str = "https://music.163.com/api/search/get";
-const LYRIC_URL: &str = "https://music.163.com/api/song/lyric";
+const LYRIC_URL: &str = "https://music.163.com/api/song/lyric/v1";
 const REFERER: &str = "https://music.163.com/";
 const SEARCH_LIMIT: &str = "5";
 /// Текст инструментальных треков: «纯音乐，请欣赏» («чистая музыка, наслаждайтесь»).
@@ -62,7 +63,7 @@ impl Netease {
     /// Текст песни по идентификатору. `Ok(None)`, если текста нет.
     pub fn lyric(&self, id: u64) -> Result<Option<NeLyric>> {
         let id = id.to_string();
-        let params = [("id", id.as_str()), ("lv", "1"), ("tv", "-1")];
+        let params = [("id", id.as_str()), ("lv", "1"), ("tv", "-1"), ("yv", "1")];
         match self.http.get_text_referer(Service::NetEase, LYRIC_URL, &params, REFERER)? {
             Some(body) => parse_lyric(&body),
             None => Ok(None),
@@ -107,6 +108,9 @@ struct RawArtist {
 struct LyricEnvelope {
     #[serde(default)]
     lrc: Option<LyricBody>,
+    /// Текст с временем каждого слова; есть не у всех песен.
+    #[serde(default)]
+    yrc: Option<LyricBody>,
 }
 
 #[derive(Deserialize, Default)]
@@ -132,10 +136,14 @@ pub fn parse_search(json: &str) -> Result<Vec<NeSong>> {
         .collect())
 }
 
-/// Разбор `/api/song/lyric`: `lrc.lyric`. `None`, если текста нет совсем.
+/// Разбор `/api/song/lyric/v1`: `yrc.lyric` (слова по времени), иначе `lrc.lyric`. `None`, если текста нет совсем.
 pub fn parse_lyric(json: &str) -> Result<Option<NeLyric>> {
     let env: LyricEnvelope = serde_json::from_str(json)?;
+    if let Some(words) = env.yrc.and_then(|y| y.lyric).and_then(|y| yrc_to_lrc(&y)) {
+        return Ok(Some(NeLyric { synced: Some(words), plain: None, instrumental: false }));
+    }
     let text = env.lrc.and_then(|l| l.lyric).unwrap_or_default();
+    let text = without_credits(&text);
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
@@ -202,6 +210,14 @@ mod tests {
         assert!(!l.instrumental);
         assert!(l.plain.is_none());
         assert!(l.synced.as_deref().unwrap().contains("[00:12.34]"));
+    }
+
+    #[test]
+    fn words_are_preferred_to_lines() {
+        let json = r#"{"lrc": {"lyric": "[00:12.34] Like the sun"},
+                       "yrc": {"lyric": "[12340,900](12340,300,0)Like (12640,600,0)sun"}}"#;
+        let l = parse_lyric(json).unwrap().unwrap();
+        assert_eq!(l.synced.as_deref(), Some("[00:12.340]<00:12.340>Like <00:12.640>sun<00:13.240>\n"));
     }
 
     #[test]

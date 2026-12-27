@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use core_model::{CoverKey, OnlineAlbum, OnlinePlaylist, OnlineRelease, ReleaseKind};
-use metadata::{Deezer, DzAlbum, DzPlaylist, DzTrack, Http};
+use metadata::{Deezer, DzAlbum, DzPlaylist, DzTrack, Http, YtTrack};
 use providers::covers::CoverStore;
 use sources::{Actions, License, ProviderKind, RemoteTrack};
 
@@ -19,6 +19,8 @@ pub const ALBUM_SEARCH_LIMIT: u32 = 12;
 pub const TOP_LIMIT: u32 = 10;
 /// Публичных плейлистов в выдаче поиска.
 pub const PLAYLIST_SEARCH_LIMIT: u32 = 12;
+/// Адаптер, через который импортируются плейлисты Deezer.
+const DEEZER_ADAPTER: &str = "zerodb-ytdlp";
 /// Потоков загрузки обложек.
 const COVER_THREADS: usize = 6;
 
@@ -131,6 +133,78 @@ pub fn remote_track(t: &DzTrack) -> RemoteTrack {
     }
 }
 
+/// Чей предел частоты тратит обложка: серверы Google к Deezer не относятся.
+fn cover_service(url: &str) -> metadata::Service {
+    let google = ["googleusercontent.com/", "ytimg.com/", "ggpht.com/"].iter().any(|h| url.contains(h));
+    if google { metadata::Service::YtMusic } else { metadata::Service::Deezer }
+}
+
+/// Трек каталога, который можно сыграть через адаптер.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum NetTrack {
+    Deezer(DzTrack),
+    YtMusic(YtTrack),
+}
+
+impl From<DzTrack> for NetTrack {
+    fn from(t: DzTrack) -> Self {
+        Self::Deezer(t)
+    }
+}
+
+impl From<YtTrack> for NetTrack {
+    fn from(t: YtTrack) -> Self {
+        Self::YtMusic(t)
+    }
+}
+
+impl NetTrack {
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Deezer(t) => &t.title,
+            Self::YtMusic(t) => &t.title,
+        }
+    }
+
+    pub fn artist(&self) -> &str {
+        match self {
+            Self::Deezer(t) => &t.artist,
+            Self::YtMusic(t) => &t.artist,
+        }
+    }
+
+    pub fn duration_ms(&self) -> Option<u64> {
+        let s = match self {
+            Self::Deezer(t) => t.duration_s,
+            Self::YtMusic(t) => t.duration_s,
+        };
+        (s > 0).then(|| u64::from(s) * 1000)
+    }
+
+    pub fn remote(&self) -> RemoteTrack {
+        let t = match self {
+            Self::Deezer(t) => return remote_track(t),
+            Self::YtMusic(t) => t,
+        };
+        RemoteTrack {
+            provider: ProviderKind::External,
+            remote_id: t.video_id.clone(),
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            album: t.album.clone(),
+            duration_ms: self.duration_ms(),
+            isrc: None,
+            cover_url: t.cover.clone(),
+            format: None,
+            bitrate_kbps: None,
+            license: License::default(),
+            actions: Actions { stream: true, download: true, open_source_page: true },
+            page_url: Some(format!("https://music.youtube.com/watch?v={}", t.video_id)),
+        }
+    }
+}
+
 /// Скачивает обложки по URL параллельно; уже известные берёт из `memo`. Ошибки пропускаются.
 pub(crate) fn fetch_covers(http: &Http, store: Option<&CoverStore>, memo: &CoverMemo, urls: Vec<String>) -> HashMap<String, CoverKey> {
     let mut out = HashMap::new();
@@ -158,7 +232,7 @@ pub(crate) fn fetch_covers(http: &Http, store: Option<&CoverStore>, memo: &Cover
                 loop {
                     let Some(url) = queue.lock().unwrap_or_else(|e| e.into_inner()).pop() else { break };
                     let key = http
-                        .get_image_as(metadata::Service::Deezer, &url)
+                        .get_image_as(cover_service(&url), &url)
                         .ok()
                         .flatten()
                         .and_then(|bytes| store.store(&bytes).ok())
@@ -287,11 +361,50 @@ fn playlists_from(found: Vec<DzPlaylist>, covers: impl FnOnce(Vec<String>) -> Ha
     items
         .into_iter()
         .map(|(p, url)| OnlinePlaylist {
-            id: p.id,
+            adapter_id: DEEZER_ADAPTER.to_owned(),
+            service: "deezer".to_owned(),
+            url: format!("https://www.deezer.com/playlist/{}", p.id),
             title: p.title,
             owner: p.owner,
             track_count: p.nb_tracks,
             cover_key: url.and_then(|u| map.get(&u).cloned()),
+        })
+        .collect()
+}
+
+/// Плейлисты, найденные сервисом адаптера (`adapter.search_playlists`): без повторов по ссылке,
+/// обложки качаются так же, как у Deezer.
+pub fn adapter_playlists(
+    http: &Http,
+    store: Option<&CoverStore>,
+    memo: &CoverMemo,
+    adapter_id: &str,
+    service: &str,
+    found: Vec<adapter_host::AdapterPlaylist>,
+) -> Vec<OnlinePlaylist> {
+    adapter_playlists_from(adapter_id, service, found, |urls| fetch_covers(http, store, memo, urls))
+}
+
+fn adapter_playlists_from(
+    adapter_id: &str,
+    service: &str,
+    found: Vec<adapter_host::AdapterPlaylist>,
+    covers: impl FnOnce(Vec<String>) -> HashMap<String, CoverKey>,
+) -> Vec<OnlinePlaylist> {
+    let mut seen = HashSet::new();
+    let items: Vec<adapter_host::AdapterPlaylist> =
+        found.into_iter().filter(|p| !p.url.trim().is_empty() && seen.insert(p.url.clone())).collect();
+    let map = covers(items.iter().filter_map(|p| p.cover.clone()).collect());
+    items
+        .into_iter()
+        .map(|p| OnlinePlaylist {
+            adapter_id: adapter_id.to_owned(),
+            service: service.to_owned(),
+            cover_key: p.cover.and_then(|u| map.get(&u).cloned()),
+            url: p.url,
+            title: p.title,
+            owner: p.owner,
+            track_count: p.track_count,
         })
         .collect()
 }
@@ -318,9 +431,29 @@ mod tests {
             HashMap::from([("c1".to_string(), CoverKey("k1".into()))])
         });
         assert_eq!(out.len(), 2);
-        assert_eq!(out[0].id, 1);
+        assert_eq!(out[0].url, "https://www.deezer.com/playlist/1");
+        assert_eq!(out[0].service, "deezer");
         assert_eq!(out[0].cover_key, Some(CoverKey("k1".into())));
         assert_eq!(out[1].cover_key, None);
+    }
+
+    #[test]
+    fn adapter_playlists_drop_repeats_and_empty_links() {
+        let pl = |url: &str, cover: Option<&str>| adapter_host::AdapterPlaylist {
+            url: url.into(),
+            title: format!("t {url}"),
+            owner: "o".into(),
+            track_count: Some(3),
+            cover: cover.map(str::to_owned),
+        };
+        let found = vec![pl("u1", Some("c1")), pl("", None), pl("u2", None), pl("u1", Some("c1"))];
+        let out = adapter_playlists_from("zerodb-ytdlp", "youtube", found, |urls| {
+            assert_eq!(urls, vec!["c1".to_string()]);
+            HashMap::from([("c1".to_string(), CoverKey("k1".into()))])
+        });
+        assert_eq!(out.iter().map(|p| p.url.as_str()).collect::<Vec<_>>(), ["u1", "u2"]);
+        assert_eq!(out[0].service, "youtube");
+        assert_eq!(out[0].cover_key, Some(CoverKey("k1".into())));
     }
 
     fn artist(id: u64, name: &str) -> DzArtist {

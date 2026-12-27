@@ -182,3 +182,20 @@ fn list_tracks_uses_browse_index_without_temp_sort() {
     assert!(plan.iter().any(|l| l.contains("idx_recordings_browse")), "{plan:?}");
     assert!(plan.iter().all(|l| !l.contains("TEMP B-TREE")), "{plan:?}");
 }
+
+#[test]
+fn moved_track_finds_own_file_by_name_and_length() {
+    let mut db = db_with_root();
+    db.upsert_local_track("/music", &tagged("/music/a.mp3", "Song", "Artist", 1)).unwrap();
+    let own = db.recordings_with_file("song", "ARTIST", None, 7_000).unwrap();
+    assert_eq!(own.len(), 1, "регистр не важен, длительность не известна");
+    let length = db.recording_meta(own[0]).unwrap().unwrap().duration_ms.unwrap_or(0);
+    assert_eq!(db.recordings_with_file("Song", "Artist", Some(length + 5_000), 7_000).unwrap(), own);
+    if length > 0 {
+        assert!(db.recordings_with_file("Song", "Artist", Some(length + 60_000), 7_000).unwrap().is_empty(), "другая версия");
+    }
+    assert!(db.recordings_with_file("Song", "Other", None, 7_000).unwrap().is_empty());
+    // Запись без файла не подходит.
+    db.insert_remote_candidate("Net", "Artist", Some(1_000), "ytdlp/youtube", "x").unwrap();
+    assert!(db.recordings_with_file("Net", "Artist", None, 7_000).unwrap().is_empty());
+}

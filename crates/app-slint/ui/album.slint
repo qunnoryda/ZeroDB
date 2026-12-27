@@ -1,0 +1,355 @@
+// Экран «Альбом».
+
+import { BlurBackdrop, Button, Cover, Icon, PageBg, Scroll } from "base.slint";
+import { Icons } from "icons.slint";
+import { TrackMenu } from "menus.slint";
+import { CompactTrackRow } from "rows.slint";
+import { Dock, Fonts, Layout, Motion, Palette, Type } from "theme.slint";
+import { TrackRowData } from "types.slint";
+import { ListView } from "std-widgets.slint";
+
+// ---------- 2: Альбом
+export component AlbumScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
+    in property <string> album-title;
+    in property <string> album-artist;
+    in property <string> album-meta;
+    in property <image> album-cover;
+    in property <bool> album-has-cover: false;
+    in property <color> album-band: #E9D1C9;
+    // размытая обложка под шапкой (считает Rust, backdrop.rs)
+    in property <image> album-backdrop;
+    in property <bool> album-has-backdrop: false;
+    in property <[TrackRowData]> album-tracks;
+    // онлайн-релиз (каталог Deezer): есть сердечко «Сохранить в избранное»
+    in property <bool> album-online: false;
+    in property <bool> album-saved: false;
+    callback toggle-album-saved();
+    callback edit-album-tags();
+    // страница, куда вернуться кнопкой «назад» (1 — альбомы, 9 — исполнитель)
+    in property <int> back-page: 1;
+    in property <bool> online-metadata: false;
+    callback navigate(int);
+    callback play-album(bool);
+    callback play-album-track(int);
+    callback open-artist(string);
+    callback play-next-track(int);
+    callback enqueue-track(int);
+    callback playlist-picker-requested(int, length, length);
+    callback refresh-metadata(int);
+
+    clip: true;
+
+    property <int> menu-id: -1;
+    property <length> menu-x;
+    property <length> menu-y;
+
+    function open-menu(id: int, x: length, y: length) {
+        root.menu-id = id;
+        root.menu-x = Math.max(8px, Math.min(x - root.absolute-position.x - 264px + 28px, root.width - 264px - 8px));
+        root.menu-y = y - root.absolute-position.y;
+        ctx-menu.show();
+    }
+
+    ctx-menu := TrackMenu {
+        x: root.menu-x;
+        y: root.menu-y;
+        track-id: root.menu-id;
+        play-next => { root.play-next-track(root.menu-id); }
+        enqueue => { root.enqueue-track(root.menu-id); }
+        playlist-item: true;
+        playlist-requested => {
+            root.playlist-picker-requested(root.menu-id, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+        }
+        online-metadata: root.online-metadata;
+        refresh-metadata => { root.refresh-metadata(root.menu-id); }
+    }
+
+    VerticalLayout {
+        // назад 52
+        PageBg {
+            height: Layout.toolbar-h;
+            HorizontalLayout {
+                // шеврон на линии контента (32 px): у ghost-кнопки внутренний отступ 16
+                padding-left: Layout.page-pad - 16px;
+                padding-top: (Layout.toolbar-h - Layout.control-h) / 2;
+                padding-bottom: (Layout.toolbar-h - Layout.control-h) / 2;
+                alignment: stretch;
+                Button {
+                    text: root.back-page == 9 ? @tr("Исполнитель") : root.back-page == 3 ? @tr("Поиск") : root.back-page == 6 ? @tr("Избранное") : root.back-page == 13 ? @tr("Главная") : @tr("Альбомы");
+                    horizontal-stretch: 0;
+                    kind: 2;
+                    base: transparent;
+                    has-icon: true;
+                    icon: Icons.chevron-left;
+                    clicked => { root.navigate(root.back-page); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+
+        // подложка 232 с приглушённым цветом обложки
+        Rectangle {
+            height: 232px;
+            background: root.album-band;
+            // цвет подложки перетекает, когда приходит обложка
+            animate background { duration: Motion.slide; easing: ease-out-quad; }
+            // размытая обложка во всю шапку и вуаль цвета подложки поверх (текст читается, маски углов
+            // обложки почти совпадают с фоном)
+            clip: true;
+            BlurBackdrop {
+                x: -24px;
+                y: -24px;
+                width: parent.width + 48px;
+                height: parent.height + 48px;
+                source: root.album-backdrop;
+                shown: root.album-has-backdrop;
+            }
+            Rectangle {
+                background: root.album-band;
+                opacity: root.album-has-backdrop ? 0.5 : 1;
+                animate opacity { duration: Motion.backdrop; easing: ease-out-quad; }
+            }
+            HorizontalLayout {
+                // поля страницы по бокам (32); по вертикали — 24, иначе обложка 184 не влезает в шапку 232
+                padding-left: Layout.page-pad;
+                padding-right: Layout.page-pad;
+                padding-top: Layout.space-lg;
+                padding-bottom: Layout.space-lg;
+                spacing: Layout.space-lg;
+                // stretch: колонка текста (группы без своей ширины) занимает всё место справа от обложки
+                alignment: stretch;
+                // обложка выезжает слева и проявляется при открытии экрана
+                Rectangle {
+                    min-width: 184px;
+                    max-width: 184px;
+                    min-height: 184px;
+                    max-height: 184px;
+                    Cover {
+                        x: Motion.entering ? -Motion.slide-offset : 0px;
+                        width: 184px;
+                        height: 184px;
+                        source: root.album-cover;
+                        has-image: root.album-has-cover;
+                        // обложка-«герой»: крупный радиус, маска по фону шапки и мягкая тень
+                        radius: Layout.radius-l;
+                        masked: false;
+                        mask-bg: root.album-band;
+                        // тень выключена, пока обложка выезжает и проявляется (иначе размытие на каждом кадре);
+                        // цвет тени проявляется уже после того, как opacity дошла до 1
+                        drop-shadow-color: Motion.entering ? transparent : Palette.cover-shadow;
+                        drop-shadow-blur: Motion.entering ? 0px : 30px;
+                        drop-shadow-offset-x: 3px;
+                        drop-shadow-offset-y: 5px;
+                        icon-size: 48px;
+                        opacity: Motion.gpu && Motion.entering ? 0 : 1;
+                        animate x { duration: Motion.entering ? 0ms : Motion.enter; easing: spring(0); }
+                        animate opacity { duration: Motion.gpu && !Motion.entering ? Motion.enter : 0ms; easing: ease-out-quad; }
+                        animate drop-shadow-color { duration: 0ms; delay: Motion.entering ? 0ms : Motion.enter; }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: end;
+                    spacing: 6px;
+                    // группа 1 (section 1): подпись и название выезжают снизу
+                    Rectangle {
+                        height: 62px;
+                        album-top := Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                            y: Motion.entering ? Motion.rise-offset : 0px;
+                            opacity: Motion.entering ? 0 : 1;
+                            animate y { delay: Motion.entering ? 0ms : Motion.section(1); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
+                            animate opacity { delay: Motion.entering ? 0ms : Motion.section(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                            Text {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                height: 16px;
+                                text: @tr("АЛЬБОМ");
+                                color: Palette.secondary;
+                                font-size: Type.cap;
+                                font-weight: Type.semibold;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                x: 0px;
+                                y: 22px;
+                                width: parent.width;
+                                height: 40px;
+                                text: root.album-title;
+                                font-family: Fonts.meta;
+                                color: Palette.text;
+                                font-size: Type.h1;
+                                font-weight: Type.semibold;
+                                letter-spacing: Type.track-display;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    // группа 2 (section 2): исполнитель (ссылка на его страницу) и мета
+                    Rectangle {
+                        height: 44px;
+                        artist-top := Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                            y: Motion.entering ? Motion.rise-offset : 0px;
+                            opacity: Motion.entering ? 0 : 1;
+                            animate y { delay: Motion.entering ? 0ms : Motion.section(2); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
+                            animate opacity { delay: Motion.entering ? 0ms : Motion.section(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                            // исполнитель — ссылка на его страницу
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                height: 24px;
+                                Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: root.album-artist;
+                                    font-family: Fonts.meta;
+                                    color: Palette.text;
+                                    font-size: Type.h3;
+                                    font-weight: Type.semibold;
+                                    letter-spacing: Type.track-title;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                artist-link := TouchArea {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-artist(root.album-artist); }
+                                }
+                            }
+                            Text {
+                                x: 0px;
+                                y: 28px;
+                                width: parent.width;
+                                height: 16px;
+                                text: root.album-meta;
+                                color: Palette.secondary;
+                                font-size: Type.cap;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    Rectangle { height: Layout.space-xs; }
+                    // группа 3 (section 3): кнопки шапки выезжают снизу
+                    Rectangle {
+                        height: Layout.control-h;
+                        buttons-top := Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                            y: Motion.entering ? Motion.rise-offset : 0px;
+                            opacity: Motion.entering ? 0 : 1;
+                            animate y { delay: Motion.entering ? 0ms : Motion.section(3); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
+                            animate opacity { delay: Motion.entering ? 0ms : Motion.section(3); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                            HorizontalLayout {
+                                width: parent.width;
+                                height: parent.height;
+                                alignment: start;
+                                spacing: Layout.space-xs;
+                                Button {
+                                    text: @tr("Играть");
+                                    kind: 0;
+                                    has-icon: true;
+                                    icon: Icons.play;
+                                    width: 120px;
+                                    enabled: root.album-tracks.length > 0;
+                                    clicked => { root.play-album(false); }
+                                }
+                                Button {
+                                    text: @tr("Перемешать");
+                                    kind: 1;
+                                    has-icon: true;
+                                    icon: Icons.shuffle;
+                                    width: 172px;
+                                    enabled: root.album-tracks.length > 0;
+                                    clicked => { root.play-album(true); }
+                                }
+                                // теги всех треков альбома (только альбом фонотеки)
+                                if !root.album-online : Button {
+                                    text: @tr("Изменить теги");
+                                    kind: 2;
+                                    base: transparent;
+                                    enabled: root.album-tracks.length > 0;
+                                    clicked => { root.edit-album-tags(); }
+                                }
+                                // сохранить релиз в «Избранное» (только онлайн-релизы)
+                                if root.album-online : Rectangle {
+                                    width: Layout.control-h;
+                                    height: Layout.control-h;
+                                    border-radius: self.height / 2;
+                                    background: save-area.pressed ? Palette.glass-pressed : (save-area.has-hover ? Palette.glass-hover : Palette.glass-card);
+                                    border-width: 1px;
+                                    border-color: root.album-saved ? Palette.accent : Palette.hairline;
+                                    animate background, border-color { duration: Motion.hover; }
+                                    accessible-role: button;
+                                    accessible-label: root.album-saved ? @tr("Убрать из избранного") : @tr("Сохранить в избранное");
+                                    accessible-action-default => { root.toggle-album-saved(); }
+                                    // сердечко «подпрыгивает»: при сохранении иконка на миг больше
+                                    Icon {
+                                        size: root.album-saved ? 20px : 18px;
+                                        x: (parent.width - self.size) / 2;
+                                        y: (parent.height - self.size) / 2 + (save-area.pressed ? 1px : 0px);
+                                        width: self.size;
+                                        height: self.size;
+                                        source: root.album-saved ? Icons.heart-filled : Icons.heart;
+                                        colorize: root.album-saved ? Palette.accent : Palette.text;
+                                        animate size { duration: Motion.pop; easing: ease-out-back; }
+                                    }
+                                    save-area := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.toggle-album-saved(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // блок треков (section 4): выезжает снизу после шапки
+        Rectangle { height: Layout.space-xs; }
+        Rectangle {
+            vertical-stretch: 1;
+            tracks-top := Rectangle {
+                width: parent.width;
+                height: parent.height;
+                y: Motion.entering ? Motion.rise-offset : 0px;
+                opacity: Motion.entering ? 0 : 1;
+                animate y { delay: Motion.entering ? 0ms : Motion.section(4); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
+                animate opacity { delay: Motion.entering ? 0ms : Motion.section(4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                list := ListView {
+                    width: parent.width;
+                    height: parent.height;
+                    changed content-y => { Motion.scroll-tick += 1; }
+                    for track[i] in root.album-tracks : CompactTrackRow {
+                        width: list.width;
+                        tail: i == root.album-tracks.length - 1 ? Dock.inset : 0px;
+                        wheel-direct: !Motion.smooth-scroll;
+                        wheel(dy) => { list.content-y = Scroll.step(list.content-y, dy, list.visible-height, list.content-height); }
+                        index: i;
+                        recording-id: track.recording-id;
+                        title: track.title;
+                        duration: track.duration;
+                        playing: track.playing;
+                        show-menu: true;
+                        // у всех треков альбома одна обложка — обложка альбома
+                        show-cover: true;
+                        cover: root.album-cover;
+                        has-cover: root.album-has-cover;
+                        play => { root.play-album-track(i); }
+                        menu-requested(id, x, y) => { root.open-menu(id, x, y); }
+                    }
+                }
+            }
+        }
+    }
+}

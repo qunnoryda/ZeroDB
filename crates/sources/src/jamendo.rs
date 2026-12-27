@@ -140,6 +140,7 @@ impl Source for Jamendo {
             ext: "mp3".into(),
             expected_size: None,
             supports_range: false,
+            layout: Default::default(),
         })
     }
 
@@ -162,6 +163,7 @@ impl Source for Jamendo {
             ext: "mp3".into(),
             expected_size: None,
             supports_range: false,
+            layout: Default::default(),
         })
     }
 }
@@ -225,7 +227,11 @@ pub(crate) fn parse_tracks(body: &str) -> Result<Vec<JTrack>> {
                 .unwrap_or_else(|| "request failed".into()),
         });
     }
-    Ok(env.results)
+    // Трек без названия или без ссылок (ни потока, ни страницы) не показываем.
+    let blank = |s: &Option<String>| s.as_deref().is_none_or(|v| v.trim().is_empty());
+    let mut results = env.results;
+    results.retain(|j| !j.name.trim().is_empty() && !(blank(&j.audio) && blank(&j.shareurl)));
+    Ok(results)
 }
 
 /// Maps a Jamendo track to the common model and computes its actions.
@@ -283,6 +289,20 @@ mod tests {
            "audiodownload":"https://x/d","audiodownload_allowed":false,
            "license_ccurl":"https://creativecommons.org/licenses/by/4.0/","shareurl":"https://www.jamendo.com/track/2222"}
         ]}"#;
+
+    #[test]
+    fn blank_name_or_no_links_is_dropped() {
+        let body = r#"{
+            "headers": {"status":"success","code":0,"error_message":"","warnings":"","results_count":3},
+            "results": [
+              {"id":"1","name":"   ","audio":"https://a","audiodownload_allowed":false},
+              {"id":"2","name":"No links","audio":"","shareurl":""},
+              {"id":"3","name":"Kept","audio":"","shareurl":"https://www.jamendo.com/track/3"}
+            ]}"#;
+        let tracks = parse_tracks(body).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].name, "Kept");
+    }
 
     #[test]
     fn parses_search_fixture() {

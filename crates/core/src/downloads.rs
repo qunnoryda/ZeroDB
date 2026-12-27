@@ -66,6 +66,7 @@ impl From<sources::DownloadSpec> for FetchSpec {
                 url: spec.url,
                 headers: spec.headers,
                 range_start: 0,
+                layout: spec.layout,
             },
             ext: spec.ext,
             expected_bytes: spec.expected_size,
@@ -457,12 +458,17 @@ impl Downloads {
         self.view.flush(now, force)
     }
 
+    /// Есть изменения загрузок, ещё не разосланные `flush`.
+    pub fn has_unsent(&self) -> bool {
+        !self.view.dirty.is_empty()
+    }
+
     pub fn item(&self, id: TransferId) -> Option<TransferProgressItem> {
         self.view.item(id).cloned()
     }
 
     pub fn row(&self, candidate: CandidateId) -> Option<RowTransfer> {
-        self.view.row(candidate)
+        settle_row(self.view.row(candidate), self.is_cached(candidate))
     }
 
     /// Последняя загрузка кандидата.
@@ -470,9 +476,21 @@ impl Downloads {
         self.view.latest.get(&candidate).copied()
     }
 
+    /// Загрузки в процессе для снимка. Кандидат, чей файл уже в кеше, в список не попадает.
     pub fn active_items(&self) -> Vec<TransferProgressItem> {
-        self.view.active()
+        self.view
+            .active()
+            .into_iter()
+            .filter(|i| !self.is_cached(i.candidate_id))
+            .collect()
     }
+}
+
+/// Статус строки с учётом кеша. Если файл кандидата уже готов на диске, идущая загрузка — это след
+/// прошлой попытки, а не реальная закачка: строка не показывает «качается», трек играет из кеша.
+/// Ошибка или отмена остаются как есть: они не «в процессе».
+pub fn settle_row(row: Option<RowTransfer>, cached: bool) -> Option<RowTransfer> {
+    row.filter(|r| !(cached && is_in_flight(r.phase)))
 }
 
 #[cfg(test)]
@@ -534,6 +552,20 @@ mod tests {
         assert!(out.urgent);
         assert_eq!(out.ready, vec![CandidateId(7)]);
         assert_eq!(view.flush(start + Duration::from_millis(1), true).len(), 1);
+    }
+
+    #[test]
+    fn stale_in_flight_row_is_settled_by_cache_presence() {
+        let mut view = TransferView::default();
+        view.absorb(TransferEvent::Updated(vec![item(3, 9, TransferPhase::Downloading, 10)]));
+        // Файла в кеше нет: загрузка настоящая, строка показывает прогресс.
+        assert!(settle_row(view.row(CandidateId(9)), false).is_some_and(|r| is_in_flight(r.phase)));
+        // Файл уже в кеше: «качается» не показываем.
+        assert!(settle_row(view.row(CandidateId(9)), true).is_none());
+        // Ошибка прошлой попытки при готовом файле остаётся: она не «в процессе».
+        view.absorb(TransferEvent::Updated(vec![item(4, 9, TransferPhase::Failed, 0)]));
+        let failed = settle_row(view.row(CandidateId(9)), true).unwrap();
+        assert_eq!(failed.phase, TransferPhase::Failed);
     }
 
     #[test]

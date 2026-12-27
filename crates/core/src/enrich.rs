@@ -484,7 +484,7 @@ fn itunes_key(q: &TrackQuery) -> String {
 fn lyrics_key(q: &LyricsQuery) -> String {
     let secs = q.duration_ms.map_or_else(|| "-".to_owned(), |ms| ((ms + 500) / 1000).to_string());
     format!(
-        "get|{}|{}|{}|{secs}",
+        "words|{}|{}|{}|{secs}",
         normalize(&q.title),
         normalize(&q.artist),
         q.album.as_deref().map(normalize).unwrap_or_default()
@@ -504,7 +504,7 @@ fn genius_lyrics_key(q: &LyricsQuery) -> String {
 /// Ответ NetEase (поиск, выбор песни и текст) по названию, исполнителю и длительности.
 fn netease_key(q: &LyricsQuery) -> String {
     let secs = q.duration_ms.map_or_else(|| "-".to_owned(), |ms| ((ms + 500) / 1000).to_string());
-    format!("lyrics|{}|{}|{secs}", normalize(&q.title), normalize(&q.artist))
+    format!("words|{}|{}|{secs}", normalize(&q.title), normalize(&q.artist))
 }
 
 /// Ответ lyrics.ovh по названию и исполнителю.
@@ -571,10 +571,11 @@ pub fn lyrics_cache_keys(q: &LyricsQuery) -> Vec<(&'static str, String)> {
 // Конвейеры
 // ----------------------------------------------------------------------------
 
-/// Контекст одного задания: снимок кеша, память о релизах и накопленные записи для кеша.
+/// Контекст одного задания: снимок кеша, память о релизах/URL обложек и накопленные записи для кеша.
 struct Ctx<'a> {
     snapshot: &'a Snapshot,
     caa: &'a CaaMemo,
+    urls: &'a UrlCoverMemo,
     puts: Vec<CachePut>,
 }
 
@@ -613,6 +614,73 @@ impl CaaMemo {
     }
 }
 
+/// Сколько URL обложек помнит обработчик между заданиями; при переполнении память очищается.
+const URL_COVER_LIMIT: usize = 256;
+
+/// Ответы загрузки обложек по URL (Deezer, iTunes, Genius, oEmbed) за время работы обработчика.
+/// Общая для всех потоков обогащения; загрузка идёт под `fetching`, чтобы два потока не
+/// скачивали одну картинку одновременно.
+#[derive(Default)]
+struct UrlCoverMemo {
+    answers: Mutex<HashMap<String, Option<CaaHit>>>,
+    fetching: Mutex<()>,
+}
+
+impl UrlCoverMemo {
+    fn get(&self, url: &str) -> Option<Option<CaaHit>> {
+        self.answers.lock().unwrap_or_else(PoisonError::into_inner).get(url).cloned()
+    }
+
+    fn put(&self, url: &str, answer: Option<CaaHit>) {
+        let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        if answers.len() >= URL_COVER_LIMIT {
+            answers.clear();
+        }
+        answers.insert(url.to_owned(), answer);
+    }
+}
+
+/// Скачивает и сохраняет обложку по URL через память обработчика: повторный URL одного альбома
+/// не скачивается и не хешируется заново. «Нет картинки» (`Ok(None)`) запоминается, ошибка сети
+/// и не принятый файл — нет (как в [`caa_cover`]).
+fn url_cover(
+    src: &dyn MetadataSource,
+    store: &CoverStore,
+    urls: &UrlCoverMemo,
+    step: &str,
+    url: &str,
+    source: &'static str,
+) -> Option<StoredCover> {
+    let from_memory = |hit: Option<Option<CaaHit>>| -> Option<Option<StoredCover>> {
+        match hit {
+            Some(None) => Some(None),
+            Some(Some(hit)) if store.contains(&CoverKey(hit.cover_key.clone())) => {
+                Some(Some(StoredCover { cover_key: hit.cover_key, accent_rgb: hit.accent_rgb, source }))
+            }
+            _ => None,
+        }
+    };
+    if let Some(answer) = from_memory(urls.get(url)) {
+        return answer;
+    }
+    // Другой поток мог как раз скачивать этот URL: ждём его и смотрим память снова.
+    let _guard = urls.fetching.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(answer) = from_memory(urls.get(url)) {
+        return answer;
+    }
+    let bytes = attempt(step, src.download(url))?;
+    let had_bytes = bytes.is_some();
+    let stored = store_image(store, bytes, source);
+    let answer = match (had_bytes, &stored) {
+        (false, _) => None,
+        (true, Some(c)) => Some(CaaHit { cover_key: c.cover_key.clone(), accent_rgb: c.accent_rgb }),
+        // Картинка пришла, но не принята (битая, слишком большая) — не запоминаем, как ошибку сети.
+        (true, None) => return None,
+    };
+    urls.put(url, answer);
+    stored
+}
+
 /// Передняя обложка релиза: память обработчика → снимок кеша → сеть.
 /// Ответ сети (в том числе «нет обложки») запоминается и уходит в `puts`; ошибка сети — нет.
 /// Закешированная обложка используется, только если её миниатюры ещё лежат на диске.
@@ -648,12 +716,13 @@ fn caa_cover(
         return answer;
     }
     let bytes = attempt("CoverArtArchive", src.caa_front(release_mbid))?;
-    let stored = store_image(store, bytes.clone(), SOURCE_CAA);
-    let answer = match (&bytes, &stored) {
-        (None, _) => None,
-        (Some(_), Some(c)) => Some(CaaHit { cover_key: c.cover_key.clone(), accent_rgb: c.accent_rgb }),
+    let had_bytes = bytes.is_some();
+    let stored = store_image(store, bytes, SOURCE_CAA);
+    let answer = match (had_bytes, &stored) {
+        (false, _) => None,
+        (true, Some(c)) => Some(CaaHit { cover_key: c.cover_key.clone(), accent_rgb: c.accent_rgb }),
         // Картинка пришла, но не принята (битая, слишком большая) — не запоминаем, как ошибку сети.
-        (Some(_), None) => return None,
+        (true, None) => return None,
     };
     ctx.caa.put(release_mbid, answer.clone());
     if let Ok(body) = serde_json::to_string(&answer) {
@@ -800,7 +869,20 @@ pub fn find_cover_with(
     snapshot: &Snapshot,
     caa: &CaaMemo,
 ) -> CoverFound {
-    let mut ctx = Ctx { snapshot, caa, puts: Vec::new() };
+    let urls = UrlCoverMemo::default();
+    find_cover_memos(src, store, q, want, snapshot, caa, &urls)
+}
+
+fn find_cover_memos(
+    src: &dyn MetadataSource,
+    store: &CoverStore,
+    q: &TrackQuery,
+    want: Want,
+    snapshot: &Snapshot,
+    caa: &CaaMemo,
+    urls: &UrlCoverMemo,
+) -> CoverFound {
+    let mut ctx = Ctx { snapshot, caa, urls, puts: Vec::new() };
     let mut out = CoverFound::default();
     let cover = cover_steps(src, store, q, want, &mut ctx, &mut out);
     out.cover = cover;
@@ -875,11 +957,9 @@ fn cover_steps(
         }
         if want.cover
             && let Some(url) = t.cover_xl.or(t.cover_big).or(t.cover_medium)
+            && let Some(c) = url_cover(src, store, ctx.urls, "Deezer cover", &url, SOURCE_DEEZER)
         {
-            let bytes = attempt("Deezer cover", src.download(&url)).flatten();
-            if let Some(c) = store_image(store, bytes, SOURCE_DEEZER) {
-                return Some(c);
-            }
+            return Some(c);
         }
     }
     if done(out) {
@@ -900,11 +980,9 @@ fn cover_steps(
         }
         if want.cover
             && let Some(url) = it.artwork_600()
+            && let Some(c) = url_cover(src, store, ctx.urls, "iTunes artwork", &url, SOURCE_ITUNES)
         {
-            let bytes = attempt("iTunes artwork", src.download(&url)).flatten();
-            if let Some(c) = store_image(store, bytes, SOURCE_ITUNES) {
-                return Some(c);
-            }
+            return Some(c);
         }
     }
 
@@ -915,11 +993,10 @@ fn cover_steps(
             cached(ctx, SVC_GENIUS, genius_search_key(&q.title, &q.artist), || src.genius_search(&q.title, &q.artist)),
         )
         .unwrap_or_default();
-        if let Some(url) = pick_genius(&hits, &q.title, &q.artist).and_then(|s| s.song_art_image_url.clone()) {
-            let bytes = attempt("Genius cover", src.download(&url)).flatten();
-            if let Some(c) = store_image(store, bytes, SOURCE_GENIUS) {
-                return Some(c);
-            }
+        if let Some(url) = pick_genius(&hits, &q.title, &q.artist).and_then(|s| s.song_art_image_url.clone())
+            && let Some(c) = url_cover(src, store, ctx.urls, "Genius cover", &url, SOURCE_GENIUS)
+        {
+            return Some(c);
         }
     }
     None
@@ -1022,10 +1099,14 @@ fn pick_netease<'a>(songs: &'a [NeSong], q: &LyricsQuery) -> Option<&'a NeSong> 
         .map(|(s, _)| s)
 }
 
+/// Насколько последняя строка текста со словами может быть дальше от конца трека, чем у лучшего построчного.
+const WORDS_SLACK_MS: u64 = 5_000;
+
 /// Выбор текста из ответов источников (чистая функция). Сначала отбрасываются слабые совпадения.
 /// Затем: синхронизированный текст (LRCLIB, NetEase) выигрывает у обычного; среди синхронных
 /// берётся ближайший по последней метке времени к длительности трека, при равенстве — приоритет
-/// источника. Обычный текст: приоритет источника (LRCLIB, Genius, NetEase, lyrics.ovh), при
+/// источника. Текст со словами по времени берётся вместо чуть более близкого построчного
+/// (см. [`WORDS_SLACK_MS`]). Обычный текст: приоритет источника (LRCLIB, Genius, NetEase, lyrics.ovh), при
 /// одном источнике — более длинный текст. Инструментал — только если текста нет ни у кого.
 fn choose_lyrics(found: Vec<Found>) -> Option<LyricsSummary> {
     let ok: Vec<Found> = found.into_iter().filter(|f| lyrics_match_ok(&f.query, &f.cand)).collect();
@@ -1034,15 +1115,18 @@ fn choose_lyrics(found: Vec<Found>) -> Option<LyricsSummary> {
         .iter()
         .filter_map(|f| {
             let text = f.cand.summary.synced.as_deref()?.trim();
-            let last = parse_lrc(text).last()?.0;
+            // Последняя строка со словами: пустая метка в самом конце есть не у всех источников.
+            let last = parse_lrc(text).into_iter().rfind(|(_, t)| !t.is_empty())?.0;
             Some((last, f))
         })
         .collect();
-    synced.sort_by_key(|&(last, f)| {
-        let target = f.query.duration_ms.or(f.cand.duration_ms);
-        (target.map_or(0, |t| last.abs_diff(t)), f.kind)
+    let away = |last: u64, f: &Found| f.query.duration_ms.or(f.cand.duration_ms).map_or(0, |t| last.abs_diff(t));
+    synced.sort_by_key(|&(last, f)| (away(last, f), f.kind));
+    let limit = synced.first().map_or(0, |&(last, f)| away(last, f) + WORDS_SLACK_MS);
+    let by_words = synced.iter().find(|&&(last, f)| {
+        away(last, f) <= limit && metadata::words::has_words(f.cand.summary.synced.as_deref().unwrap_or_default())
     });
-    if let Some((_, f)) = synced.first() {
+    if let Some((_, f)) = by_words.or(synced.first()) {
         return Some(f.cand.summary.clone());
     }
 
@@ -1057,8 +1141,42 @@ fn choose_lyrics(found: Vec<Found>) -> Option<LyricsSummary> {
     ok.iter().filter(|f| f.cand.summary.instrumental).min_by_key(|f| f.kind).map(|f| f.cand.summary.clone())
 }
 
+/// Проверяет, можно ли разрешить пару `(q, kind)` без сети — по снимку кеша или локально.
+/// Возвращает `None`, если нужен сетевой запрос (включая Genius, когда поиск есть, а текста нет).
+fn cached_lyrics(kind: LyricsKind, q: &LyricsQuery, snapshot: &Snapshot) -> Option<Option<LyricsCandidate>> {
+    fn get_json<T: DeserializeOwned>(snapshot: &Snapshot, service: &str, key: String) -> Option<T> {
+        let body = snapshot.get(&(service.to_owned(), key))?;
+        serde_json::from_str::<T>(body).ok()
+    }
+    match kind {
+        LyricsKind::Lrclib => get_json(snapshot, SVC_LRCLIB, lyrics_key(q)),
+        LyricsKind::NetEase => get_json(snapshot, SVC_NETEASE, netease_key(q)),
+        LyricsKind::LyricsOvh => get_json(snapshot, SVC_LYRICS_OVH, ovh_key(q)),
+        LyricsKind::Genius => {
+            if q.artist.trim().is_empty() {
+                return Some(None);
+            }
+            let hits: Vec<GeniusSong> = get_json(snapshot, SVC_GENIUS, genius_search_key(&q.title, &q.artist))?;
+            let Some(song) = pick_genius(&hits, &q.title, &q.artist) else {
+                return Some(None);
+            };
+            if song.url.is_none() {
+                return Some(None);
+            }
+            let text: Option<String> = get_json(snapshot, SVC_GENIUS, genius_lyrics_key(q))?;
+            Some(text.map(|plain| LyricsCandidate {
+                title: song.title.clone().unwrap_or_default(),
+                artist: song.artist.clone().unwrap_or_default(),
+                duration_ms: None,
+                summary: LyricsSummary { plain: Some(plain), synced: None, instrumental: false, source: Some(SOURCE_GENIUS.to_owned()) },
+            }))
+        }
+    }
+}
+
 /// Параллельный опрос источников текста. Опрашиваются первые [`LYRICS_VARIANTS`] вариантов
-/// запроса, каждый — по всем источникам [`LYRICS_KINDS`], одновременно (отдельный поток на пару).
+/// запроса, каждый — по всем источникам [`LYRICS_KINDS`]. Попадания в кеш и локальные отсечения
+/// проверяются до запуска потоков; потоки спавнятся только для промахов.
 /// Ждём до `deadline`: ответы позже срока игнорируются (поток доработает, в кеш не попадёт).
 /// Возвращает выбор (см. [`choose_lyrics`]) и записи для кеша.
 ///
@@ -1075,31 +1193,49 @@ fn run_lyrics(
     if variants.is_empty() {
         return (Ok(None), Vec::new());
     }
+    let mut found: Vec<Found> = Vec::new();
+    let mut pending: Vec<(LyricsQuery, LyricsKind)> = Vec::new();
+    for q in &variants {
+        for kind in LYRICS_KINDS.into_iter().filter(|k| only.is_none_or(|o| o == *k)) {
+            if let Some(hit) = cached_lyrics(kind, q, snapshot) {
+                if let Some(cand) = hit {
+                    found.push(Found { kind, query: q.clone(), cand });
+                }
+            } else {
+                pending.push((q.clone(), kind));
+            }
+        }
+    }
+    if pending.is_empty() {
+        return match choose_lyrics(found) {
+            Some(summary) => (Ok(Some(summary)), Vec::new()),
+            None => (Ok(None), Vec::new()),
+        };
+    }
+
     let snap = Arc::new(snapshot.clone());
     let (tx, rx) = mpsc::channel::<Answer>();
     let mut expected = 0usize;
     let mut errors: Vec<String> = Vec::new();
 
-    for q in &variants {
-        for kind in LYRICS_KINDS.into_iter().filter(|k| only.is_none_or(|o| o == *k)) {
-            let (src, snap, tx, q) = (Arc::clone(src), Arc::clone(&snap), tx.clone(), q.clone());
-            let spawned = thread::Builder::new().name(format!("lyrics-{kind:?}")).spawn(move || {
-                let caa = CaaMemo::default();
-                let mut ctx = Ctx { snapshot: &snap, caa: &caa, puts: Vec::new() };
-                let result = fetch_lyrics(kind, src.as_ref(), &q, &mut ctx).map_err(|e| format!("{e:#}"));
-                // Получатель мог уйти по сроку: тогда ответ просто не нужен.
-                let _ = tx.send(Answer { kind, query: q, result, puts: ctx.puts });
-            });
-            match spawned {
-                Ok(_) => expected += 1,
-                Err(e) => errors.push(format!("{kind:?}: {e}")),
-            }
+    for (q, kind) in pending {
+        let (src, snap, tx) = (Arc::clone(src), Arc::clone(&snap), tx.clone());
+        let spawned = thread::Builder::new().name(format!("lyrics-{kind:?}")).spawn(move || {
+            let caa = CaaMemo::default();
+            let urls = UrlCoverMemo::default();
+            let mut ctx = Ctx { snapshot: &snap, caa: &caa, urls: &urls, puts: Vec::new() };
+            let result = fetch_lyrics(kind, src.as_ref(), &q, &mut ctx).map_err(|e| format!("{e:#}"));
+            // Получатель мог уйти по сроку: тогда ответ просто не нужен.
+            let _ = tx.send(Answer { kind, query: q, result, puts: ctx.puts });
+        });
+        match spawned {
+            Ok(_) => expected += 1,
+            Err(e) => errors.push(format!("{kind:?}: {e}")),
         }
     }
     drop(tx);
 
     let until = Instant::now() + deadline;
-    let mut found: Vec<Found> = Vec::new();
     let mut cache: Vec<CachePut> = Vec::new();
     let mut received = 0usize;
     while received < expected {
@@ -1154,7 +1290,8 @@ fn pick_genius<'a>(hits: &'a [GeniusSong], title: &str, artist: &str) -> Option<
 pub enum JobKind {
     /// `queries` — варианты запроса по порядку (см. `title_artist_variants`); берётся первый найденный.
     /// `only` — опрашивать один источник (ручной поиск «Искать в …»); None — все.
-    Lyrics { recording_id: RecordingId, queries: Vec<LyricsQuery>, snapshot: Snapshot, only: Option<LyricsKind> },
+    /// `forced` — поиск запустил пользователь: найденное заменяет прежний текст, даже если оно проще.
+    Lyrics { recording_id: RecordingId, queries: Vec<LyricsQuery>, snapshot: Snapshot, only: Option<LyricsKind>, forced: bool },
     /// `background` — номер фонового прохода (None для срочного задания). `want` — что искать.
     /// `page_url` — страница трека на SoundCloud/YouTube: если каталоги обложки не дали, берём
     /// обложку страницы (oEmbed) как временную.
@@ -1181,6 +1318,8 @@ pub enum EnrichResult {
         recording_id: RecordingId,
         outcome: Result<Option<LyricsSummary>, String>,
         cache: Vec<CachePut>,
+        /// Поиск запустил пользователь («Обновить», «Искать в …»).
+        forced: bool,
     },
     Cover {
         epoch: u64,
@@ -1235,12 +1374,14 @@ impl Enricher {
         let source: Arc<dyn MetadataSource> = Arc::from(source);
         let sink: Arc<dyn Fn(EnrichResult) + Send + Sync> = Arc::new(SinkCell(Mutex::new(sink)).into_fn());
         let caa = Arc::new(CaaMemo::default());
+        let urls = Arc::new(UrlCoverMemo::default());
         for i in 0..ENRICH_WORKERS {
             let worker = shared.clone();
-            let (source, sink, covers_dir, caa) = (source.clone(), sink.clone(), covers_dir.clone(), caa.clone());
+            let (source, sink, covers_dir, caa, urls) =
+                (source.clone(), sink.clone(), covers_dir.clone(), caa.clone(), urls.clone());
             thread::Builder::new()
                 .name(format!("metadata-enrich-{i}"))
-                .spawn(move || worker_loop(&worker, source, covers_dir, sink, &caa))?;
+                .spawn(move || worker_loop(&worker, source, covers_dir, sink, &caa, &urls))?;
         }
         Ok(Self { shared })
     }
@@ -1311,6 +1452,7 @@ fn worker_loop(
     covers_dir: PathBuf,
     sink: Arc<dyn Fn(EnrichResult) + Send + Sync>,
     caa: &CaaMemo,
+    urls: &UrlCoverMemo,
 ) {
     let store = match CoverStore::new(&covers_dir) {
         Ok(s) => s,
@@ -1341,23 +1483,29 @@ fn worker_loop(
         if job.epoch != shared.epoch.load(AtomicOrdering::SeqCst) {
             continue;
         }
-        let result = run_job(&source, &store, caa, job);
+        let result = run_job(&source, &store, caa, urls, job);
         sink(result);
     }
 }
 
-fn run_job(source: &Arc<dyn MetadataSource>, store: &CoverStore, caa: &CaaMemo, job: Job) -> EnrichResult {
+fn run_job(
+    source: &Arc<dyn MetadataSource>,
+    store: &CoverStore,
+    caa: &CaaMemo,
+    urls: &UrlCoverMemo,
+    job: Job,
+) -> EnrichResult {
     let epoch = job.epoch;
     match job.kind {
-        JobKind::Lyrics { recording_id, queries, snapshot, only } => {
+        JobKind::Lyrics { recording_id, queries, snapshot, only, forced } => {
             let (outcome, cache) = run_lyrics(source, &queries, &snapshot, LYRICS_DEADLINE, only);
-            EnrichResult::Lyrics { epoch, recording_id, outcome, cache }
+            EnrichResult::Lyrics { epoch, recording_id, outcome, cache, forced }
         }
         JobKind::Cover { recording_id, queries, snapshot, background, want, page_url } => {
             let mut found = CoverFound::default();
             let mut cache = Vec::new();
             for query in &queries {
-                let mut attempt = find_cover_with(source.as_ref(), store, query, want, &snapshot, caa);
+                let mut attempt = find_cover_memos(source.as_ref(), store, query, want, &snapshot, caa, urls);
                 cache.append(&mut attempt.cache);
                 found.absorb(attempt);
                 if found.cover.is_some() || (!want.cover && found.identity.is_some()) {
@@ -1365,7 +1513,7 @@ fn run_job(source: &Arc<dyn MetadataSource>, store: &CoverStore, caa: &CaaMemo, 
                 }
             }
             if want.cover && found.cover.is_none() && let Some(page) = page_url.as_deref() {
-                found.cover = page_cover(source.as_ref(), store, page);
+                found.cover = page_cover(source.as_ref(), store, urls, page);
             }
             found.cache = cache;
             EnrichResult::Cover { epoch, recording_id, background, found }
@@ -1375,10 +1523,9 @@ fn run_job(source: &Arc<dyn MetadataSource>, store: &CoverStore, caa: &CaaMemo, 
 
 /// Обложка со страницы трека (SoundCloud/YouTube, oEmbed). Сохраняется как обложка из выдачи
 /// поиска: позже её заменит найденная в каталогах.
-fn page_cover(src: &dyn MetadataSource, store: &CoverStore, page_url: &str) -> Option<StoredCover> {
+fn page_cover(src: &dyn MetadataSource, store: &CoverStore, urls: &UrlCoverMemo, page_url: &str) -> Option<StoredCover> {
     let url = attempt("oEmbed", src.page_thumbnail(page_url)).flatten()?;
-    let bytes = attempt("обложка страницы", src.download(&url)).flatten();
-    store_image(store, bytes, storage::SEARCH_COVER_SOURCE)
+    url_cover(src, store, urls, "обложка страницы", &url, storage::SEARCH_COVER_SOURCE)
 }
 
 /// Свежесть записи кеша: моложе 30 дней относительно `now_ms`.
@@ -1627,6 +1774,76 @@ mod tests {
         assert_eq!(src.caa_calls.load(AtomicOrdering::SeqCst), 1);
     }
 
+    #[test]
+    fn url_cover_is_cached_and_negatives_remembered() {
+        struct UrlFake {
+            image: Vec<u8>,
+            calls: std::sync::atomic::AtomicUsize,
+        }
+        impl MetadataSource for UrlFake {
+            fn lyrics(&self, _: &LyricsQuery) -> anyhow::Result<Option<LyricsSummary>> {
+                Ok(None)
+            }
+            fn mb_search(&self, _: &str, _: &str, _: Option<u64>) -> anyhow::Result<Vec<MbRecording>> {
+                Ok(Vec::new())
+            }
+            fn caa_front(&self, _: &str) -> anyhow::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            fn dz_by_isrc(&self, _: &str) -> anyhow::Result<Option<DzTrack>> {
+                Ok(None)
+            }
+            fn dz_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<DzTrack>> {
+                Ok(Vec::new())
+            }
+            fn itunes_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<ItTrack>> {
+                Ok(Vec::new())
+            }
+            fn genius_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<GeniusSong>> {
+                Ok(Vec::new())
+            }
+            fn genius_lyrics(&self, _: &str) -> anyhow::Result<Option<String>> {
+                Ok(None)
+            }
+            fn download(&self, url: &str) -> anyhow::Result<Option<Vec<u8>>> {
+                self.calls.fetch_add(1, AtomicOrdering::SeqCst);
+                match url {
+                    "https://example.com/ok.png" => Ok(Some(self.image.clone())),
+                    "https://example.com/none.png" => Ok(None),
+                    _ => Err(anyhow::anyhow!("сеть недоступна")),
+                }
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = CoverStore::new(tmp.path()).unwrap();
+        let src = UrlFake { image: png_bytes(), calls: Default::default() };
+        let urls = UrlCoverMemo::default();
+
+        // Повторный запрос того же URL не вызывает повторную загрузку и сохраняет новый source.
+        let first = url_cover(&src, &store, &urls, "test", "https://example.com/ok.png", SOURCE_DEEZER).unwrap();
+        let second = url_cover(&src, &store, &urls, "test", "https://example.com/ok.png", SOURCE_ITUNES).unwrap();
+        assert_eq!(second.cover_key, first.cover_key);
+        assert_eq!(second.source, SOURCE_ITUNES);
+        assert_eq!(src.calls.load(AtomicOrdering::SeqCst), 1);
+
+        // Удалённые с диска миниатюры — заново скачиваем.
+        std::fs::remove_dir_all(tmp.path().join(&first.cover_key[..2])).unwrap();
+        let fresh_store = CoverStore::new(tmp.path()).unwrap();
+        assert!(url_cover(&src, &fresh_store, &urls, "test", "https://example.com/ok.png", SOURCE_DEEZER).is_some());
+        assert_eq!(src.calls.load(AtomicOrdering::SeqCst), 2);
+
+        // «Нет картинки» (Ok(None)) запоминается.
+        assert!(url_cover(&src, &fresh_store, &urls, "test", "https://example.com/none.png", SOURCE_GENIUS).is_none());
+        assert!(url_cover(&src, &fresh_store, &urls, "test", "https://example.com/none.png", SOURCE_GENIUS).is_none());
+        assert_eq!(src.calls.load(AtomicOrdering::SeqCst), 3);
+
+        // Ошибка сети не запоминается.
+        assert!(url_cover(&src, &fresh_store, &urls, "test", "https://example.com/err.png", SOURCE_GENIUS).is_none());
+        assert!(url_cover(&src, &fresh_store, &urls, "test", "https://example.com/err.png", SOURCE_GENIUS).is_none());
+        assert_eq!(src.calls.load(AtomicOrdering::SeqCst), 5);
+    }
+
     /// Фейк для проверки порядка LRCLIB → Genius. Сетевые методы, которые тут не нужны, пустые.
     #[derive(Default)]
     struct GeniusFake {
@@ -1723,6 +1940,57 @@ mod tests {
         assert!(cache.iter().all(|p| p.service != SVC_LRCLIB), "LRCLIB не должен опрашиваться");
     }
 
+    #[test]
+    fn lyrics_cache_hit_skips_source_calls() {
+        struct CountingFake {
+            calls: std::sync::atomic::AtomicUsize,
+        }
+        impl MetadataSource for CountingFake {
+            fn lyrics(&self, _: &LyricsQuery) -> anyhow::Result<Option<LyricsSummary>> {
+                self.calls.fetch_add(1, AtomicOrdering::SeqCst);
+                Ok(None)
+            }
+            fn mb_search(&self, _: &str, _: &str, _: Option<u64>) -> anyhow::Result<Vec<MbRecording>> {
+                Ok(Vec::new())
+            }
+            fn caa_front(&self, _: &str) -> anyhow::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            fn dz_by_isrc(&self, _: &str) -> anyhow::Result<Option<DzTrack>> {
+                Ok(None)
+            }
+            fn dz_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<DzTrack>> {
+                Ok(Vec::new())
+            }
+            fn itunes_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<ItTrack>> {
+                Ok(Vec::new())
+            }
+            fn genius_search(&self, _: &str, _: &str) -> anyhow::Result<Vec<GeniusSong>> {
+                self.calls.fetch_add(1, AtomicOrdering::SeqCst);
+                Ok(Vec::new())
+            }
+            fn genius_lyrics(&self, _: &str) -> anyhow::Result<Option<String>> {
+                self.calls.fetch_add(1, AtomicOrdering::SeqCst);
+                Ok(None)
+            }
+            fn download(&self, _: &str) -> anyhow::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+        }
+
+        let q = lyrics_q();
+        let cached = Some(cand("Get Lucky", "Daft Punk", None, plain_of("from cache")));
+        let snap: Snapshot = [((SVC_LRCLIB.to_owned(), lyrics_key(&q)), serde_json::to_string(&cached).unwrap())]
+            .into_iter()
+            .collect();
+        let fake = Arc::new(CountingFake { calls: Default::default() });
+        let src: Arc<dyn MetadataSource> = fake.clone();
+        let (outcome, puts) = run_lyrics(&src, &[q], &snap, LYRICS_DEADLINE, Some(LyricsKind::Lrclib));
+        assert_eq!(outcome.unwrap().unwrap().plain.as_deref(), Some("from cache"));
+        assert!(puts.is_empty());
+        assert_eq!(fake.calls.load(AtomicOrdering::SeqCst), 0);
+    }
+
     fn cand(title: &str, artist: &str, duration_ms: Option<u64>, summary: LyricsSummary) -> LyricsCandidate {
         LyricsCandidate { title: title.into(), artist: artist.into(), duration_ms, summary }
     }
@@ -1793,6 +2061,21 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(out.synced.as_deref(), Some("[00:10.00] a\n[04:05.00] b"));
+    }
+
+    #[test]
+    fn chooser_prefers_words_when_as_good() {
+        let q = lucky();
+        let lines = || found(LyricsKind::Lrclib, &q, cand("Get Lucky", "Daft Punk", Some(248_000), synced_of("[00:10.00] a\n[04:03.00] b\n[04:07.00]")));
+        let words = |last: &str| {
+            let lrc = format!("[00:10.00]<00:10.00>a <00:11.00>b\n[{last}]c");
+            found(LyricsKind::NetEase, &q, cand("Get Lucky", "Daft Punk", Some(248_000), synced_of(&lrc)))
+        };
+        let near = choose_lyrics(vec![lines(), words("04:00.00")]).unwrap();
+        assert!(near.synced.unwrap().contains('<'));
+        // Слова от другой версии песни (текст кончается на минуту раньше) не берём.
+        let far = choose_lyrics(vec![lines(), words("03:00.00")]).unwrap();
+        assert!(!far.synced.unwrap().contains('<'));
     }
 
     #[test]

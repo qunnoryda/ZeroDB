@@ -4,7 +4,8 @@
 //! - `audio-engine-ctrl`: control loop; owns the cpal stream and track state.
 //! - `audio-decode`: decoder thread (MMCSS "Pro Audio"); resamples, applies gain and
 //!   pushes f32 samples into an rtrb ring.
-//! - cpal callback: only pops from the ring (no locks, no allocations on the hot path).
+//! - cpal callback (MMCSS "Pro Audio" from its first call): only pops from the ring (no locks,
+//!   no allocations on the hot path).
 
 use anyhow::{Context, Result, anyhow};
 use audioadapter_buffers::direct::InterleavedSlice;
@@ -22,7 +23,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
@@ -44,6 +45,8 @@ use core_model::live::LiveFile;
 
 const RESAMPLE_CHUNK_FRAMES: usize = 1024;
 const RING_DURATION_MS: usize = 200;
+/// Запас в буфере Windows. По умолчанию там ~20 мс, и под игрой одного опоздания потока хватает на щелчок.
+const DEVICE_BUFFER_MS: u32 = 60;
 const SINC_TAPS: usize = 64;
 const SINC_OVERSAMPLING: usize = 128;
 /// Maximum relative rate change rubato must be able to handle.
@@ -247,6 +250,8 @@ pub struct EngineTelemetry {
     pub cpal_setup_ms: f64,
     pub first_sound_ms: f64,
     pub underruns: u64,
+    /// Сколько раз буфер Windows опустел целиком: поток вывода проснулся слишком поздно (слышен щелчок).
+    pub device_starvations: u64,
     pub recoveries: u64,
     pub no_device_pauses: u64,
     pub loss_episodes: u64,
@@ -267,6 +272,11 @@ const GAIN_RAMP_SECONDS: f64 = 0.120;
 /// Error text of `preload`/`clear_preload` while a gapless switch is in flight. The preload slot
 /// is left unchanged in that case, so the caller's record of it stays valid.
 pub const SWITCH_BUSY: &str = "track switch in progress";
+
+/// Переход на следующий трек идёт или ещё не отражён в воспроизведении (см. `switch_busy`).
+fn switch_in_flight(g: &DecoderControl) -> bool {
+    g.switching || !g.switches.is_empty()
+}
 
 /// NaN becomes 0.0; other values are clamped to `0.0..=MAX_TRACK_GAIN`.
 fn sanitize_track_gain(gain: f32) -> f32 {
@@ -419,11 +429,15 @@ impl GainRamp {
     }
 }
 
-fn build_registry() -> CodecRegistry {
-    let mut registry = CodecRegistry::new();
-    symphonia::default::register_enabled_codecs(&mut registry);
-    registry.register_audio_decoder_at_tier::<OpusDecoder>(Tier::Fallback);
-    registry
+/// Реестр кодеков инициализируется один раз и переиспользуется всеми открытиями треков.
+fn build_registry() -> &'static CodecRegistry {
+    static REGISTRY: std::sync::OnceLock<CodecRegistry> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let mut registry = CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut registry);
+        registry.register_audio_decoder_at_tier::<OpusDecoder>(Tier::Fallback);
+        registry
+    })
 }
 
 /// Расширение для подсказки Symphonia. Для растущего файла `123.mp3.part` берём `mp3`.
@@ -914,6 +928,8 @@ struct PreparedTrack {
     crossfade_ms: u32,
     /// Растущий файл, если трек открыт во время загрузки (нужен для перечтения при перемотке).
     live: Option<Arc<LiveFile>>,
+    /// Лимит обложек, с которым открыт трек: при перечтении при перемотке он тот же.
+    limit_visual_bytes: Option<usize>,
 }
 
 /// A gapless switch the decoder has made: the new track starts at stream output frame `boundary`.
@@ -941,6 +957,8 @@ struct DecoderReconfigure {
     dst_rate: u32,
     dst_channels: usize,
     seek_ms: Option<u64>,
+    /// Эпоха потока, для которого запущен декодер (по ней фильтруются ошибки).
+    epoch: u64,
 }
 
 struct DecoderWaitState {
@@ -950,6 +968,12 @@ struct DecoderWaitState {
 }
 
 impl DecoderWaitState {
+    /// Блокировка состояния. Паника в другом потоке, державшем замок, не должна ронять поток
+    /// декодера или управления: состояние простое и остаётся согласованным.
+    fn lock(&self) -> MutexGuard<'_, DecoderControl> {
+        self.mu.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn new(volume: Arc<VolumeControl>) -> Self {
         Self {
             mu: Mutex::new(DecoderControl {
@@ -970,20 +994,43 @@ impl DecoderWaitState {
     /// True while a gapless switch is being handed over or is not yet reflected in playback.
     /// The preload slot must not change then: its track is already being played.
     fn switch_busy(&self) -> bool {
-        self.mu.lock().map_or(true, |g| g.switching || !g.switches.is_empty())
+        switch_in_flight(&self.lock())
     }
 
     fn set_preload(&self, next: Option<PreparedTrack>) {
-        if let Ok(mut g) = self.mu.lock() {
-            g.preload = next;
-            self.cv.notify_all();
+        let mut g = self.lock();
+        g.preload = next;
+        self.cv.notify_all();
+    }
+
+    /// Ставит предзагрузку, только если переход не идёт. Проверка и запись под одним замком:
+    /// декодер не может начать переход между ними. `false` — слот занят переходом, `next` не записан.
+    fn set_preload_unless_busy(&self, next: PreparedTrack) -> bool {
+        let mut g = self.lock();
+        if switch_in_flight(&g) {
+            return false;
         }
+        g.preload = Some(next);
+        self.cv.notify_all();
+        true
     }
 
     /// Pops every recorded switch that playback has reached (`rendered >= boundary`), or all of
     /// them when `force` is set. Returns the newest popped switch.
     fn take_reached_switch(&self, rendered: u64, force: bool) -> Option<SwitchMark> {
-        let mut g = self.mu.lock().ok()?;
+        let mut g = self.lock();
+        if force {
+            // Декодер сейчас переходит на следующий трек: его отметка появится через миг. Ждём
+            // конца перехода (с потолком, чтобы зависший декодер не заклинил управление).
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while g.switching {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                g = self.cv.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+            }
+        }
         let mut last = None;
         while let Some(front) = g.switches.front() {
             if !force && rendered < front.boundary {
@@ -995,45 +1042,43 @@ impl DecoderWaitState {
     }
 
     fn should_interrupt(&self, expected_gen: u64) -> bool {
-        if let Ok(g) = self.mu.lock() {
-            g.shutdown || !g.running || g.generation != expected_gen
-        } else {
-            true
-        }
+        let g = self.lock();
+        g.shutdown || !g.running || g.generation != expected_gen
     }
 
     fn set_paused(&self) {
-        if let Ok(mut g) = self.mu.lock() {
-            g.running = false;
-            g.generation += 1;
-            self.cv.notify_all();
-        }
+        let mut g = self.lock();
+        g.running = false;
+        g.generation += 1;
+        self.cv.notify_all();
     }
 
     fn reconfigure_and_run(&self, reconf: DecoderReconfigure) {
-        if let Ok(mut g) = self.mu.lock() {
-            g.pending_reconfigure = Some(reconf);
-            g.running = true;
-            g.generation += 1;
-            self.cv.notify_all();
+        let mut g = self.lock();
+        // Перемотка уже в `reconf` (старт после паузы с позиции): отложенная перемотка с той же
+        // позиции стала бы второй перемоткой подряд.
+        if reconf.seek_ms.is_some() {
+            g.pending_seek_ms = None;
         }
+        g.pending_reconfigure = Some(reconf);
+        g.running = true;
+        g.generation += 1;
+        self.cv.notify_all();
     }
 
     fn seek_while_paused(&self, pos_ms: u64) {
-        if let Ok(mut g) = self.mu.lock() {
-            g.pending_seek_ms = Some(pos_ms);
-            g.generation += 1;
-            self.cv.notify_all();
-        }
+        let mut g = self.lock();
+        g.pending_seek_ms = Some(pos_ms);
+        g.generation += 1;
+        self.cv.notify_all();
     }
 
     fn shutdown(&self) {
-        if let Ok(mut g) = self.mu.lock() {
-            g.shutdown = true;
-            g.running = false;
-            g.generation += 1;
-            self.cv.notify_all();
-        }
+        let mut g = self.lock();
+        g.shutdown = true;
+        g.running = false;
+        g.generation += 1;
+        self.cv.notify_all();
     }
 }
 
@@ -1103,7 +1148,8 @@ impl StreamEpisodeGuard {
         if classified.is_device_loss() {
             if !self.reported.swap(true, Ordering::AcqRel) {
                 log::warn!("cpal stream error: {message}");
-                if let Ok(tx) = self.ctrl_tx.lock() {
+                {
+                    let tx = self.ctrl_tx.lock().unwrap_or_else(|e| e.into_inner());
                     let _ = tx.send(ControlMsg::StreamLost {
                         epoch: self.epoch,
                         kind: classified,
@@ -1116,13 +1162,12 @@ impl StreamEpisodeGuard {
             }
         } else {
             log::error!("cpal fatal stream error: {message}");
-            if let Ok(tx) = self.ctrl_tx.lock() {
-                let _ = tx.send(ControlMsg::StreamLost {
-                    epoch: self.epoch,
-                    kind: classified,
-                    message,
-                });
-            }
+            let tx = self.ctrl_tx.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = tx.send(ControlMsg::StreamLost {
+                epoch: self.epoch,
+                kind: classified,
+                message,
+            });
         }
     }
 }
@@ -1135,6 +1180,7 @@ struct StreamSharedTelemetry {
     first_sound_recorded: Arc<AtomicBool>,
     first_sound_ns: Arc<AtomicU64>,
     underruns: Arc<AtomicU64>,
+    device_starvations: Arc<AtomicU64>,
     /// Frames rendered by the output callback since the stream epoch started.
     epoch_frames_rendered: Arc<AtomicU64>,
     /// Stream frame at which the current track starts (0 until a gapless switch).
@@ -1152,6 +1198,7 @@ impl StreamSharedTelemetry {
             first_sound_recorded: Arc::new(AtomicBool::new(false)),
             first_sound_ns: Arc::new(AtomicU64::new(0)),
             underruns: Arc::new(AtomicU64::new(0)),
+            device_starvations: Arc::new(AtomicU64::new(0)),
             epoch_frames_rendered: Arc::new(AtomicU64::new(0)),
             frames_base: Arc::new(AtomicU64::new(0)),
             decode_eof: Arc::new(AtomicBool::new(false)),
@@ -1414,6 +1461,7 @@ struct Source {
     /// перечитать трек, когда демультиплексор не может прыгнуть.
     path: PathBuf,
     live: Option<Arc<LiveFile>>,
+    limit_visual_bytes: Option<usize>,
 }
 
 impl Source {
@@ -1433,6 +1481,7 @@ impl Source {
                 duration_frames,
                 path,
                 live: p.live,
+                limit_visual_bytes: p.limit_visual_bytes,
             },
             p.info,
             p.first_pcm,
@@ -1461,7 +1510,7 @@ impl Source {
     /// дошли (кратно пакету: последний пакет целиком уходит в пропуск, отставание ≤ одного пакета).
     fn reopen_and_skip(&mut self, target_frames: u64) -> Result<u64> {
         let PreparedTrack { mut format, mut decoder, track_id, src_channels, first_pcm, .. } =
-            prepare_track(&self.path, None, self.live.clone())?;
+            prepare_track(&self.path, self.limit_visual_bytes, self.live.clone())?;
         let ch = src_channels.max(1);
         // Первый пакет уже декодирован при открытии: он лежит в начале трека.
         let mut pos = (first_pcm.len() / ch) as u64;
@@ -1530,6 +1579,9 @@ struct Crossfade {
     cur_ended: bool,
     next_ended: bool,
     generation: u64,
+    /// Рабочие буферы шага (PCM следующего трека, смешанный блок): живут весь переход, без выделений на блок.
+    scratch: Vec<f32>,
+    mixed: Vec<f32>,
 }
 
 /// Состояние потока декодера.
@@ -1545,11 +1597,21 @@ struct DecoderLoop {
     chain: Option<Chain>,
     stage: Option<OutputStage>,
     xfade: Option<Crossfade>,
+    /// Эпоха потока, который обслуживает декодер (0 — потока ещё нет).
+    epoch: u64,
 }
 
 impl DecoderLoop {
     fn fatal(&self, message: String) {
-        let _ = self.ctrl_tx.send(ControlMsg::StreamLost { epoch: 0, kind: StreamLossKind::FatalBackend, message });
+        // Незавершённый переход (ошибка посреди него) больше не закончится: снимаем флаг, иначе
+        // управляющий поток ждал бы его перед следующей командой.
+        self.wait_state.lock().switching = false;
+        self.wait_state.cv.notify_all();
+        let _ = self.ctrl_tx.send(ControlMsg::StreamLost {
+            epoch: self.epoch,
+            kind: StreamLossKind::FatalBackend,
+            message,
+        });
         self.wait_state.set_paused();
     }
 
@@ -1585,12 +1647,17 @@ impl DecoderLoop {
         if self.xfade.is_some() {
             return Ok(());
         }
+        // Текущий трек с нулевым усилением (ReplayGain 0) уже беззвучен: кроссфейд смешал бы
+        // следующий трек в тишину. Без кроссфейда переход сделает обычная смена трека с нарастанием.
+        if self.wait_state.volume.track_gain() <= 0.0 {
+            return Ok(());
+        }
         let Some(duration) = self.cur.duration_frames else { return Ok(()) };
         let (Some(stage), Some(_)) = (self.stage.as_ref(), self.chain.as_ref()) else { return Ok(()) };
         let speed = f64::from(self.wait_state.volume.speed());
         let remaining = duration.saturating_sub(self.cur.pos_frames);
         let mut prepared = {
-            let mut g = self.wait_state.mu.lock().unwrap();
+            let mut g = self.wait_state.lock();
             let Some(p) = g.preload.as_ref() else { return Ok(()) };
             let need = f64::from(p.crossfade_ms) * f64::from(self.cur.src_rate) / 1000.0 * speed;
             if p.crossfade_ms == 0 || remaining as f64 > need || g.generation != my_gen || !g.running {
@@ -1607,14 +1674,19 @@ impl DecoderLoop {
         let mut chain = match Chain::new(next.src_rate, rate, next.src_channels, channels, self.resampler_mode) {
             Ok(c) => c,
             Err(e) => {
-                if let Ok(mut g) = self.wait_state.mu.lock() {
-                    g.switching = false;
-                }
+                let mut g = self.wait_state.lock();
+                g.switching = false;
+                self.wait_state.cv.notify_all();
                 return Err(e);
             }
         };
         chain.feeder.base_frames = boundary;
-        chain.push(&first_pcm, speed as f32)?;
+        if let Err(e) = chain.push(&first_pcm, speed as f32) {
+            // Переход не состоялся: без сброса флага предзагрузка заблокировалась бы навсегда.
+            self.wait_state.lock().switching = false;
+            self.wait_state.cv.notify_all();
+            return Err(e);
+        }
         let pending = chain.take_out();
         let remaining_out = remaining as f64 * f64::from(rate) / f64::from(self.cur.src_rate) / speed;
         let total = (f64::from(crossfade_ms) * f64::from(rate) / 1000.0).min(remaining_out).max(1.0) as u64;
@@ -1630,12 +1702,14 @@ impl DecoderLoop {
             cur_ended: false,
             next_ended: false,
             generation: my_gen,
+            scratch: Vec::new(),
+            mixed: Vec::new(),
         });
         self.tel.decode_eof.store(false, Ordering::Release);
-        if let Ok(mut g) = self.wait_state.mu.lock() {
-            g.switches.push_back(SwitchMark { boundary, info });
-            g.switching = false;
-        }
+        let mut g = self.wait_state.lock();
+        g.switches.push_back(SwitchMark { boundary, info });
+        g.switching = false;
+        self.wait_state.cv.notify_all();
         Ok(())
     }
 
@@ -1663,24 +1737,26 @@ impl DecoderLoop {
             }
             chain.take_out()
         };
-        let mut next_pcm = Vec::new();
         while x.pending.len() < cur_out.len() && !x.next_ended {
-            match x.next.next_pcm(&mut next_pcm) {
+            match x.next.next_pcm(&mut x.scratch) {
                 Ok(Some(())) => {
-                    x.chain.push(&next_pcm, speed)?;
+                    x.chain.push(&x.scratch, speed)?;
                     let out = x.chain.take_out();
                     x.pending.extend_from_slice(&out);
+                    x.chain.give_back(out);
                 }
                 Ok(None) | Err(_) => {
                     x.next_ended = true;
                     x.chain.finish()?;
                     let out = x.chain.take_out();
                     x.pending.extend_from_slice(&out);
+                    x.chain.give_back(out);
                 }
             }
         }
         let frames = cur_out.len() / ch;
-        let mut mixed = Vec::with_capacity(cur_out.len());
+        let mut mixed = std::mem::take(&mut x.mixed);
+        mixed.clear();
         for f in 0..frames {
             let t = ((x.done + f as u64) as f32 / x.total as f32).min(1.0);
             let angle = t * std::f32::consts::FRAC_PI_2;
@@ -1695,16 +1771,30 @@ impl DecoderLoop {
         let used = cur_out.len().min(x.pending.len());
         x.pending.drain(..used);
         stage.push(&mixed, producer, &self.wait_state, my_gen);
+        x.mixed = mixed;
+        if !x.cur_ended {
+            chain.give_back(cur_out);
+        }
         if x.done >= x.total {
             self.complete_crossfade(my_gen, true);
         }
         Ok(())
     }
 
+    /// Поток декодера. Ошибка цикла (ресемплер, кроссфейд, переход) ставит трек на паузу с
+    /// сообщением, а не тихо завершает поток: иначе звук пропадает, а интерфейс показывает «играет».
     fn run(mut self) -> Result<()> {
+        let result = self.run_loop();
+        if let Err(e) = &result {
+            self.fatal(format!("{e:#}"));
+        }
+        result
+    }
+
+    fn run_loop(&mut self) -> Result<()> {
         loop {
             let (my_gen, seek_req, reconf_req, running) = {
-                let mut g = self.wait_state.mu.lock().unwrap();
+                let mut g = self.wait_state.lock();
                 loop {
                     if g.shutdown {
                         return Ok(());
@@ -1731,6 +1821,7 @@ impl DecoderLoop {
                     self.tel.decode_eof.store(false, Ordering::Release);
                 }
                 self.producer = Some(reconf.producer);
+                self.epoch = reconf.epoch;
                 self.chain = Some(Chain::new(
                     self.cur.src_rate,
                     reconf.dst_rate,
@@ -1792,7 +1883,7 @@ impl DecoderLoop {
                     // End of the current track. A preloaded successor takes over in place:
                     // the stream keeps running and its samples follow this track's tail.
                     let mut next = {
-                        let mut g = self.wait_state.mu.lock().unwrap();
+                        let mut g = self.wait_state.lock();
                         let taken = g.preload.take();
                         g.switching |= taken.is_some();
                         taken
@@ -1803,7 +1894,7 @@ impl DecoderLoop {
                         self.chain.as_mut().expect("chain").finish()?;
                         self.flush_chain(my_gen);
                         self.tel.decode_eof.store(true, Ordering::Release);
-                        let mut g = self.wait_state.mu.lock().unwrap();
+                        let mut g = self.wait_state.lock();
                         loop {
                             if g.shutdown || g.generation != my_gen || !g.running {
                                 break;
@@ -1824,10 +1915,10 @@ impl DecoderLoop {
                         // Samples pushed from now on belong to the next track.
                         self.wait_state.volume.set_track_gain(gain);
                         self.tel.decode_eof.store(false, Ordering::Release);
-                        if let Ok(mut g) = self.wait_state.mu.lock() {
-                            g.switches.push_back(SwitchMark { boundary, info });
-                            g.switching = false;
-                        }
+                        let mut g = self.wait_state.lock();
+                        g.switches.push_back(SwitchMark { boundary, info });
+                        g.switching = false;
+                        self.wait_state.cv.notify_all();
                         self.pkt_pcm = first_pcm;
                         self.has_initial = true;
                     }
@@ -1870,6 +1961,7 @@ fn spawn_decoder_thread(
                 chain: None,
                 stage: None,
                 xfade: None,
+                epoch: 0,
             }
             .run()
         })
@@ -1892,13 +1984,17 @@ fn build_output_stream(
     let stream_cfg = StreamConfig {
         channels,
         sample_rate,
-        buffer_size: BufferSize::Default,
+        buffer_size: BufferSize::Fixed(sample_rate * DEVICE_BUFFER_MS / 1000),
     };
 
     let t_play_start_arc = Arc::clone(&tel.t_play_start);
     let fs_rec_cb = Arc::clone(&tel.first_sound_recorded);
     let fs_ns_cb = Arc::clone(&tel.first_sound_ns);
     let underruns_cb = Arc::clone(&tel.underruns);
+    let starvations_cb = Arc::clone(&tel.device_starvations);
+    // Первый вызов просит весь буфер устройства; такой же запрос позже значит, что буфер опустел.
+    let mut device_buffer_len = 0usize;
+    let mut started = false;
     let epoch_frames_cb = Arc::clone(&tel.epoch_frames_rendered);
     let eof_cb = Arc::clone(&tel.decode_eof);
     let setup_ms_cell = Arc::new(AtomicU64::new(0));
@@ -1909,8 +2005,21 @@ fn build_output_stream(
         .build_output_stream(
             stream_cfg,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                // cpal не повышает приоритет своего потока: без этого игра его вытесняет.
+                crate::mmcss::boost_current_thread_once();
                 let needed = data.len();
                 let avail = consumer.slots();
+                if device_buffer_len == 0 {
+                    device_buffer_len = needed;
+                } else if needed >= device_buffer_len {
+                    starvations_cb.fetch_add(1, Ordering::Relaxed);
+                }
+                // Начинаем, когда декодер набрал весь запрос: иначе после первых миллисекунд была бы дыра.
+                if !started && avail < needed && !eof_cb.load(Ordering::Acquire) {
+                    data.fill(0.0);
+                    return;
+                }
+                started = true;
 
                 if avail == 0 {
                     data.fill(0.0);
@@ -2159,6 +2268,7 @@ fn prepare_track(
         }
     }
 
+    validate_source_format(src_rate, src_channels)?;
     if let Some(flag) = seek_switch {
         flag.store(true, Ordering::Relaxed);
     }
@@ -2180,7 +2290,17 @@ fn prepare_track(
         track_gain: 1.0,
         crossfade_ms: 0,
         live,
+        limit_visual_bytes,
     })
+}
+
+/// Формат источника, без которого тракт не работает: при нулевом числе каналов ресемплер
+/// `SampleFeeder::push` крутится без конца (шаг чтения 0), при нулевой частоте деление на ноль.
+fn validate_source_format(rate: u32, channels: usize) -> Result<()> {
+    if rate == 0 || channels == 0 {
+        return Err(anyhow!("неподдерживаемый формат источника: {rate} Гц, каналов {channels}"));
+    }
+    Ok(())
 }
 
 fn open_track_internal(
@@ -2342,6 +2462,7 @@ fn run_control_loop(
             dst_rate: opened.sample_rate,
             dst_channels: opened.channels,
             seek_ms,
+            epoch: *epoch,
         });
 
         // Brief head-start so the ring is prefilled before cpal starts pulling.
@@ -2476,12 +2597,16 @@ fn run_control_loop(
                     let result = match track_opt.as_ref() {
                         None => Err(anyhow!("no track opened")),
                         Some(track) if track.decoder_wait.switch_busy() => Err(anyhow!(SWITCH_BUSY)),
-                        Some(track) => prepare_track(&path, config.limit_visual_bytes, None).map(|mut next| {
+                        Some(track) => prepare_track(&path, config.limit_visual_bytes, None).and_then(|mut next| {
                             next.track_gain = sanitize_track_gain(track_gain);
                             next.crossfade_ms = crossfade_ms.min(MAX_CROSSFADE_MS);
                             next.info.seq = seq;
-                            track.decoder_wait.set_preload(Some(next));
-                            seq
+                            // Переход мог начаться, пока открывался файл: тогда слот не трогаем.
+                            if track.decoder_wait.set_preload_unless_busy(next) {
+                                Ok(seq)
+                            } else {
+                                Err(anyhow!(SWITCH_BUSY))
+                            }
                         }),
                     };
                     let _ = reply.send(result);
@@ -2521,6 +2646,7 @@ fn run_control_loop(
                         AudioState::Idle | AudioState::Playing => None,
                     };
 
+                    let start_began = Instant::now();
                     match start_stream_from_position(
                         track,
                         seek_ms,
@@ -2536,10 +2662,21 @@ fn run_control_loop(
                             eof_drain_since = None;
                             device_available_announced = false;
                             last_pos_emit = Instant::now();
+                            let took = start_began.elapsed();
+                            if took >= Duration::from_secs(1) {
+                                log::warn!(
+                                    "запуск звука занял {} мс (устройство «{}»)",
+                                    took.as_millis(),
+                                    output.device_name
+                                );
+                            }
+                            // Позиция по уже сыгранным сэмплам: у некоторых устройств запуск потока
+                            // возвращается через секунды, а звук к тому времени уже идёт.
+                            let position_ms = current_position_ms(anchor_ms, output.sample_rate, &tel);
                             let _ = event_tx.send(AudioEvent::StateChanged {
                                 seq: current_seq,
                                 state,
-                                position_ms: anchor_ms,
+                                position_ms,
                                 duration_ms: track.info.duration_ms,
                             });
                             let _ = reply.send(Ok(()));
@@ -2730,8 +2867,9 @@ fn run_control_loop(
                     kind,
                     message,
                 } => {
-                    // Ignore stale errors from already-replaced streams.
-                    if epoch != 0 && epoch != stream_epoch {
+                    // Ignore stale errors from already-replaced streams. Ошибки декодера несут эпоху
+                    // его потока, поэтому ошибка старого трека отсекается так же, как ошибка устройства.
+                    if epoch != stream_epoch {
                         continue;
                     }
                     if state != AudioState::Playing {
@@ -2851,6 +2989,7 @@ fn run_control_loop(
                         first_sound_ms: tel.first_sound_ns.load(Ordering::Acquire) as f64
                             / 1_000_000.0,
                         underruns: tel.underruns.load(Ordering::Relaxed),
+                        device_starvations: tel.device_starvations.load(Ordering::Relaxed),
                         recoveries,
                         no_device_pauses,
                         loss_episodes,
@@ -3076,6 +3215,29 @@ mod tests {
         assert!(approx(sanitize_track_gain(0.5), 0.5));
     }
 
+    #[test]
+    fn source_format_rejects_zero_rate_or_channels() {
+        assert!(validate_source_format(44_100, 2).is_ok());
+        assert!(validate_source_format(0, 2).is_err());
+        assert!(validate_source_format(44_100, 0).is_err());
+    }
+
+    #[test]
+    fn decoder_state_lock_survives_poisoning() {
+        let state = Arc::new(DecoderWaitState::new(Arc::new(VolumeControl::new())));
+        let other = Arc::clone(&state);
+        let _ = thread::spawn(move || {
+            let _g = other.mu.lock().unwrap();
+            panic!("паника при удержании замока");
+        })
+        .join();
+        assert!(state.mu.is_poisoned());
+        // Состояние читается и меняется как обычно, паники нет.
+        assert!(!state.switch_busy());
+        state.set_preload(None);
+        assert!(state.lock().preload.is_none());
+    }
+
     fn switch_mark(boundary: u64) -> SwitchMark {
         SwitchMark {
             boundary,
@@ -3239,5 +3401,136 @@ mod seek_fallback_tests {
         let remaining = u64::from(src.src_rate) * 3 - pos;
         assert!(frames.abs_diff(remaining) <= 4096, "осталось {frames}, ожидалось ~{remaining}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Перемотка во время игры, как её делает управляющий поток: пауза декодера и новый поток с
+    /// позиции. Звук должен идти дальше и дойти ровно до конца трека (с ресемплером и без него).
+    #[test]
+    fn seek_while_playing_keeps_feeding_until_the_end() {
+        let path = std::env::temp_dir().join(format!("seek_playing_{}.wav", std::process::id()));
+        write_wav(&path, 3);
+        for dst_rate in [44_100u32, 48_000] {
+            let shared = Arc::new(DecoderWaitState::new(Arc::new(VolumeControl::new())));
+            let tel = StreamSharedTelemetry::new(1);
+            let (ctrl_tx, ctrl_rx) = mpsc::channel();
+            let decoder = spawn_decoder_thread(
+                prepare_track(&path, None, None).unwrap(),
+                ResamplerMode::Sinc64,
+                Arc::clone(&shared),
+                tel.clone(),
+                Arc::new(AtomicBool::new(false)),
+                ctrl_tx,
+            )
+            .unwrap();
+            for (epoch, seek_ms) in [(1, 1_500u64), (2, 500), (3, 2_500), (4, 0)] {
+                shared.set_paused();
+                tel.decode_eof.store(false, Ordering::Release);
+                let (producer, mut consumer) = RingBuffer::<f32>::new(16_384);
+                shared.reconfigure_and_run(DecoderReconfigure {
+                    producer,
+                    dst_rate,
+                    dst_channels: 2,
+                    seek_ms: Some(seek_ms),
+                    epoch,
+                });
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let mut samples = 0usize;
+                loop {
+                    let eof = tel.decode_eof.load(Ordering::Acquire);
+                    let ready = consumer.slots();
+                    if ready > 0 {
+                        consumer.read_chunk(ready).unwrap().commit_all();
+                        samples += ready;
+                    } else if eof {
+                        break;
+                    } else {
+                        assert!(Instant::now() < deadline, "декодер застрял после перемотки на {seek_ms} мс");
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                let frames = samples as u64 / 2;
+                let expected = (3_000 - seek_ms) * u64::from(dst_rate) / 1000;
+                assert!(frames.abs_diff(expected) <= 4096, "{seek_ms} мс: кадров {frames}, ожидалось ~{expected}");
+            }
+            shared.shutdown();
+            decoder.join().unwrap().unwrap();
+            assert!(ctrl_rx.try_recv().is_err(), "декодер сообщил об ошибке");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reopen_keeps_visual_limit_of_the_track() {
+        // Перечтение при перемотке открывает файл с тем же лимитом обложек, что и исходное открытие.
+        let path = std::env::temp_dir().join(format!("seek_limit_{}.wav", std::process::id()));
+        write_wav(&path, 1);
+        let mut slot = Some(prepare_track(&path, Some(0), None).unwrap());
+        let (src, _, _, _, _) = Source::from_prepared(&mut slot).unwrap();
+        assert_eq!(src.limit_visual_bytes, Some(0));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn preload_is_refused_while_a_switch_is_in_flight() {
+        // Переход начался уже после проверки `switch_busy`: предзагрузку не перезаписываем.
+        let path = std::env::temp_dir().join(format!("seek_preload_{}.wav", std::process::id()));
+        write_wav(&path, 1);
+        let shared = DecoderWaitState::new(Arc::new(VolumeControl::new()));
+        shared.mu.lock().unwrap().switching = true;
+        let next = prepare_track(&path, None, None).unwrap();
+        assert!(!shared.set_preload_unless_busy(next));
+        assert!(shared.lock().preload.is_none());
+        shared.mu.lock().unwrap().switching = false;
+        let next = prepare_track(&path, None, None).unwrap();
+        assert!(shared.set_preload_unless_busy(next));
+        assert!(shared.lock().preload.is_some());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reconfigure_with_seek_drops_the_duplicate_pending_seek() {
+        // Пауза → Seek → Play: позиция уходит в `reconf.seek_ms`, отложенная перемотка не нужна.
+        let shared = DecoderWaitState::new(Arc::new(VolumeControl::new()));
+        shared.seek_while_paused(30_000);
+        let (producer, _consumer) = RingBuffer::<f32>::new(16);
+        shared.reconfigure_and_run(DecoderReconfigure {
+            producer,
+            dst_rate: 44_100,
+            dst_channels: 2,
+            seek_ms: Some(30_000),
+            epoch: 1,
+        });
+        let g = shared.lock();
+        assert!(g.pending_seek_ms.is_none());
+        assert!(g.running);
+    }
+
+    #[test]
+    fn force_commit_waits_for_a_switch_being_handed_over() {
+        // Переход начат декодером, его отметка появится позже: команда, которая требует
+        // коммита, ждёт её, а не пропускает переход (иначе Seek ушёл бы на старый трек).
+        let shared = Arc::new(DecoderWaitState::new(Arc::new(VolumeControl::new())));
+        shared.mu.lock().unwrap().switching = true;
+        let decoder = Arc::clone(&shared);
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            let mut g = decoder.lock();
+            g.switches.push_back(SwitchMark {
+                boundary: 10,
+                info: TrackInfo {
+                    seq: 0,
+                    path: PathBuf::from("next.flac"),
+                    codec_name: String::new(),
+                    source_sample_rate: 44_100,
+                    source_channels: 2,
+                    duration_ms: Some(10),
+                },
+            });
+            g.switching = false;
+            decoder.cv.notify_all();
+        });
+        let mark = shared.take_reached_switch(0, true);
+        handle.join().unwrap();
+        assert_eq!(mark.map(|m| m.boundary), Some(10));
     }
 }

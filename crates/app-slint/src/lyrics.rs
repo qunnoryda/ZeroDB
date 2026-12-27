@@ -1,7 +1,9 @@
 //! Текст песни: режим показа и текущая строка по позиции. Чистые функции, без UI.
 
 use core_model::i18n::{tr, trf};
-use core_model::{LyricsData, LyricsProvider};
+use core_model::{LyricLine, LyricsData, LyricsProvider};
+
+use crate::lyrics_blur::Row;
 
 /// Что показывать в блоке текста на экране «Сейчас играет». Код совпадает с `AppWindow.lyrics-state`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +36,7 @@ pub fn lyrics_mode(data: Option<&LyricsData>) -> LyricsMode {
     match data {
         None => LyricsMode::NotFound,
         Some(d) if d.instrumental => LyricsMode::Instrumental,
-        Some(d) if !d.synced.is_empty() => LyricsMode::Synced,
+        Some(d) if d.synced.iter().any(|l| !l.text.trim().is_empty()) => LyricsMode::Synced,
         Some(d) if d.plain.as_deref().is_some_and(|p| !p.trim().is_empty()) => LyricsMode::Plain,
         Some(_) => LyricsMode::NotFound,
     }
@@ -44,6 +46,119 @@ pub fn lyrics_mode(data: Option<&LyricsData>) -> LyricsMode {
 /// `times` отсортирован по возрастанию. До первой строки результат `None`.
 pub fn current_line_index(times: &[u64], position_ms: u64) -> Option<usize> {
     times.partition_point(|&t| t <= position_ms).checked_sub(1)
+}
+
+/// Строка проигрыша: три точки, которые заполняются по очереди до следующей строки.
+pub const BREAK_TEXT: &str = "• • •";
+/// Проигрыш короче — просто пауза между строками, точек для неё нет.
+const BREAK_MIN_MS: u64 = 5_000;
+/// То же, когда конец пения неизвестен и посчитан на глаз.
+const BREAK_MIN_GUESS_MS: u64 = 7_000;
+
+/// Отрезок заливки: пока идёт время `start_ms..end_ms`, закрашиваются буквы `from..to` (без пробелов).
+#[derive(Clone, Debug, PartialEq)]
+struct Span {
+    start_ms: u64,
+    end_ms: u64,
+    from: usize,
+    to: usize,
+}
+
+/// Строка на экране: спетая или проигрыш (точки).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownLine {
+    pub start_ms: u64,
+    pub text: String,
+    spans: Vec<Span>,
+}
+
+fn letters(text: &str) -> usize {
+    text.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+impl ShownLine {
+    fn pause(start_ms: u64, end_ms: u64) -> Self {
+        let at = |i: u64| start_ms + (end_ms - start_ms) * i / 3;
+        let spans = (0..3).map(|i| Span { start_ms: at(i), end_ms: at(i + 1), from: i as usize, to: i as usize + 1 });
+        Self { start_ms, text: BREAK_TEXT.to_owned(), spans: spans.collect() }
+    }
+
+    /// `end_ms` — когда строка допета.
+    fn sung(line: &LyricLine, end_ms: u64, show: &impl Fn(&str) -> String) -> Self {
+        let text = show(line.text.trim());
+        let end_ms = end_ms.max(line.time_ms + 1);
+        let mut spans = Vec::with_capacity(line.words.len().max(1));
+        let (mut from, mut clock) = (0, line.time_ms);
+        for (i, w) in line.words.iter().enumerate() {
+            let next = line.words.get(i + 1).map_or(end_ms, |n| n.start_ms);
+            // Время только вперёд и не дальше конца строки, какой бы ни была разметка.
+            let start = w.start_ms.clamp(clock, end_ms);
+            clock = w.end_ms.unwrap_or(next).clamp(start, end_ms);
+            let to = from + letters(&show(&w.text));
+            spans.push(Span { start_ms: start, end_ms: clock, from, to });
+            from = to;
+        }
+        if spans.is_empty() {
+            spans.push(Span { start_ms: line.time_ms, end_ms, from: 0, to: letters(&text) });
+        }
+        Self { start_ms: line.time_ms, text, spans }
+    }
+
+    /// Закрашенная доля строки (0…1) в момент `at_ms`. Место слова — по нарисованным рядам `rows`,
+    /// а пока их нет — по числу букв.
+    pub fn fill(&self, at_ms: u64, rows: Option<&[Row]>) -> f32 {
+        let all = letters(&self.text);
+        let place = |n: usize| {
+            rows.and_then(|r| crate::lyrics_blur::fraction(r, n)).unwrap_or(if all == 0 { 0.0 } else { n as f32 / all as f32 })
+        };
+        let Some(i) = self.spans.partition_point(|s| s.start_ms <= at_ms).checked_sub(1) else { return 0.0 };
+        let s = &self.spans[i];
+        let (from, to) = (place(s.from), place(s.to));
+        let t = if at_ms >= s.end_ms { 1.0 } else { (at_ms - s.start_ms) as f32 / (s.end_ms - s.start_ms) as f32 };
+        (from + (to - from) * t).clamp(0.0, 1.0)
+    }
+}
+
+/// Строки для показа: спетые, а между ними — точки в проигрышах, во вступлении и после последней строки.
+/// Проигрыш размечен пустой строкой, виден по концу последнего слова или угадан по темпу пения.
+/// `show` — вид текста («Латиница»).
+pub fn timeline(lines: &[LyricLine], duration_ms: Option<u64>, show: impl Fn(&str) -> String) -> Vec<ShownLine> {
+    let is_text = |l: &LyricLine| !l.text.trim().is_empty();
+    // Обычный темп песни: сколько звучит одна буква (медиана по строкам, за которыми сразу идёт следующая).
+    let mut paces: Vec<u64> = lines
+        .windows(2)
+        .filter(|w| is_text(&w[0]) && is_text(&w[1]))
+        .map(|w| (w[1].time_ms - w[0].time_ms) / letters(&w[0].text) as u64)
+        .collect();
+    paces.sort_unstable();
+    let pace = paces.get(paces.len() / 2).copied().unwrap_or(100).clamp(40, 200);
+
+    let mut out = Vec::with_capacity(lines.len() + 4);
+    match lines.iter().find(|l| is_text(l)) {
+        Some(first) if first.time_ms >= BREAK_MIN_MS => out.push(ShownLine::pause(0, first.time_ms)),
+        Some(_) => {}
+        None => return out,
+    }
+    for (i, line) in lines.iter().enumerate().filter(|(_, l)| is_text(l)) {
+        let rest = &lines[i + 1..];
+        // Начало следующей спетой строки; после последней — конец трека.
+        let next = rest.iter().find(|l| is_text(l)).map(|l| l.time_ms).or(duration_ms.filter(|d| *d > line.time_ms));
+        let limit = next.unwrap_or(u64::MAX);
+        let marked = rest.first().filter(|l| !is_text(l)).map(|l| l.time_ms);
+        let known = line.words.last().and_then(|w| w.end_ms).or(marked);
+        // Без известного конца — по темпу: от последнего слова, а если слова не размечены, от начала строки.
+        let (from, left) = line.words.last().map_or((line.time_ms, line.text.as_str()), |w| (w.start_ms, w.text.as_str()));
+        let guess = from.max(line.time_ms) + letters(left) as u64 * pace * 5 / 4 + 400;
+        let end = known.unwrap_or(guess).clamp(line.time_ms, limit);
+        out.push(ShownLine::sung(line, end, &show));
+        let min = if known.is_some() { BREAK_MIN_MS } else { BREAK_MIN_GUESS_MS };
+        if let Some(next) = next
+            && next - end >= min
+        {
+            out.push(ShownLine::pause(end, next));
+        }
+    }
+    out
 }
 
 /// Позиция, по которой выбирается строка: звук + смещение синхронизации. `+` сдвигает строки раньше
@@ -181,11 +296,89 @@ pub fn caption(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_model::LyricLine;
+    use core_model::LyricWord;
+
+    fn line(time_ms: u64, text: &str) -> LyricLine {
+        LyricLine { time_ms, text: text.into(), ..Default::default() }
+    }
+
+    fn starts(lines: &[ShownLine]) -> Vec<(u64, &str)> {
+        lines.iter().map(|l| (l.start_ms, l.text.as_str())).collect()
+    }
+
+    #[test]
+    fn breaks_become_dots() {
+        let src = [
+            line(12_000, "one two"),
+            line(14_000, ""),
+            line(24_000, "three four"),
+            line(26_000, ""), // короткая пауза: точек нет
+            line(28_000, "five six"),
+            line(29_000, "seven"),
+        ];
+        let shown = timeline(&src, Some(60_000), str::to_owned);
+        assert_eq!(
+            starts(&shown)[..6],
+            [(0, BREAK_TEXT), (12_000, "one two"), (14_000, BREAK_TEXT), (24_000, "three four"), (28_000, "five six"), (29_000, "seven")]
+        );
+        // после последней строки музыка играет до конца трека
+        assert_eq!((shown.len(), shown[6].text.as_str()), (7, BREAK_TEXT));
+        // точки заполняются по очереди: проигрыш 14–24 с
+        let dots = &shown[2];
+        assert_eq!(dots.fill(14_000, None), 0.0);
+        assert!((dots.fill(19_000, None) - 0.5).abs() < 0.01);
+        assert_eq!(dots.fill(24_000, None), 1.0);
+        // без длительности трека концовку не показываем
+        assert_eq!(timeline(&src, None, str::to_owned).len(), 6);
+    }
+
+    #[test]
+    fn unmarked_hole_is_found_by_pace() {
+        // строки по 2 с, затем дыра в 30 с без пустой строки
+        let src = [line(1_000, "aaaa bbbb"), line(3_000, "cccc dddd"), line(5_000, "eeee ffff"), line(35_000, "gggg"), line(36_000, "hhhh")];
+        let shown = timeline(&src, None, str::to_owned);
+        assert_eq!(shown.len(), 6);
+        assert_eq!(shown[3].text, BREAK_TEXT);
+        assert!(shown[3].start_ms > 7_000 && shown[3].start_ms < 9_000, "{}", shown[3].start_ms);
+        // заливка строки перед дырой не тянется до следующей
+        assert_eq!(shown[2].fill(shown[3].start_ms, None), 1.0);
+    }
+
+    #[test]
+    fn words_drive_the_fill() {
+        let word = |start_ms, end_ms, text: &str| LyricWord { start_ms, end_ms, text: text.into() };
+        let src = [LyricLine {
+            time_ms: 1_000,
+            text: "ab cd".into(),
+            words: vec![word(1_000, Some(1_200), "ab "), word(3_000, None, "cd")],
+        }, line(4_000, "x")];
+        let l = &timeline(&src, None, str::to_owned)[0];
+        assert_eq!(l.fill(500, None), 0.0);
+        assert_eq!(l.fill(1_100, None), 0.25);
+        assert_eq!(l.fill(2_500, None), 0.5, "пауза между словами: заливка стоит");
+        assert_eq!(l.fill(4_000, None), 1.0);
+        // «Латиница»: букв больше, но слова остаются на своих местах
+        let src = [LyricLine { time_ms: 0, text: "щ а".into(), words: vec![word(0, Some(100), "щ "), word(200, Some(300), "а")] }];
+        assert_eq!(timeline(&src, None, transliterate)[0].fill(150, None), 0.8);
+    }
+
+    #[test]
+    fn broken_word_times_do_not_break_the_fill() {
+        let word = |start_ms, end_ms, text: &str| LyricWord { start_ms, end_ms, text: text.into() };
+        let src = [LyricLine { time_ms: 5_000, text: "a b".into(), words: vec![word(9_000, Some(1), "a "), word(2_000, Some(90_000), "b")] }, line(6_000, "x")];
+        let l = &timeline(&src, None, str::to_owned)[1];
+        let mut last = 0.0;
+        for t in (4_000..8_000).step_by(100) {
+            let f = l.fill(t, None);
+            assert!(f >= last && f <= 1.0);
+            last = f;
+        }
+        assert!(timeline(&[line(0, ""), line(9_000, " ")], Some(20_000), str::to_owned).is_empty());
+    }
 
     fn synced(times: &[u64]) -> LyricsData {
         LyricsData {
-            synced: times.iter().map(|&t| LyricLine { time_ms: t, text: format!("л{t}") }).collect(),
+            synced: times.iter().map(|&t| line(t, &format!("л{t}"))).collect(),
             source: "LRCLIB".into(),
             ..Default::default()
         }

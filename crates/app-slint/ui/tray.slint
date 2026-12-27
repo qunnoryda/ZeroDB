@@ -2,12 +2,12 @@
 // Данные копирует Rust из главного окна, кнопки вызывают те же действия, что и в главном окне.
 // Закрывается при потере фокуса.
 
-import { Palette, Layout, Type, Fmt, Fonts, Motion } from "theme.slint";
-import { Icons } from "icons.slint";
-import { IconButton, Cover, Slider } from "components.slint";
-import { PlayButton } from "shell.slint";
 
 // Пункт меню «⋯»
+import { Cover, IconButton, Slider } from "base.slint";
+import { Icons } from "icons.slint";
+import { PlayButton } from "shell.slint";
+import { Fmt, Fonts, Layout, Motion, Palette, Type } from "theme.slint";
 component TrayMenuItem inherits Rectangle {
     in property <image> icon;
     in property <string> text;
@@ -16,7 +16,7 @@ component TrayMenuItem inherits Rectangle {
     height: 32px;
     border-radius: Layout.radius-s;
     background: ta.pressed ? Palette.pressed : (ta.has-hover ? Palette.hover : transparent);
-    animate background { duration: Motion.hover; }
+    animate background { duration: Motion.hover; easing: ease-out-quad; }
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
@@ -32,9 +32,11 @@ component TrayMenuItem inherits Rectangle {
     Text {
         x: 36px;
         y: (parent.height - self.height) / 2;
+        width: parent.width - 44px;
         text: root.text;
         color: Palette.text;
         font-size: Type.cap;
+        overflow: elide;
     }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -107,7 +109,7 @@ export component TrayPlayer inherits Window {
     // (таймер ждёт окончания затухания, иначе проявление начнётся посреди него)
     property <bool> title-shown: true;
     title-timer := Timer {
-        interval: Motion.reduced ? 16ms : Motion.press;
+        interval: Motion.reduced ? 16ms : Motion.pop-up;
         running: false;
         triggered => {
             self.running = false;
@@ -134,13 +136,13 @@ export component TrayPlayer inherits Window {
     // сдвиг Motion.enter-offset; при сбросе shown (appear) сдвиг мгновенный
     cover-box := Rectangle {
         x: root.shown ? 14px : 14px - Motion.enter-offset;
-        animate x { delay: root.shown ? Motion.stagger(0) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quint; }
+        animate x { delay: root.shown ? Motion.stagger(0) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: spring(0); }
         y: 14px;
         width: 52px;
         height: 52px;
         // смена трека: обложка гаснет и проявляется вместе с подписями
         opacity: root.title-shown ? 1 : 0;
-        animate opacity { duration: root.title-shown ? Motion.pop : Motion.press; easing: ease-out-quad; }
+        animate opacity { duration: root.title-shown ? Motion.pop : Motion.pop-up; easing: ease-out-quad; }
         Cover {
             width: parent.width;
             height: parent.height;
@@ -149,7 +151,7 @@ export component TrayPlayer inherits Window {
             icon-size: 20px;
             radius: Layout.radius-s;
             // обложка скруглена в пикселях (artwork::rounded): маска цветом на «стекле» давала тёмные углы
-                masked: false;
+            masked: false;
             mask-bg: Palette.surface;
             opacity: root.shown ? 1 : 0;
             animate opacity { delay: root.shown ? Motion.stagger(0) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quad; }
@@ -157,7 +159,7 @@ export component TrayPlayer inherits Window {
     }
     VerticalLayout {
         x: root.shown ? 78px : 78px - Motion.enter-offset;
-        animate x { delay: root.shown ? Motion.stagger(1) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quint; }
+        animate x { delay: root.shown ? Motion.stagger(1) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: spring(0); }
         y: 14px;
         width: root.width - 78px - 48px;
         height: 52px;
@@ -174,7 +176,7 @@ export component TrayPlayer inherits Window {
             letter-spacing: Type.track-body;
             overflow: elide;
             opacity: root.title-shown ? 1 : 0;
-            animate opacity { duration: root.title-shown ? Motion.pop : Motion.press; easing: ease-out-quad; }
+            animate opacity { duration: root.title-shown ? Motion.pop : Motion.pop-up; easing: ease-out-quad; }
         }
         Text {
             text: root.wait-text != "" ? root.wait-text : root.now-artist;
@@ -183,12 +185,12 @@ export component TrayPlayer inherits Window {
             font-size: Type.cap;
             overflow: elide;
             opacity: root.title-shown ? 1 : 0;
-            animate opacity { duration: root.title-shown ? Motion.pop : Motion.press; easing: ease-out-quad; }
+            animate opacity { duration: root.title-shown ? Motion.pop : Motion.pop-up; easing: ease-out-quad; }
         }
     }
     more := IconButton {
         x: root.width - 14px - self.width;
-        y: 12px;
+        y: 14px;
         size: 30px;
         icon-size: 18px;
         icon: Icons.more-horizontal;
@@ -204,7 +206,7 @@ export component TrayPlayer inherits Window {
     property <length> controls-y: 76px;
     HorizontalLayout {
         x: root.shown ? 0px : -Motion.enter-offset;
-        animate x { delay: root.shown ? Motion.stagger(2) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quint; }
+        animate x { delay: root.shown ? Motion.stagger(2) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: spring(0); }
         y: root.controls-y;
         width: root.width;
         height: 44px;
@@ -272,7 +274,7 @@ export component TrayPlayer inherits Window {
     // ---------- прогресс
     Text {
         x: root.shown ? 14px : 14px - Motion.enter-offset;
-        animate x { delay: root.shown ? Motion.stagger(3) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quint; }
+        animate x { delay: root.shown ? Motion.stagger(3) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: spring(0); }
         y: 130px;
         width: 36px;
         height: 20px;
@@ -285,7 +287,7 @@ export component TrayPlayer inherits Window {
     }
     Slider {
         x: root.shown ? 52px : 52px - Motion.enter-offset;
-        animate x { delay: root.shown ? Motion.stagger(3) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: ease-out-quint; }
+        animate x { delay: root.shown ? Motion.stagger(3) : 0ms; duration: root.shown ? Motion.enter : 0ms; easing: spring(0); }
         y: 130px;
         width: root.width - 104px;
         height: 20px;
@@ -453,7 +455,7 @@ export component TrayPlayer inherits Window {
         drop-shadow-color: #00000026;
         opacity: self.shown ? 1 : 0;
         animate opacity { duration: Motion.pop; easing: ease-out-quad; }
-        animate y { duration: Motion.pop; easing: ease-out-quint; }
+        animate y { duration: Motion.pop; easing: spring(0); }
         VerticalLayout {
             padding: 4px;
             TrayMenuItem {

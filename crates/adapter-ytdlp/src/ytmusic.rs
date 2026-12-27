@@ -83,15 +83,22 @@ pub fn parse_duration(s: &str) -> Option<u64> {
     if parts.len() < 2 || parts.len() > 3 {
         return None;
     }
-    Some(parts.iter().fold(0, |acc, p| acc * 60 + p) * 1000)
+    parts
+        .iter()
+        .try_fold(0u64, |acc, &p| acc.checked_mul(60)?.checked_add(p))?
+        .checked_mul(1000)
 }
 
 /// Обложка 544×544 вместо миниатюры 120×120 (тот же адрес с другим размером).
 pub fn big_cover(url: &str) -> String {
-    match url.rfind("=w") {
-        Some(i) => format!("{}=w544-h544-l90-rj", &url[..i]),
-        None => url.to_owned(),
+    if let Some(i) = url.rfind("=w") {
+        let rest = &url[i + 2..];
+        let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits > 0 && rest[digits..].starts_with("-h") {
+            return format!("{}=w544-h544-l90-rj", &url[..i]);
+        }
     }
+    url.to_owned()
 }
 
 /// Строка выдачи → Track протокола. Не песня (нет videoId) — `None`.
@@ -99,7 +106,14 @@ pub fn to_track(item: &Value) -> Option<Value> {
     let id = item
         .pointer("/playlistItemData/videoId")
         .and_then(Value::as_str)
-        .or_else(|| runs(item, 0).first()?.pointer("/navigationEndpoint/watchEndpoint/videoId").and_then(Value::as_str))?
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            runs(item, 0)
+                .first()?
+                .pointer("/navigationEndpoint/watchEndpoint/videoId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        })?
         .to_owned();
     let title = runs(item, 0).iter().filter_map(|r| r.get("text").and_then(Value::as_str)).collect::<String>();
     if title.trim().is_empty() {
@@ -121,9 +135,14 @@ pub fn to_track(item: &Value) -> Option<Value> {
             }
         }
     }
-    // исполнитель без ссылки (редко): первый текстовый кусок до « • »
+    // исполнитель без ссылки (редко): первый подходящий текстовый кусок (не разделитель и не длительность)
     let artist = if artists.is_empty() {
-        meta.first().and_then(|r| r.get("text").and_then(Value::as_str)).unwrap_or("").to_owned()
+        meta.iter()
+            .filter_map(|r| r.get("text").and_then(Value::as_str))
+            .map(str::trim)
+            .find(|t| !t.is_empty() && *t != "•" && *t != "&" && parse_duration(t).is_none())
+            .unwrap_or("")
+            .to_owned()
     } else {
         artists.join(", ")
     };
@@ -198,5 +217,57 @@ mod tests {
         assert_eq!(parse_duration("1:02:03"), Some(3_723_000));
         assert_eq!(parse_duration("5.8M plays"), None);
         assert_eq!(parse_duration("41"), None);
+        assert_eq!(parse_duration("18446744073709551:00"), None);
+        assert_eq!(parse_duration("99999999999999999999:00"), None);
+    }
+
+    #[test]
+    fn empty_video_id_falls_back_or_drops() {
+        let with_fallback = json!({
+            "playlistItemData": {"videoId": ""},
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                    {"text": "Song", "navigationEndpoint": {"watchEndpoint": {"videoId": "abc123"}}}
+                ]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": []}}},
+            ],
+        });
+        assert_eq!(to_track(&with_fallback).unwrap()["id"], "abc123");
+
+        let both_empty = json!({
+            "playlistItemData": {"videoId": ""},
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                    {"text": "Song", "navigationEndpoint": {"watchEndpoint": {"videoId": ""}}}
+                ]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": []}}},
+            ],
+        });
+        assert!(to_track(&both_empty).is_none());
+    }
+
+    #[test]
+    fn fallback_artist_skips_separators_and_duration() {
+        let row = item(Some("vid1"), "Track", vec![
+            run(" ", None), run(" • ", None), run("&", None), run("3:41", None), run(" Plain Artist ", None),
+        ]);
+        let t = to_track(row.get("musicResponsiveListItemRenderer").unwrap()).unwrap();
+        assert_eq!(t["artist"], "Plain Artist");
+    }
+
+    #[test]
+    fn big_cover_checks_dimensions() {
+        assert_eq!(
+            big_cover("https://yt3.googleusercontent.com/abc=w120-h120-l90-rj"),
+            "https://yt3.googleusercontent.com/abc=w544-h544-l90-rj"
+        );
+        for url in [
+            "https://example.com/img?a=web&b=1",
+            "https://example.com/img=w-h120",
+            "https://example.com/img=w120x120",
+            "https://example.com/img",
+        ] {
+            assert_eq!(big_cover(url), url);
+        }
     }
 }

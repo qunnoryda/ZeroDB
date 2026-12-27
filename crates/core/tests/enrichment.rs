@@ -266,7 +266,7 @@ fn lyrics_come_from_cache_on_play_without_network() {
     assert_eq!(data.plain.as_deref(), Some("cached words"));
     assert_eq!(data.source, "LRCLIB");
     assert_eq!(data.synced.len(), 2);
-    assert_eq!(data.synced[0], LyricLine { time_ms: 1500, text: "first line".into() });
+    assert_eq!(data.synced[0], LyricLine { time_ms: 1500, text: "first line".into(), ..Default::default() });
     assert_eq!(data.synced[1].time_ms, 3000);
 
     sync(&h.core, &h.rx);
@@ -441,4 +441,81 @@ fn png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
         .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
         .unwrap();
     buf
+}
+
+/// Тексты, сохранённые до разметки по словам, один раз запрашиваются заново, но показываются сразу
+/// и не пропадают, если сеть ничего не нашла. Свой текст не запрашивается.
+#[test]
+fn old_lyrics_are_refreshed_once_and_never_lost() {
+    let tmp = tempfile::tempdir().unwrap();
+    let music = tmp.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    write_tagged_wav(&music.join("a.wav"), "Song A", "Artist A");
+    write_tagged_wav(&music.join("b.wav"), "Song B", "Artist B");
+    let db_path = tmp.path().join("library.db");
+    let covers = tmp.path().join("covers");
+    let h = start(&db_path, &covers, None, Vec::new(), false);
+    let ids = scan_and_ids(&h, &music, &["Song A", "Song B"]);
+    h.core.send(UiCommand::Shutdown);
+    h.join.join().unwrap();
+
+    {
+        let db = Db::open(&db_path).unwrap();
+        db.lyrics_put(ids[0], &lyrics_row("old words", now_ms())).unwrap();
+        db.lyrics_put(ids[1], &LyricsRow { source: "свой текст".into(), ..lyrics_row("mine", now_ms()) }).unwrap();
+        // как у базы прежней версии
+        db.set_setting("internal.lyrics_words", "").unwrap();
+        assert!(db.lyrics_get(ids[0]).unwrap().unwrap().fetched_at_ms > 0);
+        db.lyrics_expire("свой текст").unwrap();
+        assert_eq!(db.lyrics_get(ids[0]).unwrap().unwrap().fetched_at_ms, 0);
+        assert!(db.lyrics_get(ids[1]).unwrap().unwrap().fetched_at_ms > 0);
+    }
+
+    let h = start(&db_path, &covers, None, Vec::new(), false);
+    h.core.send(UiCommand::PlayRecording { recording_id: ids[0], candidate_id: None, enqueue_mode: EnqueueMode::PlayNow });
+    for _ in 0..2 {
+        // сначала сохранённый текст, затем ответ сети «не найден» — текст тот же
+        let CoreEvent::Library(LibraryEvent::Lyrics { lyrics, .. }) =
+            wait_for(&h.rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::Lyrics { .. })))
+        else {
+            unreachable!()
+        };
+        assert_eq!(lyrics.expect("текст на месте").plain.as_deref(), Some("old words"));
+    }
+    h.core.send(UiCommand::Shutdown);
+    h.join.join().unwrap();
+    let row = Db::open(&db_path).unwrap().lyrics_get(ids[0]).unwrap().unwrap();
+    assert_eq!(row.plain.as_deref(), Some("old words"));
+    assert!(row.fetched_at_ms > 0, "второй раз не запрашиваем");
+}
+
+/// Свёрнутое окно узнаёт о состоянии плеера и о тексте новой песни: от этого зависят кнопки на миниатюре в панели
+/// задач, системный плеер Windows и Discord. Списки фонотеки ждут восстановления окна.
+#[test]
+fn minimized_window_still_gets_playback_and_lyrics() {
+    let tmp = tempfile::tempdir().unwrap();
+    let music = tmp.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    write_tagged_wav(&music.join("a.wav"), "Song A", "Artist A");
+    let db_path = tmp.path().join("library.db");
+    let h = start(&db_path, &tmp.path().join("covers"), None, Vec::new(), false);
+    let ids = scan_and_ids(&h, &music, &["Song A"]);
+    Db::open(&db_path).unwrap().lyrics_put(ids[0], &lyrics_row("words", now_ms())).unwrap();
+    sync(&h.core, &h.rx);
+
+    h.core.send(UiCommand::SetWindowState { visible: true, minimized: true });
+    // хвост снимка, запрошенного до сворачивания: после него ядро молчит
+    while h.rx.recv_timeout(Duration::from_millis(300)).is_ok() {}
+    h.core.send(UiCommand::PlayRecording { recording_id: ids[0], candidate_id: None, enqueue_mode: EnqueueMode::PlayNow });
+    let (mut playback, mut lyrics) = (false, false);
+    while !(playback && lyrics) {
+        match h.rx.recv_timeout(Duration::from_secs(10)).expect("событие не пришло") {
+            CoreEvent::PlaybackUpdated(_) => playback = true,
+            CoreEvent::Library(LibraryEvent::Lyrics { .. }) => lyrics = true,
+            CoreEvent::QueueDelta { .. } | CoreEvent::Devices(_) => {}
+            e => panic!("лишнее событие в свёрнутом окне: {e:?}"),
+        }
+    }
+    h.core.send(UiCommand::Shutdown);
+    h.join.join().unwrap();
 }

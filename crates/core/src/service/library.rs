@@ -318,8 +318,9 @@ impl Core {
                 enqueue_mode: EnqueueMode::PlayNow,
             });
         }
-        for id in rest {
-            self.handle_ui(UiCommand::EnqueueRecording { recording_id: id, candidate_id: None, mode: EnqueueMode::AppendEnd });
+        let rest: Vec<RecordingId> = rest.collect();
+        if !rest.is_empty() {
+            self.handle_ui(UiCommand::EnqueueRecordings { recording_ids: rest, mode: EnqueueMode::AppendEnd });
         }
     }
 

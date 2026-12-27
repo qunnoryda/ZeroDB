@@ -1,7 +1,7 @@
 //! Обложки в памяти UI: один LRU декодированных буферов с бюджетом в байтах
 //! и пул из двух потоков декодирования. Оригиналы не декодируются — только готовые миниатюры.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -48,23 +48,28 @@ pub enum Target {
     /// «Главная» 2.0: обложка нового релиза и строки «Давно не слушали» (256 px).
     HomeRelease(usize),
     HomeForgotten(usize),
+    /// Обложка карточки микса на «Главной»: место карточки и номер обложки (128 или 256 px).
+    HomeMix(usize, usize),
+    /// «Главная»: круглая обложка исполнителя на кольце «Моей волны» (128 или 256 px).
+    HomeWave(usize),
+    /// Страница микса: обложка в знаке (256 px) и строка трека (64 px).
+    MixCover(usize),
+    MixTrack(usize),
     /// Плитка исполнителя на вкладке «Всё» экрана поиска (128 px).
     SearchTile(usize),
     /// Плитка альбома на вкладке «Всё» экрана поиска (256 px).
     SearchAlbumTile(usize),
     /// Плитка публичного плейлиста на вкладке «Всё» экрана поиска (256 px).
     SearchPlaylistTile(usize),
+    /// Страница «Профиль»: любимый исполнитель (256 px) и песня (64 px).
+    ProfileArtist(usize),
+    ProfileTrack(usize),
     /// Плитка сохранённого релиза в «Избранном» (256 px).
     SavedAlbum(usize),
     /// Страница исполнителя, данные из сети: популярный трек (64 px), плитки релизов (256 px).
     OnlineTop(usize),
     OnlineLatest(usize),
     OnlineAlbum(usize),
-    /// Сайдбар: обложка закреплённого и недавнего пункта (64 px, показывается 24 px).
-    SidebarPinned(usize),
-    SidebarRecent(usize),
-    /// Панель «Сейчас играет»: фото исполнителя текущего трека (256 px, показывается 48 px).
-    NowArtist,
 }
 
 pub type Key = (String, u16);
@@ -74,6 +79,8 @@ pub struct Decoded {
     pub pixels: Option<SharedPixelBuffer<Rgba8Pixel>>,
     /// Средний цвет миниатюры 0xRRGGBB (для подложки альбома).
     pub average_rgb: u32,
+    /// Эпоха `Artwork`, в которой поставлено задание; устаревший результат отбрасывается.
+    pub epoch: u64,
 }
 
 struct Entry {
@@ -85,15 +92,18 @@ struct Entry {
 }
 
 struct Shared {
-    jobs: Mutex<(VecDeque<(Key, PathBuf)>, bool)>,
+    jobs: Mutex<(VecDeque<(Key, PathBuf, u64)>, bool)>,
     cv: Condvar,
 }
 
 pub struct Artwork {
     cache: HashMap<Key, Entry>,
+    /// Порядок LRU: метка использования → ключ. Первый элемент — самый давно не использованный.
+    order: BTreeMap<u64, Key>,
     pending: HashMap<Key, Vec<Target>>,
     used: usize,
     tick: u64,
+    epoch: u64,
     shared: Arc<Shared>,
     workers: Vec<JoinHandle<()>>,
 }
@@ -112,14 +122,16 @@ impl Artwork {
                     .expect("artwork thread")
             })
             .collect();
-        Self { cache: HashMap::new(), pending: HashMap::new(), used: 0, tick: 0, shared, workers }
+        Self { cache: HashMap::new(), order: BTreeMap::new(), pending: HashMap::new(), used: 0, tick: 0, epoch: 0, shared, workers }
     }
 
     /// Вернуть картинку из кеша или поставить декодирование в очередь.
     pub fn request(&mut self, key: Key, path: impl FnOnce() -> Option<PathBuf>, target: Target) -> Option<(Image, u32)> {
         self.tick += 1;
         if let Some(e) = self.cache.get_mut(&key) {
+            self.order.remove(&e.tick);
             e.tick = self.tick;
+            self.order.insert(e.tick, key);
             if !e.targets.contains(&target) {
                 e.targets.push(target);
             }
@@ -135,32 +147,39 @@ impl Artwork {
         self.pending.insert(key.clone(), vec![target]);
         let mut q = self.shared.jobs.lock().unwrap();
         // LIFO: последние запрошенные (видимые сейчас) декодируются первыми.
-        q.0.push_back((key, path));
+        q.0.push_back((key, path, self.epoch));
         self.shared.cv.notify_one();
         None
     }
 
     /// Принять результат. Возвращает (кому показать, у кого убрать из-за вытеснения).
     pub fn complete(&mut self, d: Decoded) -> (Vec<Target>, Option<(Image, u32)>, Vec<Target>) {
+        // ответ на задание до clear(): если ключ с тех пор никто не запросил заново — его некому
+        // показать, в кеш (и в память видеокарты) не кладём; если запросили — картинка та же, отдаём
+        if d.epoch != self.epoch && !self.pending.contains_key(&d.key) {
+            return (Vec::new(), None, Vec::new());
+        }
         let targets = self.pending.remove(&d.key).unwrap_or_default();
         let Some(pixels) = d.pixels else { return (Vec::new(), None, Vec::new()) };
         let bytes = pixels.width() as usize * pixels.height() as usize * 4;
         let image = Image::from_rgba8(pixels);
         self.tick += 1;
         self.used += bytes;
-        self.cache.insert(
+        if let Some(prev) = self.cache.insert(
             d.key.clone(),
             Entry { image: image.clone(), bytes, tick: self.tick, targets: targets.clone(), average_rgb: d.average_rgb },
-        );
+        ) {
+            self.order.remove(&prev.tick);
+            self.used -= prev.bytes;
+        }
+        self.order.insert(self.tick, d.key.clone());
         let mut evicted = Vec::new();
         while self.used > BUDGET_BYTES && self.cache.len() > 1 {
-            let oldest = self
-                .cache
-                .iter()
-                .filter(|(k, _)| **k != d.key)
-                .min_by_key(|(_, e)| e.tick)
-                .map(|(k, _)| k.clone());
-            let Some(k) = oldest else { break };
+            let Some((tick, k)) = self.order.pop_first() else { break };
+            if k == d.key {
+                self.order.insert(tick, k);
+                break;
+            }
             if let Some(e) = self.cache.remove(&k) {
                 self.used -= e.bytes;
                 evicted.extend(e.targets);
@@ -181,8 +200,10 @@ impl Artwork {
 
     /// Освободить всё (свёрнутое окно). Возвращает цели, у которых надо убрать картинки.
     pub fn clear(&mut self) -> Vec<Target> {
+        self.epoch = self.epoch.wrapping_add(1);
         self.shared.jobs.lock().unwrap().0.clear();
         self.pending.clear();
+        self.order.clear();
         self.used = 0;
         self.cache.drain().flat_map(|(_, e)| e.targets).collect()
     }
@@ -212,20 +233,34 @@ fn worker(shared: Arc<Shared>, deliver: Arc<dyn Fn(Decoded) + Send + Sync>) {
                 q = shared.cv.wait(q).unwrap();
             }
         };
-        let (key, path) = job;
-        let (pixels, average_rgb) = match image::open(&path) {
-            Ok(img) => {
-                let rgba = img.to_rgba8();
-                let (w, h) = rgba.dimensions();
-                let avg = average(rgba.as_raw());
-                (Some(SharedPixelBuffer::clone_from_slice(rgba.as_raw(), w, h)), avg)
-            }
-            Err(e) => {
-                log::warn!("обложка {} не декодирована: {e}", path.display());
-                (None, 0)
-            }
-        };
-        deliver(Decoded { key, pixels, average_rgb });
+        let (key, path, epoch) = job;
+        let (pixels, average_rgb) = decode(&path);
+        deliver(Decoded { key, pixels, average_rgb, epoch });
+    }
+}
+
+/// Декодирует обложку. Битый файл — без картинки. Паника декодера (такое бывает на повреждённых
+/// файлах) ловится здесь: иначе она убила бы поток, и после нескольких таких файлов обложки
+/// перестали бы грузиться совсем.
+fn decode(path: &std::path::Path) -> (Option<SharedPixelBuffer<Rgba8Pixel>>, u32) {
+    let decoded = std::panic::catch_unwind(|| {
+        image::open(path).map(|img| {
+            let rgba = img.into_rgba8();
+            let (w, h) = rgba.dimensions();
+            let avg = average(rgba.as_raw());
+            (SharedPixelBuffer::clone_from_slice(rgba.as_raw(), w, h), avg)
+        })
+    });
+    match decoded {
+        Ok(Ok((px, avg))) => (Some(px), avg),
+        Ok(Err(e)) => {
+            log::warn!("обложка {} не декодирована: {e}", path.display());
+            (None, 0)
+        }
+        Err(_) => {
+            log::warn!("обложка {}: декодер аварийно остановился", path.display());
+            (None, 0)
+        }
     }
 }
 
@@ -257,6 +292,18 @@ pub fn rounded(img: &Image, frac: f32) -> Image {
     let side = w.min(h);
     let (ox, oy) = ((w - side) / 2, (h - side) / 2);
     let bytes = round_square(src.as_bytes(), w, ox, oy, side, frac);
+    Image::from_rgba8(SharedPixelBuffer::clone_from_slice(&bytes, side as u32, side as u32))
+}
+
+/// Круг из середины картинки. `zoom` больше 1 берёт середину крупнее: у миниатюр видео сверху и снизу чёрные полосы.
+pub fn circle(img: &Image, zoom: f32) -> Image {
+    let Some(src) = img.to_rgba8() else { return img.clone() };
+    let (w, h) = (src.width() as usize, src.height() as usize);
+    let side = (w.min(h) as f32 / zoom.max(1.0)) as usize;
+    if side == 0 {
+        return img.clone();
+    }
+    let bytes = round_square(src.as_bytes(), w, (w - side) / 2, (h - side) / 2, side, 0.5);
     Image::from_rgba8(SharedPixelBuffer::clone_from_slice(&bytes, side as u32, side as u32))
 }
 
@@ -319,5 +366,98 @@ mod round_tests {
         assert_eq!(out.len(), 2 * 2 * 4);
         assert_eq!(out[0], 1);
         assert_eq!(out[4], 2);
+    }
+
+    #[test]
+    fn broken_file_gives_no_picture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cover.jpg");
+        std::fs::write(&path, b"\xFF\xD8 not an image").unwrap();
+        let (pixels, avg) = decode(&path);
+        assert!(pixels.is_none());
+        assert_eq!(avg, 0);
+        // отсутствующий файл — тоже без картинки, без паники
+        assert!(decode(&tmp.path().join("нет.png")).0.is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_decoded_after_clear_is_dropped() {
+        let mut art = Artwork::new(Arc::new(|_| {}));
+        let key: Key = ("cover-1".to_string(), 64);
+        let stale_epoch = art.epoch;
+        art.pending.insert(key.clone(), vec![Target::Now]);
+
+        art.clear();
+        assert_eq!(art.epoch, stale_epoch.wrapping_add(1));
+
+        let pixels = SharedPixelBuffer::<Rgba8Pixel>::new(2, 2);
+        let (targets, image, evicted) = art.complete(Decoded {
+            key: key.clone(),
+            pixels: Some(pixels),
+            average_rgb: 0x112233,
+            epoch: stale_epoch,
+        });
+        assert!(targets.is_empty());
+        assert!(image.is_none());
+        assert!(evicted.is_empty());
+        assert!(art.cache.is_empty());
+        assert_eq!(art.used, 0);
+
+        // ключ запросили заново после clear(): старый ответ годится и доходит до ждущих
+        art.pending.insert(key.clone(), vec![Target::Now]);
+        let (targets, image, _) = art.complete(Decoded {
+            key: key.clone(),
+            pixels: Some(SharedPixelBuffer::<Rgba8Pixel>::new(2, 2)),
+            average_rgb: 0x112233,
+            epoch: stale_epoch,
+        });
+        assert_eq!(targets, vec![Target::Now]);
+        assert!(image.is_some());
+        assert!(!art.pending.contains_key(&key));
+    }
+
+    #[test]
+    fn lru_evicts_oldest_unused_and_keeps_byte_count() {
+        let mut art = Artwork::new(Arc::new(|_| {}));
+        let keys: Vec<Key> = ["a", "b", "c", "d", "e"].into_iter().map(|s| (s.to_string(), 256)).collect();
+        let epoch = art.epoch;
+        // 2048×1024 RGBA = 8 МБ; четыре обложки заполняют лимит 32 МБ впритык.
+        let put = |art: &mut Artwork, key: &Key, target: Target| {
+            art.pending.insert(key.clone(), vec![target]);
+            art.complete(Decoded {
+                key: key.clone(),
+                pixels: Some(SharedPixelBuffer::<Rgba8Pixel>::new(2048, 1024)),
+                average_rgb: 0,
+                epoch,
+            })
+        };
+
+        for (i, k) in keys[..4].iter().enumerate() {
+            let (_, _, evicted) = put(&mut art, k, Target::Track(i));
+            assert!(evicted.is_empty());
+        }
+        assert_eq!(art.used, BUDGET_BYTES);
+
+        // Обращение к первой обложке делает её самой свежей; вытесниться должна вторая ("b").
+        assert!(art.request(keys[0].clone(), || None, Target::Now).is_some());
+
+        let (_, _, evicted) = put(&mut art, &keys[4], Target::Track(4));
+        assert_eq!(evicted, vec![Target::Track(1)]);
+        assert!(!art.cache.contains_key(&keys[1]));
+        assert!(art.cache.contains_key(&keys[0]));
+        assert!(art.cache.contains_key(&keys[4]));
+
+        let sum: usize = art.cache.values().map(|e| e.bytes).sum();
+        assert_eq!(art.used, sum);
+        assert!(art.used <= BUDGET_BYTES);
+        assert_eq!(art.order.len(), art.cache.len());
+        for (&tick, k) in &art.order {
+            assert_eq!(art.cache.get(k).map(|e| e.tick), Some(tick));
+        }
     }
 }

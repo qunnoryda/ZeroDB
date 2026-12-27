@@ -4,6 +4,7 @@
 //! `OnlineEvent::SavedReleases` при старте и после каждого изменения. Релиз открывается на экране
 //! «Альбом» в онлайн-режиме (см. `artist_online.rs`), там же сердечко «Сохранить».
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use core_model::i18n::trf;
@@ -126,15 +127,17 @@ impl Presenter {
             local.sort_by_key(|(starts, _)| !*starts);
             hits.extend(local.into_iter().take(LOCAL_LIMIT).map(|(_, i)| AlbumHit::Local(i)));
         }
-        if self.search_filter == 0 {
+        if self.search_filter == 0 && !self.albums_online.online.is_empty() {
+            let local_keys: HashSet<(String, String)> = hits
+                .iter()
+                .filter_map(|h| match h {
+                    AlbumHit::Local(i) => self.albums.get(*i).map(|l| (norm(&l.title), norm(&l.artist))),
+                    AlbumHit::Online(_) => None,
+                })
+                .collect();
             for a in &self.albums_online.online {
-                let dup = hits.iter().any(|h| match h {
-                    AlbumHit::Local(i) => self.albums.get(*i).is_some_and(|l| {
-                        norm(&l.title) == norm(&a.release.title) && norm(&l.artist) == norm(&a.artist)
-                    }),
-                    AlbumHit::Online(_) => false,
-                });
-                if !dup {
+                let key = (norm(&a.release.title), norm(&a.artist));
+                if !local_keys.contains(&key) {
                     hits.push(AlbumHit::Online(a.clone()));
                 }
             }

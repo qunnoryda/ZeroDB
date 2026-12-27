@@ -72,17 +72,69 @@ pub fn load(path: &Path) -> Vec<String> {
     }
 }
 
-/// Пишет `search_history.json` (папку создаёт при необходимости). Ошибки только в лог.
-pub fn save(path: &Path, items: &[String]) {
+#[cfg(not(test))]
+static WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<(PathBuf, String)>> = std::sync::OnceLock::new();
+
+#[cfg(not(test))]
+fn writer() -> Option<&'static std::sync::mpsc::Sender<(PathBuf, String)>> {
+    if let Some(tx) = WRITER.get() {
+        return Some(tx);
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
+    match std::thread::Builder::new().name("search-history-save".into()).spawn(move || {
+        while let Ok((mut path, mut text)) = rx.recv() {
+            // Сливаем накопившиеся сообщения: пишем только самую свежую версию.
+            while let Ok(next) = rx.try_recv() {
+                (path, text) = next;
+            }
+            write_text(&path, text);
+        }
+    }) {
+        Ok(_) => {
+            let _ = WRITER.set(tx);
+            WRITER.get()
+        }
+        Err(e) => {
+            log::warn!("search_history: не удалось запустить поток записи: {e}");
+            None
+        }
+    }
+}
+
+fn write_text(path: &Path, text: String) {
     let result = (|| -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
-        let text = serde_json::to_string_pretty(items).map_err(std::io::Error::other)?;
-        std::fs::write(path, text)
+        crate::atomic_file::write(path, text)
     })();
     if let Err(e) = result {
         log::warn!("search_history: не удалось сохранить {}: {e}", path.display());
+    }
+}
+
+/// Пишет `search_history.json` (папку создаёт при необходимости) в фоновом потоке. Ошибки только в лог.
+pub fn save(path: &Path, items: &[String]) {
+    let text = match serde_json::to_string_pretty(items) {
+        Ok(text) => text,
+        Err(e) => {
+            log::warn!("search_history: не удалось сохранить {}: {e}", path.display());
+            return;
+        }
+    };
+    #[cfg(test)]
+    {
+        write_text(path, text);
+    }
+    #[cfg(not(test))]
+    match writer() {
+        Some(tx) => {
+            if let Err(err) = tx.send((path.to_path_buf(), text)) {
+                let (path, text) = err.0;
+                write_text(&path, text);
+            }
+        }
+        None => write_text(path, text),
     }
 }
 

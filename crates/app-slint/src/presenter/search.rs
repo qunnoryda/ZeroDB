@@ -3,6 +3,7 @@
 //! Сама выдача (`rebuild_search`, `merge_search`) остаётся в `presenter.rs`; здесь — то, что
 //! добавляют вкладки: сбор исполнителей из строк всех провайдеров, плитки «Всё» и их обложки.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use core_model::i18n::{tr, trf};
@@ -17,9 +18,6 @@ use crate::{AlbumData, AppWindow, ArtistData};
 pub(super) const TILE_COUNT: usize = 6;
 /// Плиток публичных плейлистов на вкладке «Всё».
 pub(super) const PLAYLIST_TILES: usize = 6;
-/// Сервис адаптера, через который открываются плейлисты Deezer (импорт по ссылке).
-const DEEZER_ADAPTER: &str = "zerodb-ytdlp";
-const DEEZER_SERVICE: &str = "deezer";
 /// Обложки исполнителей запрашиваем в бакете 128 px (аватары 40 и 72).
 pub(super) const ARTIST_COVER_PX: u16 = 128;
 /// Строк-исполнителей на вкладке «Исполнители» (остальное — длинный хвост из одного трека).
@@ -96,6 +94,7 @@ impl Presenter {
     /// Исполнители текущей выдачи: основной исполнитель каждой строки, без учёта регистра.
     pub(super) fn collect_search_artists(&self) -> Vec<SearchArtist> {
         let mut out: Vec<SearchArtist> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
         for (provider, rows) in &self.search_buckets {
             let label = provider_label(provider);
             for r in rows {
@@ -104,10 +103,10 @@ impl Presenter {
                     continue;
                 }
                 let key = name.to_lowercase();
-                let pos = out.iter().position(|a| a.name.to_lowercase() == key);
-                let a = match pos {
+                let a = match index.get(&key).copied() {
                     Some(p) => &mut out[p],
                     None => {
+                        index.insert(key, out.len());
                         out.push(SearchArtist { name, tracks: 0, sources: Vec::new(), cover: None });
                         out.last_mut().expect("только что добавлен")
                     }
@@ -121,7 +120,7 @@ impl Presenter {
                 }
             }
         }
-        out.sort_by(|a, b| b.tracks.cmp(&a.tracks).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        out.sort_by_cached_key(|a| (std::cmp::Reverse(a.tracks), a.name.to_lowercase()));
         out
     }
 
@@ -171,13 +170,14 @@ impl Presenter {
         }
     }
 
-    /// Вкладка выдачи: 0 «Всё», 1 «Треки», 2 «Исполнители», 3 «Альбомы».
+    /// Вкладка выдачи: 0 «Всё», 1 «Треки», 2 «Исполнители», 3 «Альбомы», 4 «Плейлисты».
     pub fn search_tab_changed(&mut self, tab: i32) {
-        self.search_ui.tab = tab.clamp(0, 3);
+        self.search_ui.tab = tab.clamp(0, 4);
         self.rebuild_search();
     }
 
-    /// Новый запрос поиска: спросить публичные плейлисты (только для «Все» и когда сеть разрешена).
+    /// Новый запрос поиска: спросить публичные плейлисты у всех сервисов (когда сеть разрешена);
+    /// чип источника только отбирает, какие из них показать (`visible_playlists`).
     pub(super) fn request_search_playlists(&mut self) {
         let query = self.search_query.trim().to_owned();
         if query == self.search_ui.playlist_query {
@@ -186,24 +186,48 @@ impl Presenter {
         self.search_ui.playlist_query = query.clone();
         self.search_ui.playlists.clear();
         let online = self.ui().is_some_and(|ui| ui.get_online_metadata());
-        if online && self.search_filter == 0 && !query.is_empty() {
+        if online && !query.is_empty() {
             self.core.send(UiCommand::Online(OnlineCommand::SearchPlaylists { query }));
         }
     }
 
-    /// Запрос поменялся или сменился фильтр — плейлисты надо спросить заново.
-    pub(super) fn reset_search_playlists(&mut self) {
-        self.search_ui.playlist_query.clear();
-        self.search_ui.playlists.clear();
-    }
-
-    /// Ответ сети: показываем, только если он относится к текущему запросу.
+    /// Ответ одного сервиса: дописываем к выдаче (без повторов по ссылке), если он относится к текущему запросу.
     pub(super) fn on_search_playlists(&mut self, query: String, playlists: Vec<OnlinePlaylist>) {
-        if query != self.search_ui.playlist_query {
+        if query != self.search_ui.playlist_query || playlists.is_empty() {
             return;
         }
-        self.search_ui.playlists = playlists;
+        for p in playlists {
+            if !self.search_ui.playlists.iter().any(|o| o.url == p.url) {
+                self.search_ui.playlists.push(p);
+            }
+        }
         self.rebuild_search();
+    }
+
+    /// Плейлисты, которые показывает выбранный чип: «Все» — все, чип сервиса — только его.
+    pub(super) fn visible_playlists(&self) -> Vec<&OnlinePlaylist> {
+        let service = match self.search_filter {
+            0 => None,
+            f => match self.adapters.provider_for_filter(f) {
+                Some(ProviderId::ExternalAdapter { adapter_id }) => Some(adapter_id),
+                _ => return Vec::new(),
+            },
+        };
+        self.search_ui
+            .playlists
+            .iter()
+            .filter(|p| service.as_ref().is_none_or(|s| *s == format!("{}/{}", p.adapter_id, p.service)))
+            .collect()
+    }
+
+    /// Название сервиса плейлиста для строки вкладки «Плейлисты».
+    pub(super) fn playlist_source(p: &OnlinePlaylist) -> String {
+        match p.service.as_str() {
+            "deezer" => "Deezer".to_owned(),
+            "youtube" => "YouTube".to_owned(),
+            "soundcloud" => "SoundCloud".to_owned(),
+            other => other.to_owned(),
+        }
     }
 
     /// Подпись плитки: «Автор · 40 треков» (без автора — только число треков).
@@ -219,10 +243,10 @@ impl Presenter {
     /// Плитки плейлистов из `search_ui.playlists`; обложки — из стора.
     pub(super) fn refresh_playlist_tiles(&mut self) {
         self.artwork.forget_targets(|t| matches!(t, Target::SearchPlaylistTile(_)));
-        let data: Vec<AlbumData> = self
-            .search_ui
-            .playlists
-            .iter()
+        let visible = self.visible_playlists();
+        let keys: Vec<Option<CoverKey>> = visible.iter().take(PLAYLIST_TILES).map(|p| p.cover_key.clone()).collect();
+        let data: Vec<AlbumData> = visible
+            .into_iter()
             .take(PLAYLIST_TILES)
             .map(|p| AlbumData { title: p.title.clone().into(), artist: Self::playlist_subtitle(p).into(), ..Default::default() })
             .collect();
@@ -232,8 +256,8 @@ impl Presenter {
         if !same {
             tiles.set_vec(data);
         }
-        for i in 0..self.search_ui.playlists.len().min(PLAYLIST_TILES) {
-            if let Some(key) = self.playlist_tile_key(i)
+        for (i, key) in keys.into_iter().enumerate() {
+            if let Some(key) = key
                 && let Some((img, _)) = self.request(&key, TILE_COVER_PX, Target::SearchPlaylistTile(i))
             {
                 self.set_target_image(Target::SearchPlaylistTile(i), Some(img));
@@ -242,7 +266,7 @@ impl Presenter {
     }
 
     pub(super) fn playlist_tile_key(&self, i: usize) -> Option<CoverKey> {
-        self.search_ui.playlists.get(i)?.cover_key.clone()
+        self.visible_playlists().get(i)?.cover_key.clone()
     }
 
     pub(super) fn set_playlist_tile_image(&mut self, i: usize, img: Image, has: bool) {
@@ -254,14 +278,15 @@ impl Presenter {
         }
     }
 
-    /// Клик по плитке плейлиста: импорт по ссылке через сервис `deezer` адаптера. По окончании
-    /// импорт откроет плейлист сам (см. `svc_import_state`).
+    /// Клик по плитке или строке плейлиста (индекс в `visible_playlists`): импорт по ссылке через
+    /// сервис его адаптера. По окончании импорт откроет плейлист сам (см. `svc_import_state`).
     pub fn open_search_playlist(&mut self, index: usize) {
-        let Some(p) = self.search_ui.playlists.get(index) else { return };
+        let Some(p) = self.visible_playlists().get(index).map(|p| (*p).clone()) else { return };
         self.core.send(UiCommand::Adapters(AdapterCommand::ImportPlaylist {
-            adapter_id: DEEZER_ADAPTER.to_owned(),
-            service: DEEZER_SERVICE.to_owned(),
-            id_or_url: format!("https://www.deezer.com/playlist/{}", p.id),
+            adapter_id: p.adapter_id,
+            service: p.service,
+            id_or_url: p.url,
+            title: p.title,
         }));
     }
 
@@ -290,7 +315,7 @@ impl Presenter {
             ui.set_search_query(name.into());
             ui.set_search_tab(1);
         }
-        self.start_search(None);
+        self.start_search();
     }
 }
 

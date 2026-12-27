@@ -53,6 +53,34 @@ pub struct HistoryDump {
 }
 
 impl Db {
+    /// Запоминает место остановки в записи (миграция 12). Временные записи (id ≤ 0) не сохраняются.
+    pub fn set_resume_position(&self, id: RecordingId, position_ms: u64) -> Result<()> {
+        if id.0 <= 0 {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO resume_positions (recording_id, position_ms, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(recording_id) DO UPDATE SET position_ms = excluded.position_ms, updated_at = excluded.updated_at",
+            params![id.0, i64::try_from(position_ms).unwrap_or(i64::MAX), now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Место остановки в записи, если запомнено.
+    pub fn resume_position(&self, id: RecordingId) -> Result<Option<u64>> {
+        let pos: Option<i64> = self
+            .conn
+            .query_row("SELECT position_ms FROM resume_positions WHERE recording_id = ?1", params![id.0], |r| r.get(0))
+            .optional()?;
+        Ok(pos.map(|p| p.max(0) as u64))
+    }
+
+    /// Забывает место остановки (трек дослушан или начат почти с начала).
+    pub fn clear_resume_position(&self, id: RecordingId) -> Result<()> {
+        self.conn.execute("DELETE FROM resume_positions WHERE recording_id = ?1", params![id.0])?;
+        Ok(())
+    }
+
     /// Оценка записи 0–5 (больше 5 — обрезается).
     pub fn set_rating(&self, id: RecordingId, rating: u8) -> Result<()> {
         self.conn.execute(

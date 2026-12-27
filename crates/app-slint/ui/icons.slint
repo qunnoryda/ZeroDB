@@ -1,6 +1,12 @@
 // Иконки (Lucide-стиль, 24×24, штрих 2). Цвет задаётся через Image { colorize: ... }.
 
 export global Icons {
+    // логотипы сервисов (контуры — Simple Icons, CC0): цветные, без colorize
+    out property <image> brand-youtube: @image-url("../assets/icons/brand-youtube.svg");
+    out property <image> brand-youtube-music: @image-url("../assets/icons/brand-youtube-music.svg");
+    out property <image> brand-soundcloud: @image-url("../assets/icons/brand-soundcloud.svg");
+    out property <image> brand-deezer: @image-url("../assets/icons/brand-deezer.svg");
+    out property <image> brand-spotify: @image-url("../assets/icons/brand-spotify.svg");
     out property <image> play: @image-url("../assets/icons/play.svg");
     out property <image> pause: @image-url("../assets/icons/pause.svg");
     out property <image> skip-back: @image-url("../assets/icons/skip-back.svg");
@@ -20,6 +26,7 @@ export global Icons {
     // логотипы сервисов входа (Simple Icons, CC0), одноцветные — красятся цветом текста кнопки
     out property <image> brand-google: @image-url("../assets/icons/brand-google.svg");
     out property <image> brand-github: @image-url("../assets/icons/brand-github.svg");
+    out property <image> mail: @image-url("../assets/icons/mail.svg");
     out property <image> pin: @image-url("../assets/icons/pin.svg");
     out property <image> monitor-play: @image-url("../assets/icons/monitor-play.svg");
     out property <image> chevron-right: @image-url("../assets/icons/chevron-right.svg");
@@ -32,6 +39,10 @@ export global Icons {
     out property <image> folder-plus: @image-url("../assets/icons/folder-plus.svg");
     out property <image> folder: @image-url("../assets/icons/folder.svg");
     out property <image> x: @image-url("../assets/icons/x.svg");
+    // кнопки окна (стиль «Liquid Glass»)
+    out property <image> window-minimize: @image-url("../assets/icons/window-minimize.svg");
+    out property <image> window-maximize: @image-url("../assets/icons/window-maximize.svg");
+    out property <image> window-restore: @image-url("../assets/icons/window-restore.svg");
     out property <image> chevron-up: @image-url("../assets/icons/chevron-up.svg");
     out property <image> chevron-down: @image-url("../assets/icons/chevron-down.svg");
     out property <image> chevron-left: @image-url("../assets/icons/chevron-left.svg");
@@ -51,10 +62,13 @@ export global Icons {
     out property <image> tag: @image-url("../assets/icons/tag.svg");
     out property <image> pin-off: @image-url("../assets/icons/pin-off.svg");
     out property <image> heart-off: @image-url("../assets/icons/heart-off.svg");
+    out property <image> thumbs-down: @image-url("../assets/icons/thumbs-down.svg");
+    out property <image> sliders: @image-url("../assets/icons/sliders-horizontal.svg");
     out property <image> clock: @image-url("../assets/icons/clock.svg");
     out property <image> mic: @image-url("../assets/icons/mic.svg");
     out property <image> log-out: @image-url("../assets/icons/log-out.svg");
     out property <image> moon: @image-url("../assets/icons/moon.svg");
+    out property <image> gauge: @image-url("../assets/icons/gauge.svg");
     out property <image> download: @image-url("../assets/icons/download.svg");
     out property <image> app-window: @image-url("../assets/icons/app-window.svg");
     out property <image> user: @image-url("../assets/icons/user.svg");
@@ -64,5 +78,9 @@ export global Icons {
     out property <image> plug: @image-url("../assets/icons/plug.svg");
     out property <image> hard-drive: @image-url("../assets/icons/hard-drive.svg");
     out property <image> server: @image-url("../assets/icons/server.svg");
+    out property <image> monitor: @image-url("../assets/icons/monitor.svg");
+    out property <image> smartphone: @image-url("../assets/icons/smartphone.svg");
+    out property <image> monitor-smartphone: @image-url("../assets/icons/monitor-smartphone.svg");
+    out property <image> users: @image-url("../assets/icons/users.svg");
     out property <image> bar-chart: @image-url("../assets/icons/bar-chart-3.svg");
 }

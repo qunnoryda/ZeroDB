@@ -1,0 +1,1128 @@
+// Строки и плитки: треки, альбомы, исполнители, очередь; пустое состояние.
+
+
+// Строка трека 48 px (полная). Колонки: № 32 · обложка 40 · название · исполнитель 200 · альбом 200
+// · источник 88 · сердце 28 · меню 28 · время 48. Ширина < 1000 — без альбома и источника,
+// ширина < 720 — два ряда (название / исполнитель) и без колонки исполнителя.
+import { Cover, Icon, IconButton, KeyFocus } from "base.slint";
+import { Icons } from "icons.slint";
+import { CoverSync, Fonts, Layout, Motion, Palette, TrackCols, Type } from "theme.slint";
+export component TrackRow inherits Rectangle {
+    in property <int> index;
+    in property <int> recording-id;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> album;
+    // Время прослушивания (экран «История»): в широкой раскладке заменяет альбом, в узкой — строка под названием.
+    in property <string> played-at;
+    in property <string> duration;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    in property <bool> favorite: false;
+    in property <bool> playing: false;
+    // оценка 0–5: звёзды справа от названия
+    in property <int> rating: 0;
+    // Колонка «Источник»: бейдж источника и признак офлайн-копии
+    in property <string> source: @tr("Локально");
+    in property <bool> offline: false;
+    // false — колонки «Источник» нет, её место занимает время прослушивания («История»)
+    in property <bool> show-source: true;
+    in property <bool> want-cover: false;
+    in property <bool> focusable: true;
+    in property <bool> show-menu: true;
+    in property <color> base: transparent;
+    // 2: wide, 1: medium, 0: narrow — задаёт экран (единый с заголовком), см. TrackCols.mode-for
+    in property <int> mode: 2;
+    // номер строки в «лесенке» появления экрана (см. Motion.stagger)
+    in property <int> enter-index: root.index;
+
+    callback play();
+    callback favorite-clicked(int);
+    callback menu-requested(int, length, length);
+    callback cover-requested(int);
+    // Колесо над строкой: если включено, прокручивает список сразу, без сглаживания Flickable.
+    // Экраны передают !Motion.smooth-scroll.
+    in property <bool> wheel-direct: false;
+    callback wheel(float);
+    // Перенос строки мышью (экран «Избранное»): движение от 4 px с зажатой кнопкой начинает перенос,
+    // drag-move — y указателя внутри строки; после переноса щелчок не запускает трек.
+    in property <bool> draggable: false;
+    callback drag-start();
+    callback drag-move(length);
+    callback drag-end();
+    callback drag-cancel();
+    property <bool> did-drag: false;
+
+    // поле слева и справа до плашки; внутри блока, который уже отступил от края, — 0
+    in property <length> inset: Layout.page-pad - 12px;
+    // пустое место под строкой: у последней строки списка — Dock.inset, чтобы она поднималась над плеером
+    in property <length> tail: 0px;
+    property <length> line-h: Layout.row-h;
+    height: root.line-h + root.tail;
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+    accessible-role: list-item;
+    accessible-label: root.title;
+
+    // подсветка — скруглённая плашка с полями, а не полоса во всю ширину; у играющего она остаётся
+    Rectangle {
+        x: root.inset;
+        y: 0;
+        width: root.width - 2 * root.inset;
+        height: root.line-h;
+        border-radius: Layout.radius-m;
+        background: root.playing ? Palette.glass-selected : (area.has-hover || numarea.has-hover) ? Palette.glass-hover : transparent;
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
+        border-width: keys.ring ? 2px : 0px;
+        border-color: Palette.accent;
+    }
+
+    // Обложка запрашивается, когда строка стоит на месте 120 мс: пока список листается,
+    // строки переиспользуются и меняют index, и декодировать обложки для пролетающих строк незачем.
+    // По умолчанию таймер выключен; restart() в Slint не запускает остановленный таймер,
+    // поэтому перезапускаем через false → true.
+    property <int> cover-epoch: CoverSync.epoch;
+    changed cover-epoch => {
+        if (root.want-cover) {
+            cover-timer.running = false;
+            cover-timer.running = true;
+        }
+    }
+    cover-timer := Timer {
+        interval: 120ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.cover-requested(root.index);
+        }
+    }
+    init => {
+        if (root.want-cover) {
+            cover-timer.running = false;
+            cover-timer.running = true;
+        }
+    }
+    changed index => {
+        if (root.want-cover) {
+            cover-timer.running = false;
+            cover-timer.running = true;
+        }
+    }
+
+    // фокус для клавиатуры (Enter — играть); ниже TouchArea, чтобы не перехватывать клик
+    keys := KeyFocus {
+        enabled: root.focusable;
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                root.play();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    area := TouchArea {
+        y: 0;
+        height: root.line-h;
+        mouse-cursor: root.did-drag ? grabbing : default;
+        clicked => {
+            if (root.did-drag) {
+                return;
+            }
+            keys.focus();
+            root.play();
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.show-menu) {
+                root.menu-requested(root.recording-id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.did-drag = false;
+            }
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.did-drag) {
+                root.drag-end();
+            }
+            if (e.kind == PointerEventKind.cancel && root.did-drag) {
+                root.did-drag = false;
+                root.drag-cancel();
+            }
+        }
+        moved => {
+            if (!root.draggable || !self.pressed) {
+                return;
+            }
+            if (!root.did-drag && (Math.abs(self.mouse-y - self.pressed-y) >= 4px || Math.abs(self.mouse-x - self.pressed-x) >= 4px)) {
+                root.did-drag = true;
+                root.drag-start();
+            }
+            if (root.did-drag) {
+                root.drag-move(self.mouse-y);
+            }
+        }
+        scroll-event(ev) => {
+            if (root.wheel-direct) {
+                root.wheel(ev.delta-y / 1px);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        y: 0;
+        height: root.line-h;
+        padding-left: root.inset + TrackCols.pad;
+        padding-right: root.inset + TrackCols.pad;
+        spacing: TrackCols.gap;
+        alignment: stretch;
+
+        // № / кнопка Play
+        Rectangle {
+            min-width: TrackCols.num;
+            max-width: TrackCols.num;
+            height: root.line-h;
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: "\{root.index + 1}";
+                color: root.playing ? Palette.accent : Palette.secondary;
+                font-size: Type.cap;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                opacity: (area.has-hover || numarea.has-hover || root.playing) ? 0 : 1;
+                animate opacity { duration: Motion.hover; }
+            }
+            Image {
+                source: Icons.play;
+                colorize: root.playing ? Palette.accent : Palette.text;
+                width: 16px;
+                height: 16px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                opacity: (area.has-hover || numarea.has-hover || root.playing) ? 1 : 0;
+                animate opacity { duration: Motion.hover; }
+            }
+            numarea := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    keys.focus();
+                    root.play();
+                }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.show-menu) {
+                        root.menu-requested(root.recording-id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
+            }
+        }
+
+        // Обложка по центру строки по вертикали: прямой ребёнок HorizontalLayout прижимался к верху
+        // (отступ сверху 0, снизу 8 px); обёртка VerticalLayout с alignment: center даёт (48 - 40) / 2 = 4 px с каждой стороны.
+        VerticalLayout {
+            min-width: TrackCols.cover;
+            max-width: TrackCols.cover;
+            alignment: center;
+            Cover {
+                min-width: TrackCols.cover;
+                max-width: TrackCols.cover;
+                min-height: TrackCols.cover;
+                max-height: TrackCols.cover;
+                source: root.cover;
+                has-image: root.has-cover;
+                icon-size: 16px;
+                radius: 6px;
+                source-mark: root.source;
+            }
+        }
+
+        // название (+ исполнитель в узком режиме)
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.title;
+                    font-family: Fonts.meta;
+                    color: root.playing ? Palette.accent : Palette.text;
+                    animate color { duration: Motion.hover; easing: ease-out-quad; }
+                    font-size: Type.body;
+                    font-weight: root.playing ? Type.semibold : Type.regular;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.rating > 0 : Text {
+                    text: root.rating == 1 ? "★" : root.rating == 2 ? "★★" : root.rating == 3 ? "★★★" : root.rating == 4 ? "★★★★" : "★★★★★";
+                    color: Palette.accent;
+                    font-size: Type.cap;
+                    vertical-alignment: center;
+                    accessible-role: text;
+                    accessible-label: @tr("Оценка {} из 5", root.rating);
+                }
+            }
+            if root.mode == 0 : Text {
+                text: root.played-at == "" ? root.artist : "\{root.artist} · \{root.played-at}";
+                font-family: Fonts.meta;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.mode == 1 && root.played-at != "" : Text {
+                text: root.played-at;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        if root.mode >= 1 : Text {
+            min-width: TrackCols.artist;
+            max-width: TrackCols.artist;
+            text: root.artist;
+            font-family: Fonts.meta;
+            color: Palette.secondary;
+            font-size: Type.body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.mode == 2 : Text {
+            min-width: root.show-source ? TrackCols.album : TrackCols.when;
+            max-width: self.min-width;
+            text: root.played-at == "" ? root.album : root.played-at;
+            font-family: Fonts.meta;
+            color: Palette.secondary;
+            font-size: Type.body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.mode == 2 && root.show-source : VerticalLayout {
+            alignment: center;
+            min-width: TrackCols.source;
+            max-width: TrackCols.source;
+            Text {
+                // «Офлайн» — файл закреплён или лежит в кеше; иначе источник
+                text: root.offline ? @tr("Офлайн") : root.source == "Локально" ? @tr("Локально") : root.source;
+                color: root.offline ? Palette.success : Palette.secondary;
+                font-size: Type.cap;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            min-width: TrackCols.action;
+            max-width: TrackCols.action;
+            IconButton {
+                size: TrackCols.action;
+                icon-size: 16px;
+                icon: root.favorite ? Icons.heart-filled : Icons.heart;
+                active: root.favorite;
+                label: root.favorite ? @tr("Убрать из избранного") : @tr("В избранное");
+                base: root.base;
+                clicked => {
+                    root.favorite-clicked(root.recording-id);
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            min-width: TrackCols.action;
+            max-width: TrackCols.action;
+            menu := IconButton {
+                visible: root.show-menu;
+                size: TrackCols.action;
+                icon-size: 16px;
+                icon: Icons.more-horizontal;
+                label: @tr("Действия");
+                base: root.base;
+                clicked => {
+                    root.menu-requested(root.recording-id, menu.absolute-position.x, menu.absolute-position.y + menu.height);
+                }
+        }
+        }
+
+        Text {
+            min-width: TrackCols.duration;
+            max-width: TrackCols.duration;
+            text: root.duration;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Компактная строка 40 px (альбом): № · название · меню · время.
+export component CompactTrackRow inherits Rectangle {
+    in property <int> index;
+    in property <int> recording-id;
+    in property <string> title;
+    in property <string> duration;
+    in property <bool> playing: false;
+    in property <bool> show-menu: false;
+    // маленькая обложка после номера (экран «Альбом»)
+    in property <bool> show-cover: false;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    // номер строки в «лесенке» появления экрана (см. Motion.stagger)
+    in property <int> enter-index: root.index;
+    callback play();
+    callback menu-requested(int, length, length);
+
+    // поле слева и справа до плашки; внутри блока, который уже отступил от края, — 0
+    in property <length> inset: Layout.page-pad - 12px;
+    // пустое место под строкой: у последней строки списка — Dock.inset, чтобы она поднималась над плеером
+    in property <length> tail: 0px;
+    property <length> line-h: Layout.row-h-compact;
+    height: root.line-h + root.tail;
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+    accessible-role: list-item;
+    accessible-label: root.title;
+
+    // подсветка — скруглённая плашка с полями, а не полоса во всю ширину; у играющего она остаётся
+    Rectangle {
+        x: root.inset;
+        y: 0;
+        width: root.width - 2 * root.inset;
+        height: root.line-h;
+        border-radius: Layout.radius-m;
+        background: root.playing ? Palette.glass-selected : (area.has-hover || numarea.has-hover || menu.hovered) ? Palette.glass-hover : transparent;
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
+        border-width: keys.ring ? 2px : 0px;
+        border-color: Palette.accent;
+    }
+
+    // Колесо над строкой: если включено, прокручивает список сразу (см. Scroll).
+    in property <bool> wheel-direct: false;
+    callback wheel(length);
+
+    // фокус для клавиатуры (Enter — играть); ниже TouchArea, чтобы не перехватывать клик
+    keys := KeyFocus {
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                root.play();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    area := TouchArea {
+        y: 0;
+        height: root.line-h;
+        scroll-event(ev) => {
+            if (root.wheel-direct && ev.delta-y != 0) {
+                root.wheel(ev.delta-y);
+                return accept;
+            }
+            return reject;
+        }
+        clicked => {
+            keys.focus();
+            root.play();
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.show-menu) {
+                root.menu-requested(root.recording-id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        y: 0;
+        height: root.line-h;
+        padding-left: root.inset + TrackCols.pad;
+        padding-right: root.inset + TrackCols.pad;
+        spacing: TrackCols.gap;
+        alignment: stretch;
+
+        Rectangle {
+            min-width: TrackCols.num;
+            max-width: TrackCols.num;
+            height: root.line-h;
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: "\{root.index + 1}";
+                color: root.playing ? Palette.accent : Palette.secondary;
+                font-size: Type.cap;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                opacity: (area.has-hover || numarea.has-hover || root.playing) ? 0 : 1;
+                animate opacity { duration: Motion.hover; }
+            }
+            Image {
+                source: Icons.play;
+                colorize: root.playing ? Palette.accent : Palette.text;
+                width: 16px;
+                height: 16px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                opacity: (area.has-hover || numarea.has-hover || root.playing) ? 1 : 0;
+                animate opacity { duration: Motion.hover; }
+            }
+            numarea := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    keys.focus();
+                    root.play();
+                }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.show-menu) {
+                        root.menu-requested(root.recording-id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
+            }
+        }
+
+        if root.show-cover : VerticalLayout {
+            alignment: center;
+            Cover {
+                min-width: 28px;
+                max-width: 28px;
+                min-height: 28px;
+                max-height: 28px;
+                source: root.cover;
+                has-image: root.has-cover;
+                icon-size: 14px;
+                radius: 4px;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.title;
+            font-family: Fonts.meta;
+            color: root.playing ? Palette.accent : Palette.text;
+            font-size: Type.body;
+            font-weight: root.playing ? Type.semibold : Type.regular;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            min-width: TrackCols.action;
+            max-width: TrackCols.action;
+            menu := IconButton {
+                visible: root.show-menu;
+                size: TrackCols.action;
+                icon-size: 16px;
+                icon: Icons.more-horizontal;
+                label: @tr("Действия");
+                base: transparent;
+                clicked => {
+                    root.menu-requested(root.recording-id, menu.absolute-position.x, menu.absolute-position.y + menu.height);
+                }
+            }
+        }
+
+        Text {
+            min-width: TrackCols.duration;
+            max-width: TrackCols.duration;
+            text: root.duration;
+            color: Palette.secondary;
+            font-size: Type.cap;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Плитка альбома: обложка во всю ширину плитки, под ней название и исполнитель. Hover — подъём и кнопка «Играть».
+export component AlbumTile inherits Rectangle {
+    in property <int> index;
+    in property <string> title;
+    in property <string> artist;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    in property <bool> want-cover: false;
+    callback clicked();
+    callback cover-requested(int);
+    // ПКМ по плитке: меню альбома (абсолютные координаты мыши); только если has-menu
+    callback menu-requested(length, length);
+    in property <bool> has-menu: false;
+
+    // номер плитки в «лесенке» появления экрана (см. Motion.stagger)
+    in property <int> enter-index: 0;
+
+    height: root.width + 54px;
+    border-radius: Layout.radius-l;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    // По умолчанию таймер выключен; restart() в Slint не запускает остановленный таймер,
+    // поэтому перезапускаем через false → true.
+    property <int> cover-epoch: CoverSync.epoch;
+    changed cover-epoch => {
+        if (root.want-cover) {
+            cover-timer.running = false;
+            cover-timer.running = true;
+        }
+    }
+    cover-timer := Timer {
+        interval: 120ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.cover-requested(root.index);
+        }
+    }
+    init => {
+        if (root.want-cover) {
+            cover-timer.running = false;
+            cover-timer.running = true;
+        }
+    }
+    changed index => {
+        if (root.want-cover) {
+            cover-timer.running = false;
+            cover-timer.running = true;
+        }
+    }
+
+    // фокус ниже TouchArea: иначе первый щелчок уходил на него, а не открывал
+    keys := KeyFocus {
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && root.has-menu) {
+                root.menu-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        border-width: 2px;
+        border-color: Palette.accent;
+        border-radius: Layout.radius-l;
+        visible: keys.ring;
+    }
+
+    // обёртка появления: проявление и сдвиг снизу; внутри — подъём при наведении
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        opacity: Motion.entering ? 0 : 1;
+        animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+        y: Motion.entering ? Motion.enter-offset : 0px;
+        animate y { delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+
+        VerticalLayout {
+            height: root.width + 46px;
+            alignment: start;
+            spacing: 0px;
+            // подъём обложки и текста на 3 px при наведении
+            y: area.has-hover ? -Motion.lift : 0px;
+            animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+            Cover {
+                min-height: root.width;
+                max-height: root.width;
+                source: root.cover;
+                has-image: root.has-cover;
+                radius: Layout.radius-m;
+                icon-size: 36px;
+            }
+            Rectangle { height: Layout.space-xs; }
+            Text {
+                text: root.title;
+                font-family: Fonts.meta;
+                color: Palette.text;
+                font-size: Type.body;
+                font-weight: Type.semibold;
+                overflow: elide;
+                vertical-alignment: center;
+                max-height: 20px;
+            }
+            Text {
+                text: root.artist;
+                font-family: Fonts.meta;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                overflow: elide;
+                vertical-alignment: center;
+                max-height: 18px;
+            }
+        }
+
+        // кнопка «играть» в правом нижнем углу обложки: проявляется при наведении и едет вместе с подъёмом.
+        // Декоративная: клик по плитке по-прежнему открывает альбом (accessible-role не задан намеренно).
+        Rectangle {
+            width: 40px;
+            height: 40px;
+            x: root.width - 50px;
+            y: root.width - 50px - (area.has-hover ? Motion.lift : 0px);
+            border-radius: 20px;
+            background: Palette.accent;
+            opacity: area.has-hover ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: Motion.hover; }
+            animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+            Image {
+                source: Icons.play;
+                colorize: Palette.on-accent;
+                width: 18px;
+                height: 18px;
+                x: (parent.width - self.width) / 2 + 2px;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+    }
+}
+
+// Круглая маска поверх квадратной обложки: квадрат с круглым отверстием (evenodd), залитый фоном
+// под аватаром. Slint не обрезает детей по border-radius, поэтому углы закрываем фигурой.
+export component CircleMask inherits Path {
+    in property <length> size: 48px;
+    in property <color> bg: transparent;
+    // поле маски за краем круга: края картинки (и их сглаживание) уходят под сплошную заливку,
+    // иначе на границе остаются тонкие линии. Маску ставят на x/y = -inset.
+    in property <length> inset: 0px;
+
+    // координаты пути — числа (в логических пикселях)
+    property <float> s: root.size / 1px;
+    property <float> m: root.inset / 1px;
+    width: root.size + 2 * root.inset;
+    height: root.size + 2 * root.inset;
+    fill: root.bg;
+    fill-rule: evenodd;
+    MoveTo { x: 0; y: 0; }
+    LineTo { x: root.s + 2 * root.m; y: 0; }
+    LineTo { x: root.s + 2 * root.m; y: root.s + 2 * root.m; }
+    LineTo { x: 0; y: root.s + 2 * root.m; }
+    Close {}
+    MoveTo { x: root.m; y: root.m + root.s / 2; }
+    ArcTo {
+        radius-x: root.s / 2;
+        radius-y: root.s / 2;
+        sweep: false;
+        x: root.m + root.s;
+        y: root.m + root.s / 2;
+    }
+    ArcTo {
+        radius-x: root.s / 2;
+        radius-y: root.s / 2;
+        sweep: false;
+        x: root.m;
+        y: root.m + root.s / 2;
+    }
+    Close {}
+}
+
+// Строка «Исполнители» 56 px: круглый аватар 48 (обложка или заглушка-нота), имя bodyB, подпись cap.
+export component ArtistRow inherits Rectangle {
+    in property <int> index;
+    in property <string> name;
+    in property <string> summary;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    in property <bool> want-cover: false;
+    callback clicked();
+    callback cover-requested(int);
+
+    in property <length> inset: Layout.page-pad - 12px;
+    // пустое место под последней строкой списка (Dock.inset)
+    in property <length> tail: 0px;
+    property <length> line-h: 64px;
+    height: root.line-h + root.tail;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    // По умолчанию таймер выключен; restart() в Slint не запускает остановленный таймер,
+    // поэтому перезапускаем через false → true.
+    property <int> cover-epoch: CoverSync.epoch;
+    changed cover-epoch => {
+        if (root.want-cover) {
+            cover-timer.running = false;
+            cover-timer.running = true;
+        }
+    }
+    cover-timer := Timer {
+        interval: 120ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.cover-requested(root.index);
+        }
+    }
+    init => {
+        if (root.want-cover) {
+            cover-timer.running = false;
+            cover-timer.running = true;
+        }
+    }
+    changed index => {
+        if (root.want-cover) {
+            cover-timer.running = false;
+            cover-timer.running = true;
+        }
+    }
+
+    // Колесо над строкой: если включено, прокручивает список сразу (см. Scroll).
+    in property <bool> wheel-direct: false;
+    callback wheel(length);
+
+    // подсветка — скруглённая плашка с полями, а не полоса во всю ширину; у играющего она остаётся
+    Rectangle {
+        x: root.inset;
+        y: 0;
+        width: root.width - 2 * root.inset;
+        height: root.line-h;
+        border-radius: Layout.radius-m;
+        background: area.has-hover ? Palette.glass-hover : transparent;
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
+        border-width: keys.ring ? 2px : 0px;
+        border-color: Palette.accent;
+    }
+
+    // фокус ниже TouchArea: иначе первый щелчок уходил на него, а не открывал
+    keys := KeyFocus {
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    area := TouchArea {
+        y: 0;
+        height: root.line-h;
+        scroll-event(ev) => {
+            if (root.wheel-direct && ev.delta-y != 0) {
+                root.wheel(ev.delta-y);
+                return accept;
+            }
+            return reject;
+        }
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        y: 0;
+        height: root.line-h;
+        padding-left: root.inset + 12px;
+        padding-right: root.inset + 12px;
+        spacing: Layout.space-sm;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            // круглый аватар: квадратная обложка и маска углов фоном строки
+            Rectangle {
+                min-width: 48px;
+                max-width: 48px;
+                min-height: 48px;
+                max-height: 48px;
+                // круг обрезкой (clip + угловые радиусы), а не маской фоном: на «стекле» маска видна квадратом
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    clip: true;
+                    border-top-left-radius: self.width / 2;
+                    border-top-right-radius: self.width / 2;
+                    border-bottom-left-radius: self.width / 2;
+                    border-bottom-right-radius: self.width / 2;
+                    Cover {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.cover;
+                        has-image: root.has-cover;
+                        radius: 0px;
+                        icon-size: 20px;
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.name;
+                font-family: Fonts.meta;
+                color: Palette.text;
+                font-size: Type.body;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: root.summary;
+                font-family: Fonts.meta;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+
+// Элемент очереди 48 px: обложка 40 · название/исполнитель · время (на hover — «×»).
+export component QueueItem inherits Rectangle {
+    in property <int> entry-id;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> duration;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    in property <bool> current: false;
+    in property <string> source: @tr("Локально");
+    in property <bool> offline: false;
+    // прозрачность 0..1: её ведёт панель очереди (появление со стаггером), здесь не анимируется
+    in property <float> reveal: 1;
+    callback clicked();
+    callback remove-clicked();
+    // обложку просит сама строка, когда простоит на месте 120 мс (см. TrackRow)
+    in property <int> index;
+    callback cover-requested(int);
+    property <int> cover-epoch: CoverSync.epoch;
+    function ask-cover() {
+        cover-timer.running = false;
+        cover-timer.running = !root.has-cover;
+    }
+    cover-timer := Timer {
+        interval: 120ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.cover-requested(root.index);
+        }
+    }
+    init => { root.ask-cover(); }
+    changed index => { root.ask-cover(); }
+    changed entry-id => { root.ask-cover(); }
+    changed cover-epoch => { root.ask-cover(); }
+
+    height: Layout.row-h;
+    border-radius: 12px;
+    background: root.current ? Palette.glass-selected : (area.has-hover ? Palette.glass-hover : transparent);
+    animate background { duration: Motion.hover; easing: ease-out-quad; }
+    opacity: root.reveal;
+    accessible-role: list-item;
+    accessible-label: root.title;
+
+    // Колесо над строкой: если включено, прокручивает список сразу (см. Scroll).
+    in property <bool> wheel-direct: false;
+    callback wheel(length);
+
+    area := TouchArea {
+        scroll-event(ev) => {
+            if (root.wheel-direct && ev.delta-y != 0) {
+                root.wheel(ev.delta-y);
+                return accept;
+            }
+            return reject;
+        }
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    // полоска у текущего трека в очереди: выезжает по высоте
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: root.current ? 24px : 0px;
+        border-radius: 2px;
+        background: Palette.accent;
+        animate height { duration: Motion.expand; easing: ease-out-quad; }
+    }
+
+    HorizontalLayout {
+        padding-left: Layout.space-xs;
+        padding-right: Layout.space-xs;
+        spacing: Layout.space-sm;
+        alignment: stretch;
+
+        // обложка по центру строки 48 px (см. TrackRow): обёртка с alignment: center
+        VerticalLayout {
+            min-width: 40px;
+            max-width: 40px;
+            alignment: center;
+            Cover {
+                min-width: 40px;
+                max-width: 40px;
+                min-height: 40px;
+                max-height: 40px;
+                source: root.cover;
+                has-image: root.has-cover;
+                icon-size: 16px;
+                radius: 4px;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.title;
+                font-family: Fonts.meta;
+                color: root.current ? Palette.accent : Palette.text;
+                font-size: Type.body;
+                font-weight: root.current ? Type.semibold : Type.regular;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            Text {
+                // удалённая запись: подпись источника после исполнителя; «Офлайн» — если закреплено
+                text: (root.source == "Локально" || root.source == @tr("Локально")) || root.source == ""
+                    ? root.artist
+                    : "\{root.artist} · \{root.source}\{root.offline ? @tr(" · офлайн") : ""}";
+                font-family: Fonts.meta;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle {
+            min-width: 32px;
+            max-width: 32px;
+            height: root.height;
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.duration;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                opacity: (area.has-hover || rm.hovered) ? 0 : 1;
+                animate opacity { duration: Motion.hover; }
+            }
+            rm := IconButton {
+                x: parent.width - self.width;
+                y: (parent.height - self.height) / 2;
+                size: 28px;
+                icon-size: 16px;
+                icon: Icons.x;
+                label: @tr("Убрать из очереди");
+                base: transparent;
+                opacity: (area.has-hover || rm.hovered) ? 1 : 0;
+                animate opacity { duration: Motion.hover; }
+                visible: self.opacity > 0;
+                clicked => {
+                    root.remove-clicked();
+                }
+            }
+        }
+    }
+}
+
+// Пустое состояние: круг 80 с иконкой, заголовок, текст, кнопки (через @children).
+export component EmptyState inherits Rectangle {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> body;
+
+    // весь блок въезжает снизу (Motion.enter-offset → 0); элементы внутри проявляются со стаггером
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        y: Motion.entering ? Motion.enter-offset : 0px;
+        animate y { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: Layout.space-md;
+            padding: Layout.space-lg;
+
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    min-width: 80px;
+                    max-width: 80px;
+                    min-height: 80px;
+                    max-height: 80px;
+                    border-radius: 40px;
+                    border-width: 1px;
+                    border-color: Palette.rule;
+                    background: Palette.glass-card;
+                    // появление: 1-й шаг лесенки
+                    opacity: Motion.entering ? 0 : 1;
+                    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(0); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    Image {
+                        source: root.icon;
+                        colorize: Palette.secondary;
+                        width: 32px;
+                        height: 32px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+            Text {
+                text: root.title;
+                font-family: Fonts.meta;
+                color: Palette.text;
+                font-size: Type.h2;
+                font-weight: Type.semibold;
+                letter-spacing: Type.track-title;
+                horizontal-alignment: center;
+                opacity: Motion.entering ? 0 : 1;
+                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+            }
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: root.body;
+                    color: Palette.secondary;
+                    font-size: Type.body;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    min-width: 200px;
+                    preferred-width: 460px;
+                    max-width: 460px;
+                    opacity: Motion.entering ? 0 : 1;
+                    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                @children
+            }
+        }
+    }
+}

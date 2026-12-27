@@ -131,16 +131,16 @@ fn parse_duration_column(value: &str) -> Option<u32> {
         for part in value.split(':') {
             total_secs = total_secs * 60.0 + part.trim().parse::<f64>().ok()?;
         }
-        return Some((total_secs * 1000.0).round() as u32);
+        return finite_ms(total_secs * 1000.0);
     }
     let number = value.parse::<f64>().ok()?;
     if number < 0.0 {
         return None;
     }
     if number < 10_000.0 {
-        Some((number * 1000.0).round() as u32)
+        finite_ms(number * 1000.0)
     } else {
-        Some(number.round() as u32)
+        finite_ms(number)
     }
 }
 
@@ -149,7 +149,13 @@ fn parse_ms(value: &str) -> Option<u32> {
         .parse::<f64>()
         .ok()
         .filter(|v| *v >= 0.0)
-        .map(|v| v.round() as u32)
+        .and_then(finite_ms)
+}
+
+/// Мс из дробного значения. `inf`/`NaN` (их принимает парсер f64) и значения вне u32 не годятся:
+/// `as u32` от них даёт бессмысленные u32::MAX или 0, поэтому длительность не задаётся.
+fn finite_ms(value: f64) -> Option<u32> {
+    (value.is_finite() && value >= 0.0 && value <= f64::from(u32::MAX)).then(|| value.round() as u32)
 }
 
 fn non_empty(value: &str) -> Option<String> {

@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use adapter_host::{AccountStatus, Adapter, AdapterError, AdapterTrack, Capabilities, CollectionKind, PlaylistDump};
+use core_model::stream::StreamLayout;
 use core_model::*;
 use serde::{Deserialize, Serialize};
 use sources::{Actions, DownloadSpec, License, ProviderKind, RemoteTrack, Source, SourceError};
@@ -44,8 +45,25 @@ fn mtime_key(path: &Path) -> String {
 /// сохраняя id — тогда чипы и записи поиска не меняются). Возвращает, изменился ли список.
 fn merge_bundled(stored: &mut Vec<Stored>, bundled: &Path, dismissed: Option<&str>) -> bool {
     let path = bundled.display().to_string();
-    if stored.iter().any(|s| Path::new(&s.path) == bundled) {
-        return false;
+    // Тот же адаптер из другой папки (переустановка, пробная сборка). Файла там уже нет — запись мёртвая:
+    // первая переезжает на нынешний файл, сохраняя id, остальные убираются. Файл есть — второй не нужен.
+    let same_program = |s: &Stored| Path::new(&s.path).file_name().is_some_and(|n| bundled.file_name() == Some(n));
+    let mut kept = stored.iter().any(|s| same_program(s) && Path::new(&s.path).is_file());
+    let mut changed = false;
+    stored.retain_mut(|s| {
+        if !same_program(s) || Path::new(&s.path).is_file() {
+            return true;
+        }
+        changed = true;
+        if kept {
+            return false;
+        }
+        kept = true;
+        s.path.clone_from(&path);
+        true
+    });
+    if kept {
+        return changed;
     }
     if let Some(s) = stored.iter_mut().find(|s| file_stem(&s.path).eq_ignore_ascii_case("zerodb_ytdlp")) {
         s.path = path;
@@ -72,7 +90,7 @@ pub enum AdapterMsg {
     Account { adapter_id: String, service: String, result: Result<AccountStatus, AccountFailure> },
     Collections { adapter_id: String, service: String, result: Result<Vec<CollectionRow>, String> },
     /// Плейлист сервиса получен: ядро сохраняет треки и создаёт плейлист (`service.rs`).
-    Playlist { adapter_id: String, service: String, result: Result<PlaylistDump, String> },
+    Playlist { adapter_id: String, service: String, id_or_url: String, result: Result<PlaylistDump, String> },
 }
 
 /// Ошибка вызова аккаунта: «нужен вход» отличается от прочих.
@@ -115,6 +133,8 @@ struct Installed {
 pub struct AdaptersRuntime {
     list: Vec<Installed>,
     connecting: HashMap<(String, String), Arc<AtomicBool>>,
+    /// Идущие запросы плейлистов: (адаптер, сервис, ссылка) → флаг отмены.
+    playlist_loads: HashMap<(String, String, String), Arc<AtomicBool>>,
     post: Arc<dyn Fn(AdapterMsg) + Send + Sync>,
 }
 
@@ -142,7 +162,7 @@ impl AdaptersRuntime {
                 }
             }
         }
-        let mut rt = Self { list: Vec::new(), connecting: HashMap::new(), post: Arc::from(post) };
+        let mut rt = Self { list: Vec::new(), connecting: HashMap::new(), playlist_loads: HashMap::new(), post: Arc::from(post) };
         for s in stored {
             rt.list.push(installed(s.id, s.path));
         }
@@ -155,6 +175,11 @@ impl AdaptersRuntime {
 
     pub fn state_event(&self) -> CoreEvent {
         CoreEvent::AdaptersState { adapters: self.rows() }
+    }
+
+    /// Хотя бы один адаптер ещё не ответил, что умеет (так бывает сразу после запуска).
+    pub fn checking(&self) -> bool {
+        self.list.iter().any(|a| a.checking)
     }
 
     /// Источники поиска: по одному на сервис с поиском у каждого ответившего адаптера.
@@ -192,6 +217,23 @@ impl AdaptersRuntime {
                 {
                     let _ = db.set_setting(KV_BUNDLED_DISMISSED, &mtime_key(&bundled));
                 }
+                // Запросы удалённого адаптера прерываются, а не докачивают в фоне.
+                if let Some(a) = self.list.iter().find(|a| a.id == adapter_id) {
+                    a.adapter.close();
+                }
+                // Идущие импорты закрываются сразу и с понятной причиной, а не ошибкой «Отменено» из потока.
+                self.playlist_loads.retain(|(id, service, _), cancel| {
+                    if *id != adapter_id {
+                        return true;
+                    }
+                    cancel.store(true, Ordering::SeqCst);
+                    events.push(CoreEvent::AdapterImport {
+                        adapter_id: id.clone(),
+                        service: service.clone(),
+                        state: AdapterImportState::Failed { message: tr("адаптер удалён").to_owned() },
+                    });
+                    false
+                });
                 let before = self.list.len();
                 self.list.retain(|a| a.id != adapter_id);
                 self.connecting.retain(|(id, _), cancel| {
@@ -237,7 +279,7 @@ impl AdaptersRuntime {
                 });
                 return (events, false);
             }
-            AdapterCommand::ImportPlaylist { adapter_id, service, id_or_url } => {
+            AdapterCommand::ImportPlaylist { adapter_id, service, id_or_url, .. } => {
                 let Some(adapter) = self.adapter(&adapter_id) else { return (events, false) };
                 events.push(CoreEvent::AdapterImport {
                     adapter_id: adapter_id.clone(),
@@ -245,15 +287,33 @@ impl AdaptersRuntime {
                     state: AdapterImportState::Started,
                 });
                 let post = self.post.clone();
+                let cancel = Arc::new(AtomicBool::new(false));
+                let key = (adapter_id.clone(), service.clone(), id_or_url.clone());
+                if let Some(old) = self.playlist_loads.insert(key, cancel.clone()) {
+                    old.store(true, Ordering::SeqCst);
+                }
                 spawn("adapter-playlist", move || {
-                    let result = adapter.playlist(&service, id_or_url.trim()).map_err(|e| e.to_string());
-                    post(AdapterMsg::Playlist { adapter_id, service, result });
+                    let result =
+                        adapter.playlist(&service, id_or_url.trim(), Some(&cancel)).map_err(|e| e.to_string());
+                    // Просмотр закрыли: ответ не должен достаться новому просмотру той же ссылки.
+                    if cancel.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    post(AdapterMsg::Playlist { adapter_id, service, id_or_url, result });
                 });
                 return (events, false);
             }
         }
         events.push(self.state_event());
         (events, sources_changed)
+    }
+
+    /// Плейлист больше не нужен (просмотр закрыли): запрос к адаптеру прерывается.
+    pub fn cancel_playlist(&mut self, adapter_id: &str, service: &str, id_or_url: &str) {
+        let key = (adapter_id.to_owned(), service.to_owned(), id_or_url.to_owned());
+        if let Some(cancel) = self.playlist_loads.remove(&key) {
+            cancel.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Ответ потока вызова. Возвращает события и признак смены источников.
@@ -435,6 +495,23 @@ impl AdaptersRuntime {
         self.list.iter().find(|a| a.id == adapter_id).map(|a| a.adapter.clone())
     }
 
+    /// Сервисы адаптеров, которые умеют искать публичные плейлисты (`adapter.search_playlists`):
+    /// (id адаптера, сервис, клиент).
+    pub fn playlist_search_targets(&self) -> Vec<(String, String, Arc<Adapter>)> {
+        self.list
+            .iter()
+            .filter(|a| a.error.is_none())
+            .flat_map(|a| {
+                let services = a.caps.as_ref().map(|c| c.services.as_slice()).unwrap_or_default();
+                services
+                    .iter()
+                    .filter(|s| s.playlist_search)
+                    .map(|s| (a.id.clone(), s.id.clone(), a.adapter.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     fn set_account(&mut self, adapter_id: &str, service: &str, state: AccountState, name: Option<String>) {
         if let Some(a) = self.list.iter_mut().find(|a| a.id == adapter_id) {
             a.accounts.insert(service.to_owned(), (state, name));
@@ -484,6 +561,21 @@ pub struct AdapterSource {
 }
 
 impl AdapterSource {
+    fn find(&self, query: &str, limit: usize, cancel: Option<&AtomicBool>) -> sources::Result<Vec<RemoteTrack>> {
+        let tracks = self.adapter.search(&self.service, query, limit, cancel).map_err(Self::error)?;
+        Ok(tracks.into_iter().take(limit).map(remote_track).collect())
+    }
+
+    fn check_allowed(t: &RemoteTrack, for_download: bool) -> sources::Result<()> {
+        if for_download && !t.actions.download {
+            return Err(SourceError::NotAllowed(tr("адаптер не разрешает скачивание этого трека")));
+        }
+        if !for_download && !t.actions.stream {
+            return Err(SourceError::NotAllowed(tr("трек нельзя слушать")));
+        }
+        Ok(())
+    }
+
     fn error(e: AdapterError) -> SourceError {
         if e.needs_login() {
             // `reason_for` превращает code 40 в `ReasonCode::AuthRequired`.
@@ -493,8 +585,14 @@ impl AdapterSource {
         }
     }
 
-    fn resolve(&self, t: &RemoteTrack) -> sources::Result<DownloadSpec> {
-        let r = self.adapter.resolve(&self.service, &t.remote_id).map_err(Self::error)?;
+    /// `direct` — можно ссылку, по которой играть уже во время загрузки; иначе адаптер вправе скачать файл сам.
+    fn resolve(&self, t: &RemoteTrack, direct: bool, cancel: Option<&AtomicBool>) -> sources::Result<DownloadSpec> {
+        let r = self.adapter.resolve(&self.service, &t.remote_id, direct, cancel).map_err(|e| {
+            if e != AdapterError::Cancelled {
+                log::warn!("{}: трек {:?} не получен: {e}", self.service, t.remote_id);
+            }
+            Self::error(e)
+        })?;
         let url = match &r.file {
             Some(f) if is_adapter_file(Path::new(f)) => format!("{ADAPTER_FILE_PREFIX}{f}"),
             Some(f) => {
@@ -505,12 +603,18 @@ impl AdapterSource {
             }
             None => r.url,
         };
+        let layout = match (r.parts, r.range_bytes) {
+            (urls, _) if !urls.is_empty() => StreamLayout::Parts { urls, duration_ms: r.duration_ms },
+            (_, Some(bytes)) if bytes > 0 => StreamLayout::Ranges(bytes),
+            _ => StreamLayout::Whole,
+        };
         Ok(DownloadSpec {
             url,
             headers: r.headers.into_iter().collect(),
             ext: r.ext,
             expected_size: r.size,
             supports_range: false,
+            layout,
         })
     }
 }
@@ -521,22 +625,26 @@ impl Source for AdapterSource {
     }
 
     fn search(&self, query: &str, limit: usize) -> sources::Result<Vec<RemoteTrack>> {
-        let tracks = self.adapter.search(&self.service, query, limit).map_err(Self::error)?;
-        Ok(tracks.into_iter().take(limit).map(remote_track).collect())
+        self.find(query, limit, None)
+    }
+
+    fn search_cancellable(&self, query: &str, limit: usize, cancel: &AtomicBool) -> sources::Result<Vec<RemoteTrack>> {
+        self.find(query, limit, Some(cancel))
     }
 
     fn resolve_stream(&self, t: &RemoteTrack) -> sources::Result<DownloadSpec> {
-        if !t.actions.stream {
-            return Err(SourceError::NotAllowed(tr("трек нельзя слушать")));
-        }
-        self.resolve(t)
+        Self::check_allowed(t, false)?;
+        self.resolve(t, true, None)
     }
 
     fn resolve_download(&self, t: &RemoteTrack) -> sources::Result<DownloadSpec> {
-        if !t.actions.download {
-            return Err(SourceError::NotAllowed(tr("адаптер не разрешает скачивание этого трека")));
-        }
-        self.resolve(t)
+        Self::check_allowed(t, true)?;
+        self.resolve(t, false, None)
+    }
+
+    fn resolve_cancellable(&self, t: &RemoteTrack, for_download: bool, cancel: &AtomicBool) -> sources::Result<DownloadSpec> {
+        Self::check_allowed(t, for_download)?;
+        self.resolve(t, !for_download, Some(cancel))
     }
 }
 
@@ -625,6 +733,29 @@ mod tests {
         assert!(merge_bundled(&mut list, &exe, None));
         assert_eq!((list.len(), list[0].id.as_str()), (1, "my"));
         assert_eq!(Path::new(&list[0].path), exe.as_path());
+
+        // тот же адаптер из исчезнувшей папки: лишняя запись убирается, единственная — переезжает
+        let gone = r"F:\gone\adapters\ytdlp\zerodb-ytdlp.exe";
+        let here = exe.display().to_string();
+        let mut list =
+            vec![Stored { id: "zerodb-ytdlp".into(), path: here }, Stored { id: "zerodb-ytdlp-2".into(), path: gone.into() }];
+        assert!(merge_bundled(&mut list, &exe, None));
+        assert_eq!((list.len(), list[0].id.as_str()), (1, "zerodb-ytdlp"));
+        let mut list = vec![Stored { id: "zerodb-ytdlp".into(), path: gone.into() }];
+        assert!(merge_bundled(&mut list, &exe, None));
+        assert_eq!((list.len(), list[0].id.as_str(), Path::new(&list[0].path)), (1, "zerodb-ytdlp", exe.as_path()));
+
+        // такой же рабочий адаптер в другой папке — второй не добавляем
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let other = other.join("zerodb-ytdlp.exe");
+        std::fs::write(&other, b"x").unwrap();
+        let mut list = vec![Stored { id: "zerodb-ytdlp".into(), path: other.display().to_string() }];
+        assert!(!merge_bundled(&mut list, &exe, None));
+        assert_eq!(list.len(), 1);
+        list.push(Stored { id: "zerodb-ytdlp-2".into(), path: gone.into() });
+        assert!(merge_bundled(&mut list, &exe, None));
+        assert_eq!((list.len(), list[0].id.as_str(), Path::new(&list[0].path)), (1, "zerodb-ytdlp", other.as_path()));
 
         // удалён пользователем — пока файл тот же, не возвращаем
         let mut list = Vec::new();

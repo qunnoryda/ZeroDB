@@ -189,6 +189,7 @@ impl Presenter {
             adapter_id: s.adapter_id.to_string(),
             service: s.service.to_string(),
             id_or_url,
+            title: String::new(),
         });
     }
 
@@ -241,9 +242,8 @@ impl Presenter {
                 ui.set_svc_import_status("".into());
                 ui.set_svc_import_link("".into());
                 ui.set_svc_import_open(false);
-                self.open_playlist(playlist_id.0 as i32);
-                ui.set_page(11);
-                self.show_playlist_notice(ui, trf("Импортировано: «{}», {}", &[&title, &trn(count as i64, "{n} трек", "{n} трека", "{n} треков")]));
+                // просмотр уже открыт (`PreviewOpened`): треки пришли
+                self.preview_loaded(ui, playlist_id, None);
                 let likes = std::mem::take(&mut self.adapters.pending_likes) || super::playlists::looks_like_likes(&title);
                 if likes && count > 0 {
                     self.offer_favorites(ui, playlist_id, count);
@@ -254,6 +254,9 @@ impl Presenter {
                 ui.set_svc_import_busy(false);
                 ui.set_svc_import_status("".into());
                 ui.set_svc_import_error(trf("Не получилось: {}", &[&message]).into());
+                if let Some(id) = self.loading_preview(ui) {
+                    self.preview_loaded(ui, id, Some(trf("Не получилось: {}", &[&message])));
+                }
             }
         }
     }

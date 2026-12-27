@@ -10,14 +10,18 @@ mod remote;
 mod schema;
 mod smart;
 mod stats;
+mod profile;
 mod sync;
 mod home;
+mod mixes;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_smart;
 #[cfg(test)]
 mod tests_stats;
+#[cfg(test)]
+mod tests_profile;
 #[cfg(test)]
 mod tests_playlists;
 #[cfg(test)]
@@ -28,6 +32,8 @@ mod tests_identity;
 mod tests_sync;
 #[cfg(test)]
 mod tests_sync_apply;
+#[cfg(test)]
+mod tests_stability;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -39,6 +45,7 @@ use core_model::{
 };
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 
+pub use mixes::{MixListen, MixTrackRow};
 pub use library::{HistoryDump, LocalFileInfo, TrackRef, OPENED_ROOT, PROVIDER_OPENED};
 pub use cache::{CacheStatus, CacheTier, CacheTotals, CachedAsset, NewCachedAsset};
 pub use playlists::{
@@ -47,8 +54,8 @@ pub use playlists::{
 pub use remote::{CandidateRow, NewRemoteCandidate, NewRemoteRecording, PromotedRecording};
 pub use schema::SCHEMA_VERSION;
 pub use sync::{
-    ApplyOutcome, SYNCED_SETTINGS, SyncFavorite, SyncHistory, SyncItem, SyncPlaylist, SyncRecording, SyncSavedRelease,
-    SyncSetting, SyncTombstone,
+    ApplyOutcome, SYNCED_PREFIXES, SYNCED_SETTINGS, SyncFavorite, SyncHistory, SyncItem, SyncPlaylist, SyncRecording,
+    SyncSavedRelease, SyncSetting, SyncTombstone, is_shared_state, is_synced_setting,
 };
 
 /// ReplayGain-теги записи из `recordings`. Gain в дБ, peak линейный (как в тегах).
@@ -135,6 +142,13 @@ const PRAGMAS: &str = "
     PRAGMA busy_timeout = 3000;
 ";
 
+/// Ответы старше этого срока в `metadata_cache` больше не читаются (`phono_core::enrich::CACHE_TTL_MS`,
+/// 30 дней) — их можно удалять. Предел по числу строк не годится: негативный кеш большой фонотеки
+/// (обложка не найдена) вытеснялся бы раньше срока, и сервисы опрашивались бы заново.
+const METADATA_CACHE_TTL_MS: i64 = 30 * 24 * 3600 * 1000;
+/// Устаревшие ответы удаляются раз в столько записей в кеш (не сканировать таблицу на каждой).
+const METADATA_CACHE_PRUNE_EVERY: u32 = 500;
+
 const PROVIDER_LOCAL: &str = "local";
 const PROVIDER_LOCAL_NAME: &str = "Локально";
 const METADATA_ORIGIN_LOCAL: &str = "LocalFileTags";
@@ -162,7 +176,8 @@ fn is_unknown_artist(name: &str) -> bool {
 
 /// Колонки строки фонотеки; порядок должен совпадать с `row_to_track`.
 const TRACK_COLUMNS: &str = "r.id, c.id, r.title, r.artist_display, r.album_title, \
-     r.duration_ms, r.cover_key, f.recording_id IS NOT NULL, r.rating, r.year, r.disc_no, r.track_no, r.created_at, \n     (SELECT COUNT(*) FROM play_history ph WHERE ph.recording_id = r.id) AS plays";
+     r.duration_ms, r.cover_key, f.recording_id IS NOT NULL, r.rating, r.year, r.disc_no, r.track_no, r.created_at, \
+     (SELECT COUNT(*) FROM play_history ph WHERE ph.recording_id = r.id) AS plays";
 /// В фонотеку попадают записи с локальным кандидатом; избранное подтягивается LEFT JOIN.
 const TRACK_JOINS: &str = "JOIN audio_candidates c ON c.recording_id = r.id AND c.provider_id = 'local' \
      LEFT JOIN favorites f ON f.recording_id = r.id";
@@ -184,6 +199,8 @@ pub struct Db {
     /// Кеш `count_tracks`. Сбрасывается во всех методах, которые меняют локальные файлы
     /// (`upsert_local_tracks`, `remove_local_files_not_in`, `remove_root`).
     track_count: Cell<Option<u32>>,
+    /// Записей в `metadata_cache` с последней чистки устаревших ответов (см. `cache_put`).
+    cache_puts: Cell<u32>,
 }
 
 impl Db {
@@ -197,9 +214,14 @@ impl Db {
         Self::init(Connection::open_in_memory()?)
     }
 
+    /// Сколько строк изменено через это соединение с его открытия: число то же — ничего не писали.
+    pub fn change_count(&self) -> u64 {
+        self.conn.total_changes()
+    }
+
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(PRAGMAS)?;
-        let mut db = Self { conn, track_count: Cell::new(None) };
+        let mut db = Self { conn, track_count: Cell::new(None), cache_puts: Cell::new(0) };
         db.migrate()?;
         Ok(db)
     }
@@ -233,6 +255,10 @@ impl Db {
 
     /// Добавляет корень. Повторный вызов с тем же путём — no-op.
     pub fn add_root(&self, path: &str) -> Result<()> {
+        // Та же папка под другой записью (регистр, `/` вместо `\`, хвостовой слеш) — уже в списке.
+        if find_root_id(&self.conn, path)?.is_some() {
+            return Ok(());
+        }
         self.conn.execute(
             "INSERT OR IGNORE INTO local_library_roots (root_path) VALUES (?1)",
             params![path],
@@ -270,13 +296,15 @@ impl Db {
 
     /// Файлы корня для инкрементального сканирования: путь → (размер, mtime в мс).
     pub fn known_local_files(&self, root: &str) -> Result<HashMap<String, (u64, i64)>> {
+        let Some(root_id) = find_root_id(&self.conn, root)? else {
+            return Ok(HashMap::new());
+        };
         let mut stmt = self.conn.prepare_cached(
             "SELECT lf.abs_path, lf.file_size, lf.mtime_ns
              FROM local_files lf
-             JOIN local_library_roots r ON r.id = lf.root_id
-             WHERE r.root_path = ?1",
+             WHERE lf.root_id = ?1",
         )?;
-        let rows = stmt.query_map(params![root], |r| {
+        let rows = stmt.query_map(params![root_id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
@@ -325,6 +353,7 @@ impl Db {
         external_id: &str,
     ) -> Result<(RecordingId, CandidateId)> {
         let now = now_ms();
+        let (name, downloadable) = remote::provider_defaults(provider_id);
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO recordings (title, title_norm, artist_display, artist_norm, duration_ms,
@@ -342,9 +371,17 @@ impl Db {
         let recording_id = tx.last_insert_rowid();
         tx.execute(
             "INSERT INTO audio_candidates (recording_id, provider_id, provider_display_name, external_id,
-                 metadata_origin, download_allowed, last_checked_at)
-             VALUES (?1, ?2, ?2, ?3, 'ExternalAdapter', 1, ?4)",
-            params![recording_id, provider_id, external_id, now],
+                 metadata_origin, download_allowed, stream_allowed, external_url, last_checked_at)
+             VALUES (?1, ?2, ?3, ?4, 'ExternalAdapter', ?5, 1, ?6, ?7)",
+            params![
+                recording_id,
+                provider_id,
+                name,
+                external_id,
+                i64::from(downloadable),
+                remote::track_page(provider_id, external_id),
+                now
+            ],
         )?;
         let candidate_id = tx.last_insert_rowid();
         tx.commit()?;
@@ -478,6 +515,27 @@ impl Db {
             .query_row(&sql, params![id.0], row_to_track)
             .optional()?;
         Ok(row)
+    }
+
+    /// Пакетный вариант [`Db::track_for_recording`]: строки фонотеки для набора записей. Записи без
+    /// локального файла в результат не попадают (как у одиночного запроса). Запросы — чанками по
+    /// [`ID_CHUNK`], чтобы не упереться в лимит параметров SQLite.
+    pub fn tracks_for_recordings(&self, ids: &[RecordingId]) -> Result<HashMap<RecordingId, LibraryTrackRow>> {
+        let mut out = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(ID_CHUNK) {
+            let sql = format!(
+                "SELECT {TRACK_COLUMNS} FROM recordings r {TRACK_JOINS}
+                 WHERE r.id IN ({}) ORDER BY r.id, c.id",
+                id_list(chunk)
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map([], row_to_track)?;
+            for row in rows {
+                let track = row?;
+                out.entry(track.recording_id).or_insert(track);
+            }
+        }
+        Ok(out)
     }
 
     /// Полнотекстовый поиск (FTS5, префиксный, bm25). Пустой запрос даёт пустой результат.
@@ -683,12 +741,7 @@ impl Db {
     /// Избранные записи (из фонотеки и из сети): сначала добавленные позже.
     pub fn list_favorites(&self) -> Result<Vec<LibraryTrackRow>> {
         // Избранными бывают и сетевые записи: кандидат — локальный, иначе первый сохранённый.
-        let sql = "SELECT r.id,
-                    COALESCE(
-                        (SELECT c.id FROM audio_candidates c WHERE c.recording_id = r.id AND c.provider_id = 'local'
-                         ORDER BY c.id LIMIT 1),
-                        (SELECT MIN(c.id) FROM audio_candidates c WHERE c.recording_id = r.id)),
-                    r.title, r.artist_display, r.album_title, r.duration_ms, r.cover_key, 1,
+        let sql = "SELECT r.id, sel.id, r.title, r.artist_display, r.album_title, r.duration_ms, r.cover_key, 1,
                     sel.provider_id, sel.provider_display_name,
                     r.rating, r.year, r.disc_no, r.track_no, r.created_at,
                     (SELECT COUNT(*) FROM play_history ph WHERE ph.recording_id = r.id) AS plays
@@ -704,7 +757,7 @@ impl Db {
         let rows = stmt.query_map([], |r| {
             let mut track = row_to_track(r)?;
             let provider: Option<String> = r.get(8)?;
-            track.source = provider.filter(|p| p != "local").and(r.get::<_, Option<String>>(9)?);
+            track.source = provider.filter(|p| p != "local" && p != PROVIDER_OPENED).and(r.get::<_, Option<String>>(9)?);
             Ok(track)
         })?;
         let tracks = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -734,7 +787,7 @@ impl Db {
         let rows = stmt.query_map(params![i64::from(limit)], |r| {
             let mut track = row_to_track(r)?;
             let provider: Option<String> = r.get(11)?;
-            track.source = provider.filter(|p| p != "local").and(r.get::<_, Option<String>>(12)?);
+            track.source = provider.filter(|p| p != "local" && p != PROVIDER_OPENED).and(r.get::<_, Option<String>>(12)?);
             Ok(HistoryRow {
                 track,
                 played_at_ms: r.get(8)?,
@@ -840,6 +893,22 @@ impl Db {
         Ok(value)
     }
 
+    /// Настройки, чей ключ начинается с `prefix`, по порядку ключей.
+    pub fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare("SELECT key, value FROM kv_settings WHERE key >= ?1 AND key < ?2 ORDER BY key")?;
+        let rows = stmt.query_map(params![prefix, format!("{prefix}\u{10FFFF}")], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Несколько настроек одной записью на диск.
+    pub fn set_settings(&mut self, rows: &[(String, String)]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (key, value) in rows {
+            kv_set(&tx, key, value)?;
+        }
+        Ok(tx.commit()?)
+    }
+
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         kv_set(&self.conn, key, value)
     }
@@ -861,13 +930,23 @@ impl Db {
         Ok(entry)
     }
 
-    /// Сохраняет ответ сервиса (перезаписывает прежний).
+    /// Сохраняет ответ сервиса (перезаписывает прежний). Первая запись после открытия и затем каждая
+    /// [`METADATA_CACHE_PRUNE_EVERY`]-я удаляют ответы старше [`METADATA_CACHE_TTL_MS`]: иначе таблица
+    /// растёт без предела (каждый новый поисковый запрос — новая строка).
     pub fn cache_put(&self, service: &str, query_key: &str, body: &str, fetched_at_ms: i64) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO metadata_cache (service, query_key, response, fetched_at)
              VALUES (?1, ?2, ?3, ?4)",
             params![service, query_key, body, fetched_at_ms],
         )?;
+        let puts = self.cache_puts.get();
+        self.cache_puts.set(if puts + 1 >= METADATA_CACHE_PRUNE_EVERY { 0 } else { puts + 1 });
+        if puts == 0 {
+            self.conn.execute(
+                "DELETE FROM metadata_cache WHERE fetched_at < ?1",
+                params![fetched_at_ms.saturating_sub(METADATA_CACHE_TTL_MS)],
+            )?;
+        }
         Ok(())
     }
 
@@ -901,6 +980,13 @@ impl Db {
         Ok(())
     }
 
+    /// Помечает все тексты устаревшими, кроме текстов источника `keep`: показываются как прежде, но при
+    /// следующем проигрывании запрашиваются заново.
+    pub fn lyrics_expire(&self, keep: &str) -> Result<()> {
+        self.conn.execute("UPDATE lyrics SET fetched_at = 0 WHERE source <> ?1", params![keep])?;
+        Ok(())
+    }
+
     /// Данные записи для запросов обогащения. None, если записи нет.
     pub fn recording_meta(&self, id: RecordingId) -> Result<Option<RecordingMeta>> {
         let meta = self
@@ -910,23 +996,30 @@ impl Db {
                         metadata_origin
                  FROM recordings WHERE id = ?1",
                 params![id.0],
-                |r| {
-                    let duration: Option<i64> = r.get(4)?;
-                    Ok(RecordingMeta {
-                        recording_id: RecordingId(r.get(0)?),
-                        title: r.get(1)?,
-                        artist: r.get(2)?,
-                        album: r.get(3)?,
-                        duration_ms: duration.and_then(|d| u64::try_from(d).ok()),
-                        isrc: r.get(5)?,
-                        mb_recording_id: r.get(6)?,
-                        cover_key: r.get::<_, Option<String>>(7)?.filter(|k| !k.is_empty()),
-                        cover_provisional: is_search_cover(&r.get::<_, String>(8)?),
-                    })
-                },
+                row_to_meta,
             )
             .optional()?;
         Ok(meta)
+    }
+
+    /// Пакетный вариант [`Db::recording_meta`]: поля записей из набора (чанками по [`ID_CHUNK`]).
+    pub fn recording_metas(&self, ids: &[RecordingId]) -> Result<HashMap<RecordingId, RecordingMeta>> {
+        let mut out = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(ID_CHUNK) {
+            let sql = format!(
+                "SELECT id, title, artist_display, album_title, duration_ms, isrc, mb_recording_id, cover_key,
+                        metadata_origin
+                 FROM recordings WHERE id IN ({})",
+                id_list(chunk)
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map([], row_to_meta)?;
+            for row in rows {
+                let meta = row?;
+                out.insert(meta.recording_id, meta);
+            }
+        }
+        Ok(out)
     }
 
     /// Страница записи на SoundCloud или YouTube (ссылка сетевого кандидата), если есть.
@@ -1173,13 +1266,32 @@ impl Db {
 // Внутренние помощники
 // ----------------------------------------------------------------------
 
+/// Ключ сравнения пути папки. В Windows регистр и разделители `\`/`/` не значат, хвостовой слеш лишний.
+/// Путь в БД хранится и показывается как был введён; ключ нужен только для поиска и сравнения.
+fn root_key(path: &str) -> String {
+    let mut key = path.replace('/', "\\").to_lowercase();
+    while key.len() > 3 && key.ends_with('\\') {
+        key.pop();
+    }
+    key
+}
+
+/// Корень по пути. Точное совпадение важнее совпадения по ключу (на случай старых дублей).
 fn find_root_id(conn: &Connection, root: &str) -> rusqlite::Result<Option<i64>> {
-    conn.query_row(
-        "SELECT id FROM local_library_roots WHERE root_path = ?1",
-        params![root],
-        |r| r.get(0),
-    )
-    .optional()
+    let key = root_key(root);
+    let mut stmt = conn.prepare_cached("SELECT id, root_path FROM local_library_roots ORDER BY id")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    let mut by_key = None;
+    for row in rows {
+        let (id, path) = row?;
+        if path == root {
+            return Ok(Some(id));
+        }
+        if by_key.is_none() && root_key(&path) == key {
+            by_key = Some(id);
+        }
+    }
+    Ok(by_key)
 }
 
 fn kv_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
@@ -1262,6 +1374,11 @@ fn upsert_one(
             }
             if !keep_artist {
                 origin = origin_without(&origin, "artist");
+            }
+            // Встроенная обложка файла заменяет прежнюю (в т.ч. из поиска): её маркер `cover=` уходит,
+            // иначе фоновое обогащение сочтёт обложку поисковой и перетрёт её сетевой.
+            if cover_key.is_some() {
+                origin = origin_without(&origin, "cover");
             }
 
             conn.prepare_cached(
@@ -1462,6 +1579,30 @@ fn delete_local_files(conn: &Connection, root_id: i64, keep: &HashSet<String>) -
     Ok(u32::try_from(doomed.len()).unwrap_or(u32::MAX))
 }
 
+/// Размер пачки id в запросах `IN (...)`.
+const ID_CHUNK: usize = 500;
+
+/// Список id через запятую для `IN (...)`. Только целые числа, поэтому подстановка безопасна.
+fn id_list(ids: &[RecordingId]) -> String {
+    ids.iter().map(|id| id.0.to_string()).collect::<Vec<_>>().join(",")
+}
+
+/// Строка `recordings` для обогащения; порядок колонок — как в `recording_meta`.
+fn row_to_meta(r: &rusqlite::Row<'_>) -> rusqlite::Result<RecordingMeta> {
+    let duration: Option<i64> = r.get(4)?;
+    Ok(RecordingMeta {
+        recording_id: RecordingId(r.get(0)?),
+        title: r.get(1)?,
+        artist: r.get(2)?,
+        album: r.get(3)?,
+        duration_ms: duration.and_then(|d| u64::try_from(d).ok()),
+        isrc: r.get(5)?,
+        mb_recording_id: r.get(6)?,
+        cover_key: r.get::<_, Option<String>>(7)?.filter(|k| !k.is_empty()),
+        cover_provisional: is_search_cover(&r.get::<_, String>(8)?),
+    })
+}
+
 fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryTrackRow> {
     let duration: Option<i64> = r.get(5)?;
     let cover: Option<String> = r.get(6)?;
@@ -1502,7 +1643,7 @@ fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryTrackRow> {
 fn row_to_collection_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryTrackRow> {
     let mut track = row_to_track(r)?;
     let provider: Option<String> = r.get(14)?;
-    track.source = provider.filter(|p| p != "local").and(r.get::<_, Option<String>>(15)?);
+    track.source = provider.filter(|p| p != "local" && p != PROVIDER_OPENED).and(r.get::<_, Option<String>>(15)?);
     Ok(track)
 }
 

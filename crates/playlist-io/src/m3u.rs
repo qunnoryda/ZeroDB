@@ -36,6 +36,10 @@ pub(crate) fn parse(content: &str, base_dir: Option<&Path>) -> ParsedPlaylist {
             continue;
         } else {
             let Some(location) = resolve_location(line, base_dir) else {
+                // Пропущенная строка не должна унести #EXTINF/#EXTALB/#EXTART к следующему треку.
+                info = None;
+                album = None;
+                ext_artist = None;
                 continue;
             };
             let stem = stem_of(line);
@@ -98,11 +102,13 @@ fn parse_extinf(rest: &str) -> ExtInf {
         None => (rest, ""),
     };
     let seconds = head.split_whitespace().next().unwrap_or("");
+    // Проверяем уже миллисекунды: огромная длительность не должна насыщаться до u32::MAX.
     let duration_ms = seconds
         .parse::<f64>()
         .ok()
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .map(|v| (v * 1000.0).round() as u32);
+        .map(|v| (v * 1000.0).round())
+        .filter(|ms| ms.is_finite() && *ms >= 0.0 && *ms <= f64::from(u32::MAX))
+        .map(|ms| ms as u32);
     ExtInf {
         duration_ms,
         text: text.to_string(),

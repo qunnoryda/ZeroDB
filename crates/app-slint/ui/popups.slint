@@ -1,0 +1,952 @@
+// Меню и всплывающие поверхности: меню из кнопки, меню «…», меню выбора, полоса громкости.
+
+
+// Кнопка громкости со всплывающей полосой (как в окне трея): при наведении над значком
+// выезжает полоса, колесо мыши — ±5 %, щелчок по значку — выключить/включить звук.
+// Значок — в правом нижнем углу компонента (size × size); выше и левее — место под полосу и число.
+// open-right: полоса выезжает ВПРАВО от значка — горизонтальная пилюля высотой size, значок — её левый конец.
+// Тогда компонент занимает в раскладке только size × size, а пилюля рисуется поверх соседей справа.
+// «Матовое стекло» под полосой (оба вида) — Glass: видеокарта размывает то, что под ней, в каждом кадре.
+import { Cover, Glass, Icon, KeyFocus, MenuThrow } from "base.slint";
+import { Icons } from "icons.slint";
+import { Ambient, DotsMotion, Glassy, Layout, Motion, Palette, Type } from "theme.slint";
+export component VolumePopButton inherits Rectangle {
+    in property <float> volume: 0.8;
+    in property <bool> muted: false;
+    in property <length> size: 40px;
+    in property <length> icon-size: 22px;
+    in property <color> base: transparent;
+    // полоса вправо горизонтальной пилюлей вместо вертикальной вверх
+    in property <bool> open-right: false;
+    callback set-volume(float);
+    callback toggle-mute();
+
+    width: root.open-right ? root.size : root.size + 42px;
+    height: root.open-right ? root.size : 200px;
+
+    // горизонтальная полоса: длина дорожки и полная ширина пилюли (значок + 10 + дорожка + 10 + число 34 + 6)
+    property <length> vr-track: 120px;
+    property <length> vr-full: root.size + root.vr-track + 60px;
+
+    // толщина дорожки и диаметр бегунка: дорожка 7 px, бегунок — белый круг 20 px
+    property <length> tk: 7px;
+    property <length> hd: 20px;
+
+    property <length> vol-x: root.width - root.size;
+    property <length> vol-y: root.height - root.size;
+    property <bool> vol-dragging: false;
+    property <float> vol-drag: 0;
+    property <float> vol-shown: root.vol-dragging ? root.vol-drag : (root.muted ? 0 : root.volume);
+    property <bool> vol-open: vol-icon.hovered || vol-ta.has-hover || root.vol-dragging;
+    property <bool> vol-show: root.vol-open;
+    vol-pill := Rectangle {
+        x: root.vol-x;
+        y: 0;
+        width: root.open-right ? (root.vol-show ? root.vr-full : root.size) : root.size;
+        height: root.open-right ? root.size : root.height;
+        border-radius: root.size / 2;
+        clip: root.open-right;
+        background: transparent;
+        border-width: 1px;
+        border-color: Palette.rule;
+        // без opacity у контейнера (это отдельный слой и дорого, а стекло внутри него теряло размытие):
+        // полоса просто видна или скрыта; горизонтальная втягивается шириной, пока не станет размером значка
+        visible: root.open-right ? (root.vol-show || self.width > root.size + 1px) : root.vol-show;
+        animate width { duration: Motion.expand; easing: spring(0); }
+
+        // матовое стекло под полосой: внутри рамки 1 px, скругление минус 1 px.
+        // Вуаль — как у панели очереди и меню (Glass по умолчанию): при 0,85 размытие почти не видно
+        vol-glass := Glass {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            tint: Palette.surface;
+            border-radius: root.size / 2 - 1px;
+        }
+
+        vol-track := Rectangle {
+            x: root.open-right ? root.size + 10px : (parent.width - self.width) / 2;
+            y: root.open-right ? root.size / 2 - root.tk / 2 : 16px;
+            width: root.open-right ? root.vr-track : root.tk;
+            height: root.open-right ? root.tk : root.vol-y - self.y - 8px;
+            border-radius: root.tk / 2;
+            background: Glassy.track;
+            border-width: 1px;
+            border-color: Glassy.track-rim;
+        }
+        Rectangle {
+            x: vol-track.x;
+            width: root.open-right ? vol-track.width * Math.clamp(root.vol-shown, 0, 1) : vol-track.width;
+            y: root.open-right ? vol-track.y : vol-track.y + vol-track.height * (1 - Math.clamp(root.vol-shown, 0, 1));
+            height: root.open-right ? vol-track.height : vol-track.height * Math.clamp(root.vol-shown, 0, 1);
+            border-radius: root.tk / 2;
+            background: Palette.accent;
+        }
+        // бегунок: в стекле — белый круг, при перетаскивании раздувается пружиной (Motion.glass-thumb)
+        vol-thumb := Rectangle {
+            width: root.hd * ((root.vol-dragging) ? 1.3 : 1);
+            height: self.width;
+            border-radius: self.width / 2;
+            border-width: 1px;
+            border-color: Glassy.lens-rim.with-alpha(0.14);
+            background: #FFFFFF;
+            x: root.open-right
+                ? vol-track.x + vol-track.width * Math.clamp(root.vol-shown, 0, 1) - self.width / 2
+                : (parent.width - self.width) / 2;
+            y: root.open-right
+                ? vol-track.y + vol-track.height / 2 - self.height / 2
+                : vol-track.y + vol-track.height * (1 - Math.clamp(root.vol-shown, 0, 1)) - self.height / 2;
+            animate width { duration: Motion.glass-thumb; easing: spring(0.4); }
+        }
+        vol-ta := TouchArea {
+            mouse-cursor: pointer;
+            // позиция курсора вдоль полосы: x для горизонтальной, y для вертикальной
+            function pos() -> length {
+                return root.open-right ? self.mouse-x : self.mouse-y;
+            }
+            function value-at(p: length) -> float {
+                return root.open-right
+                    ? Math.clamp((p - vol-track.x) / vol-track.width, 0, 1)
+                    : Math.clamp(1 - (p - vol-track.y) / vol-track.height, 0, 1);
+            }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left
+                    && (root.open-right ? self.mouse-x < vol-track.x + vol-track.width + 6px : self.mouse-y < vol-track.y + vol-track.height + 6px)) {
+                    root.vol-dragging = true;
+                    root.vol-drag = self.value-at(self.pos());
+                    root.set-volume(root.vol-drag);
+                }
+                if (event.kind == PointerEventKind.up && root.vol-dragging) {
+                    root.vol-dragging = false;
+                    root.set-volume(root.vol-drag);
+                }
+                if (event.kind == PointerEventKind.cancel) {
+                    root.vol-dragging = false;
+                }
+            }
+            moved => {
+                if (root.vol-dragging) {
+                    root.vol-drag = self.value-at(self.pos());
+                    root.set-volume(root.vol-drag);
+                }
+            }
+            scroll-event(ev) => {
+                if (ev.delta-y == 0) {
+                    return reject;
+                }
+                root.set-volume(Math.clamp(root.volume + (ev.delta-y > 0 ? 0.05 : -0.05), 0, 1));
+                return accept;
+            }
+        }
+        // число громкости: слева от бегунка (вертикаль) или справа от дорожки (горизонталь)
+        Rectangle {
+            width: 34px;
+            height: 20px;
+            x: root.open-right ? vol-track.x + vol-track.width + 10px : -self.width - 6px;
+            y: root.open-right
+                ? (root.size - self.height) / 2
+                : Math.clamp(vol-track.y + vol-track.height * (1 - Math.clamp(root.vol-shown, 0, 1)) - self.height / 2, 0px, root.height - self.height);
+            border-radius: 4px;
+            background: root.open-right ? transparent : Palette.glass-card;
+            Text {
+                text: Math.round(root.vol-shown * 100);
+                color: Palette.text;
+                font-size: 11px;
+                font-weight: Type.semibold;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+    // значок громкости: без фона и без анимации наведения (ни круга, ни раздувания, ни сдвига);
+    // полоса выезжает по наведению, цвет значка меняется сразу
+    vol-icon := Rectangle {
+        x: root.vol-x;
+        y: root.vol-y;
+        width: root.size;
+        height: root.size;
+        background: root.base;
+        border-radius: root.size / 2;
+        property <bool> hovered: ico-ta.has-hover;
+        accessible-role: button;
+        accessible-label: root.muted ? @tr("Включить звук") : @tr("Выключить звук");
+        accessible-action-default => { root.toggle-mute(); }
+
+        // кольцо фокуса с клавиатуры, как у кнопок
+        Rectangle {
+            x: -3px;
+            y: -3px;
+            width: parent.width + 6px;
+            height: parent.height + 6px;
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: Palette.accent;
+            visible: keys.ring;
+        }
+        Image {
+            source: root.muted || root.volume <= 0 ? Icons.volume-x : Icons.volume-2;
+            colorize: root.vol-open ? Palette.accent : Palette.secondary;
+            width: root.icon-size;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        keys := KeyFocus {
+            key-pressed(event) => {
+                if (event.text == Key.Return || event.text == " ") {
+                    root.toggle-mute();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        ico-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggle-mute(); }
+        }
+    }
+}
+
+// Движение и вид меню, выходящего из кнопки; само ничего не открывает и не закрывает: shown и leaving ставит
+// хозяин — ChoiceMenu, панель «Устройства» или превью в настройках (MenuSpeedCard). Координаты — внутри этого элемента.
+// Движение — Dropdown Menu (over="center") из Liquid Glass UI, https://github.com/bilalgursen/liquid-glass (MIT),
+// формулы и числа из его engine.ts (MORPH): кнопку бросает вниз, она разворачивается в меню — длинная сторона
+// быстрой пружиной, короткая медленной с перелётом, — меню выносит выше места, и оно мягко садится поверх кнопки.
+// Содержимое — дочерние элементы: они лежат в области inner-w × inner-h, которая растёт вместе со стеклом;
+// масштаб содержимого — kx, ky (по сторонам) и ks (без искажения).
+export component MorphBox inherits Rectangle {
+    in property <length> menu-width: 220px;
+    in property <length> menu-h;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <length> anchor-w;
+    in property <length> anchor-h;
+    in property <bool> shown: false;
+    in property <bool> leaving: false;
+    property <bool> open: root.shown && !root.leaving;
+
+    property <length> menu-x: Math.max(8px, Math.min(root.anchor-x + (root.anchor-w - root.menu-width) / 2, root.width - root.menu-width - 8px));
+    property <length> menu-y: Math.max(8px, Math.min(root.anchor-y + (root.anchor-h - root.menu-h) / 2, root.height - root.menu-h - 8px));
+
+    // --- движение: четыре пружины 0 → 1 (обратно все одной, без перелёта) и бросок кнопки ---
+    // lead — сторона, которой расти дальше; cross — вторая, с перелётом; calm — углы и проявление пунктов;
+    // drop — посадка на место
+    property <float> lead: root.open ? 1 : 0;
+    property <float> cross: root.open ? 1 : 0;
+    property <float> calm: root.open ? 1 : 0;
+    property <float> drop: root.open ? 1 : 0;
+    animate lead {
+        delay: root.leaving ? 0ms : Motion.morph-delay;
+        duration: root.leaving ? Motion.morph-back : Motion.morph-lead;
+        easing: spring(0);
+    }
+    animate cross {
+        delay: root.leaving ? 0ms : Motion.morph-delay;
+        duration: root.leaving ? Motion.morph-back : Motion.morph-cross;
+        easing: root.leaving ? spring(0) : spring(0.42);
+    }
+    animate calm {
+        delay: root.leaving ? 0ms : Motion.morph-delay;
+        duration: root.leaving ? Motion.morph-back : Motion.morph-calm;
+        easing: spring(0);
+    }
+    animate drop {
+        delay: root.leaving ? 0ms : Motion.morph-drop-delay;
+        duration: root.leaving ? Motion.morph-back : Motion.morph-drop;
+        easing: spring(0);
+    }
+    // бросок: толчок пружины (ω 6,19, ζ 0,6) по её точной формуле; часы идут полкачания — до возврата в ноль
+    property <float> swing: root.shown ? 1 : 0;
+    animate swing { duration: root.shown ? Motion.morph-swing : 0ms; easing: linear; }
+    property <float> swing-s: root.swing * 0.635;
+    out property <length> throw: root.swing <= 0 || root.swing >= 1 || Motion.reduced ? 0px
+        : 16.2px * Math.exp(-3.71 * root.swing-s) * Math.sin(root.swing-s * 4.95rad);
+    out property <bool> away: !Motion.reduced && root.lead > (root.leaving ? 0.15 : 0.02);
+    // меню движется, меняет размер или закрывается: на это время размытая тень выключена
+    property <bool> settling: !root.open
+        || Math.abs(root.lead - 1) > 0.005
+        || Math.abs(root.cross - 1) > 0.005
+        || Math.abs(root.calm - 1) > 0.005
+        || Math.abs(root.drop - 1) > 0.005
+        || root.swing < 1;
+
+    pure function mix(a: length, b: length, t: float) -> length { return a + (b - a) * t; }
+    pure function smooth(a: float, b: float, v: float) -> float {
+        return Math.clamp((v - a) / (b - a), 0, 1) * Math.clamp((v - a) / (b - a), 0, 1) * (3 - 2 * Math.clamp((v - a) / (b - a), 0, 1));
+    }
+    property <bool> tall: Math.abs((root.menu-h - root.anchor-h) / 1px) >= Math.abs((root.menu-width - root.anchor-w) / 1px);
+    property <float> along-x: root.tall ? root.cross : root.lead;
+    property <float> along-y: root.tall ? root.lead : root.cross;
+    // на вылете меню выше своего места (у верхнего края окна — сколько есть)
+    property <length> lift: Math.min(Motion.morph-lift, root.menu-y - 8px);
+    property <length> glass-w: Math.max(2px, root.mix(root.anchor-w, root.menu-width, root.along-x));
+    property <length> glass-h: Math.max(2px, root.mix(root.anchor-h, root.menu-h, root.along-y));
+    property <length> mid-x: root.mix(root.anchor-x + root.anchor-w / 2, root.menu-x + root.menu-width / 2, root.along-x);
+    property <length> mid-y: root.mix(root.anchor-y + root.anchor-h / 2 + root.throw, root.menu-y + root.menu-h / 2, root.along-y)
+        - root.lift * (Math.clamp(root.lead, 0, 1) - Math.min(root.drop, Math.clamp(root.lead, 0, 1)));
+    // пока растёт — круглая «капля», свои углы меню получает, когда садится
+    property <length> half: Math.min(root.glass-w, root.glass-h) / 2;
+    property <length> rad: Math.min(root.half, root.mix(root.half, Layout.radius-m, root.smooth(0.3, 1, root.calm)));
+
+    // Содержимое того же размера, что и стекло: по сторонам — не дальше 6 % от ровного масштаба (иначе видно, что
+    // текст растянут), и ещё меньше, пока углы стекла круглые, — чтобы список целиком лежал внутри (fit).
+    property <float> fx: root.glass-w / root.menu-width;
+    property <float> fy: root.glass-h / root.menu-h;
+    property <float> even: Math.sqrt(root.fx * root.fy);
+    property <float> zoom-x: root.even * Math.clamp(root.fx / root.even, 0.943, 1.06);
+    property <float> zoom-y: root.even * Math.clamp(root.fy / root.even, 0.943, 1.06);
+    property <float> box-w: (root.menu-width - 8px) / 2px * root.zoom-x;
+    property <float> box-h: (root.menu-h - 8px) / 2px * root.zoom-y;
+    property <float> cut-x: (root.glass-w / 2 - root.rad) / 1px;
+    property <float> cut-y: (root.glass-h / 2 - root.rad) / 1px;
+    property <float> box-2: root.box-w * root.box-w + root.box-h * root.box-h;
+    property <float> dot: root.cut-x * root.box-w + root.cut-y * root.box-h;
+    property <float> fit: Math.clamp((root.dot + Math.sqrt(Math.max(0, root.dot * root.dot
+        - root.box-2 * (root.cut-x * root.cut-x + root.cut-y * root.cut-y - (root.rad / 1px) * (root.rad / 1px))))) / root.box-2, 0.2, 1);
+    out property <float> kx: root.zoom-x * root.fit;
+    out property <float> ky: root.zoom-y * root.fit;
+    out property <float> ks: Math.min(root.kx, root.ky);
+    out property <length> inner-w: (root.menu-width - 8px) * root.kx;
+    out property <length> inner-h: (root.menu-h - 8px) * root.ky;
+    // при закрытии пункты гаснут первыми, не дожидаясь стекла
+    property <float> list-on: root.leaving ? 0 : 1;
+    animate list-on { duration: Motion.morph-list-out; easing: ease-out-quad; }
+
+    surface := Rectangle {
+        x: root.mid-x - self.width / 2;
+        y: root.mid-y - self.height / 2;
+        width: root.glass-w;
+        height: root.glass-h;
+        border-top-left-radius: root.rad;
+        border-top-right-radius: root.rad;
+        border-bottom-left-radius: root.rad;
+        border-bottom-right-radius: root.rad;
+        // стекло сменяет кнопку, когда бросок дошёл до низа; при закрытии растворяется уже на кнопке
+        // (на software без анимации прозрачности контейнера со стеклом)
+        opacity: root.open ? 1 : 0;
+        animate opacity {
+            delay: Motion.gpu ? (root.leaving ? Motion.morph-out-delay : Motion.morph-delay) : 0ms;
+            duration: Motion.gpu ? (root.leaving ? Motion.morph-out-fade : Motion.morph-in-fade) : 0ms;
+            easing: root.leaving ? ease-in-quad : ease-out-quad;
+        }
+        clip: true;
+        background: transparent;
+        border-width: 1px;
+        border-color: Palette.hairline;
+        // всплывающее меню: мягкая тень только для отделения от содержимого (функция, не украшение);
+        // на время анимации выключена
+        drop-shadow-blur: root.settling ? 0px : 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000026;
+        // «матовое стекло»: снимок окна держится на месте сам (по своей позиции в окне), форма его открывает
+        Glass {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: Math.max(0px, root.rad - 1px);
+        }
+        // пункты масштабируются вместе со стеклом от его середины: место, ширина строки и шрифт
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: root.inner-w;
+            height: root.inner-h;
+            opacity: root.smooth(0, 0.75, root.calm) * root.list-on;
+            @children
+        }
+    }
+}
+
+// Меню из строк на движении MorphBox.
+export component MenuMorph inherits MorphBox {
+    in property <[string]> items;
+    // обложки пунктов (см. ChoiceMenu.icons): у пункта i < icons.length — слева Cover 28 px
+    in property <[image]> icons;
+    in property <int> current: -1;
+    in property <bool> interactive: true;
+    callback choose(int);
+    menu-h: root.items.length * 36px + 8px;
+
+    for item[i] in root.items : Rectangle {
+        x: 0px;
+        y: i * 36px * root.ky;
+        width: root.inner-w;
+        height: 36px * root.ky;
+        border-radius: Layout.radius-s * root.ks;
+        background: ta.has-hover ? Palette.glass-hover : transparent;
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
+        accessible-role: button;
+        accessible-label: root.interactive ? item : "";
+        accessible-action-default => { root.choose(i); }
+        // обложка 28 px со скруглением 6 px; пустая картинка — заглушка с нотой (как у Cover)
+        if i < root.icons.length : Cover {
+            x: Layout.space-sm * root.kx;
+            y: (parent.height - self.height) / 2;
+            width: 28px * root.ks;
+            height: 28px * root.ks;
+            radius: 6px * root.ks;
+            icon-size: 14px * root.ks;
+            source: root.icons[i];
+            has-image: root.icons[i].width > 0;
+        }
+        Text {
+            // текст пунктов с обложкой и без (например «Вся очередь») стоит на одной колонке
+            // На видеокарте меняется масштаб, а не кегль: каждый новый кегль — заново разложенный текст и новые
+            // буквы в памяти видеокарты, которая их не освобождает.
+            property <float> k: Motion.gpu ? root.ks : 1;
+            x: Layout.space-sm * root.kx + (root.icons.length > 0 ? 38px * root.ks : 0px);
+            width: Motion.gpu
+                ? root.menu-width - 8px - 2 * Layout.space-sm - (root.icons.length > 0 ? 38px : 0px)
+                : parent.width - (Layout.space-sm * root.kx + (root.icons.length > 0 ? 38px * root.ks : 0px)) - Layout.space-sm * root.kx;
+            height: Motion.gpu ? 36px : parent.height;
+            y: (parent.height - self.height) / 2;
+            transform-scale: self.k;
+            transform-origin: { x: 0px, y: self.height / 2 };
+            text: item;
+            color: i == root.current ? Palette.accent : Palette.text;
+            font-size: Motion.gpu ? Type.body : Type.body * root.ks;
+            font-weight: i == root.current ? Type.semibold : Type.regular;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        ta := TouchArea {
+            enabled: root.interactive;
+            mouse-cursor: pointer;
+            clicked => { root.choose(i); }
+        }
+    }
+}
+
+// Список вариантов во всплывающем окне 36 px на пункт (устройство вывода, скорость, таймер сна).
+// Текущий вариант выделен цветом акцента.
+// Движение — MenuMorph.
+export component ChoiceMenu inherits PopupWindow {
+    in property <[string]> items;
+    // обложки пунктов (меню «Очередь»): у пункта i < icons.length слева квадратная обложка
+    // (пустая картинка — заглушка); пункты дальше — без обложки. Пусто — обычное меню без обложек.
+    in property <[image]> icons;
+    in property <int> current: -1;
+    in property <length> menu-width: 220px;
+    // Всплывающее окно растянуто на всё окно программы (прозрачный слой): так щелчок мимо меню и Esc ловит
+    // само меню и успевает свернуться в кнопку (сам Slint закрыл бы окно мгновенно).
+    // host-x/y — absolute-position элемента, где объявлено меню (на месте объявления: parent/root.absolute-position).
+    in property <length> host-x: 0px;
+    in property <length> host-y: 0px;
+    // Кнопка, которая открыла меню (координаты окна). Меню встаёт поверх неё, серединой на её середину;
+    // у края окна сдвигается, чтобы поместиться.
+    in property <length> anchor-x: 0px;
+    in property <length> anchor-y: 0px;
+    in property <length> anchor-w: 0px;
+    in property <length> anchor-h: 0px;
+    callback picked(int);
+    // меню начало закрываться (выбор, щелчок мимо, Esc)
+    callback dismissed();
+    x: -root.host-x;
+    y: -root.host-y;
+    width: Ambient.win-w;
+    height: Ambient.win-h;
+    // закрывает только само меню (dismiss → close-timer), чтобы успеть свернуться
+    close-policy: no-auto-close;
+
+    // shown — через кадр: значение из init приходит без анимации, и меню попало бы в снимок для «стекла»
+    property <bool> shown: false;
+    // закрывается: форма сворачивается в кнопку, потом окно закрывает таймер
+    property <bool> leaving: false;
+    // первые 300 мс щелчок не считается: второй щелчок двойного нажатия по кнопке попал бы в пункт
+    property <bool> ready: false;
+    Timer {
+        interval: 300ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.ready = true;
+        }
+    }
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            MenuThrow.shift = 0px;
+            MenuThrow.away = false;
+            MenuThrow.active = !Motion.reduced;
+            root.shown = true;
+        }
+    }
+    close-timer := Timer {
+        interval: Motion.morph-done;
+        running: false;
+        triggered => {
+            self.running = false;
+            MenuThrow.away = false;
+            root.close();
+        }
+    }
+    function dismiss() {
+        if (root.leaving) {
+            return;
+        }
+        root.dismissed();
+        MenuThrow.active = false;
+        if (Motion.reduced) {
+            root.close();
+        } else {
+            root.leaving = true;
+            close-timer.running = true;
+        }
+    }
+    function choose(i: int) {
+        if (root.leaving || !root.ready) {
+            return;
+        }
+        root.picked(i);
+        root.dismiss();
+    }
+
+    // щелчок мимо меню (любой кнопкой мыши) — свернуть в кнопку
+    TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.dismiss();
+            }
+        }
+    }
+    keys := KeyFocus {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.dismiss();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    morph := MenuMorph {
+        width: root.width;
+        height: root.height;
+        items: root.items;
+        icons: root.icons;
+        current: root.current;
+        menu-width: root.menu-width;
+        anchor-x: root.anchor-x;
+        anchor-y: root.anchor-y;
+        anchor-w: root.anchor-w;
+        anchor-h: root.anchor-h;
+        shown: root.shown;
+        leaving: root.leaving;
+        choose(i) => { root.choose(i); }
+        changed throw => { MenuThrow.shift = self.throw; }
+        changed away => { MenuThrow.away = self.away; }
+    }
+}
+
+// Кадр меню выбора: размеры в px, отсчёт — от верха поля в сторону списка (src/select_motion.rs).
+export struct SelectFrame {
+    // контур поля, перемычки и списка одним телом (команды SVG)
+    outline: string,
+    sag: float,
+    near: float,
+    far: float,
+    width: float,
+    radius: float,
+    // 0 — список ещё часть поля, 1 — самостоятельная карточка
+    card: float,
+    open: float,
+    // секунды с начала появления пунктов
+    reveal: float,
+}
+
+// Движение меню выбора (SelectMenu). Своё, с Motion и ChoiceMenu не связано: своя скорость, своя механика.
+export global SelectMotion {
+    // Quick: открытие в 2,12 раза быстрее, закрытие в 1,12 (Liquid Glass UI, QUICK.stretch)
+    in property <bool> quick: false;
+    out property <float> in-pace: quick ? 2.12 : 1;
+    // закрытие — открытие задом наперёд, в 26/11 раза быстрее
+    out property <float> out-pace: 2.36 * (quick ? 1.12 : 1);
+    out property <length> gap: 12px;
+    // запас контура вокруг поля и списка (PAD в select_motion.rs)
+    out property <length> pad: 8px;
+    // считает Rust: длина открытия, с какого места играть закрытие (мс) и кадр в момент времени (мс);
+    // размеры — поле w×h и высота списка, px
+    pure callback length(float, float, float, int) -> float;
+    pure callback rest(float, float, float, int) -> float;
+    pure callback frame(float, float, float, float, int, bool) -> SelectFrame;
+}
+
+// Подложка всплывающего меню (меню «⋯» и контекстные). Два слоя: пустая подложка (рамка, тень, стекло) растёт,
+// пункты фиксированного размера стоят внутри окна-обрезки, которое повторяет подложку.
+// Тело вырастает из пилюли размером с кнопку у угла с кнопкой (anchor-right — кнопка справа), ширина
+// и высота — на своих пружинах с перелётом, скругление — от пилюли к карточке; пункты «приближаются» от угла (DotsMotion).
+// shown ставит хозяин через кадр после открытия (значение из init пришло бы без анимации).
+export component PopMenuBox inherits Rectangle {
+    in property <bool> shown: false;
+    // меню над кнопкой: растёт снизу вверх
+    in property <bool> from-bottom: false;
+    // кнопка у правого края меню (меню «⋯»); false — меню открыто у курсора, растёт от левого угла
+    in property <bool> anchor-right: true;
+    // сворачиваться обратно в пилюлю с анимацией: для показа на странице (настройки); всплывающее окно
+    // Slint закрывает сразу. Пилюля видна и до показа — прячет её хозяин.
+    in property <bool> fold: false;
+    property <bool> folding: root.fold && !root.shown;
+    property <length> radius: (root.shown ? Layout.radius-m : DotsMotion.pill / 2);
+    // Под visible: false анимированные свойства не считаются, и первый расчёт дал бы сразу конечный вид.
+    // Наблюдатель держит их посчитанными.
+    property <float> watched: !root.fold ? 0 : (bg.width + bg.height + bg.border-radius + content.x + content.y) / 1px + content.opacity;
+    changed watched => { }
+    bg := Rectangle {
+        width: root.shown ? root.width : DotsMotion.pill;
+        height: root.shown ? root.height : (DotsMotion.pill);
+        x: root.anchor-right ? root.width - self.width : 0px;
+        y: root.from-bottom ? root.height - self.height : 0px;
+        animate width {
+            duration: root.shown ? DotsMotion.across : (root.folding ? DotsMotion.fold : 0ms);
+            easing: spring(0.28);
+        }
+        animate height {
+            duration: root.shown ? (DotsMotion.reach) : (root.folding ? DotsMotion.fold : 0ms);
+            easing: spring(0.3);
+        }
+        border-radius: root.radius;
+        animate border-radius {
+            duration: root.shown ? DotsMotion.round : (root.folding ? DotsMotion.fold : 0ms);
+            easing: ease-out-quad;
+        }
+        opacity: root.shown || root.fold ? 1 : 0;
+        // на software без анимации прозрачности контейнера со стеклом
+        animate opacity { duration: (Motion.gpu && root.shown) ? (DotsMotion.fade) : 0ms; easing: ease-out-quad; }
+        background: transparent;
+        border-width: 1px;
+        border-color: Glassy.lens-rim.with-alpha(Glassy.lens-rim-alpha);
+        // «матовое стекло»: размытый снимок окна под вуалью (внутри рамки 1 px)
+        Glass {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: Math.max(0px, root.radius - 1px);
+        }
+    }
+    // окно-обрезка повторяет текущую рамку подложки, пункты внутри стоят на месте
+    Rectangle {
+        clip: true;
+        x: bg.x;
+        y: bg.y;
+        width: bg.width;
+        height: bg.height;
+        Rectangle {
+            x: -parent.x;
+            y: -parent.y;
+            width: root.width;
+            height: root.height;
+            content := Rectangle {
+                width: root.width;
+                height: root.height;
+                opacity: root.folding ? 0 : 1;
+                animate opacity { duration: root.fold ? DotsMotion.fade : 0ms; easing: ease-out-quad; }
+                // пункты «приближаются» от угла с кнопкой
+                x: !root.shown ? (root.anchor-right ? 10px : -10px) : 0px;
+                y: root.shown ? 0px : (root.from-bottom ? 1 : -1) * Motion.pop-shift * 1.6;
+                animate x, y {
+                    delay: root.shown ? (DotsMotion.content-delay) : 0ms;
+                    duration: root.shown ? (DotsMotion.content) : 0ms;
+                    easing: spring(0);
+                }
+                @children
+            }
+        }
+    }
+}
+
+// Окно «Настройки» в Liquid Glass (ModalOverlay, ooze): карточка вытекает из верхнего края окна тем же движением,
+// что и меню выбора, — «поле» спрятано над краем (field-h), зазор от края до карточки — её отступ сверху.
+// Своя скорость: настройка «Скорость появления настроек», по умолчанию Quick.
+export global SheetMotion {
+    in property <bool> quick: true;
+    out property <float> in-pace: quick ? 2.12 : 1;
+    out property <float> out-pace: 2.36 * (quick ? 1.12 : 1);
+    out property <length> field-h: 36px;
+    // поле стоит выше края окна ещё на field-lift: в начале оно проседает к карточке (до 7 px) и иначе
+    // выглядывало бы в окно полоской; видна только перемычка
+    out property <length> field-lift: 10px;
+    out property <length> field-top: -(field-h + field-lift);
+    // запас контура вокруг тела (PAD в select_motion.rs)
+    out property <length> field-pad: 8px;
+    // считает Rust (select_motion.rs): длина открытия, с какого места играть закрытие (мс), кадр (мс);
+    // размеры — ширина карточки, высота «поля», высота карточки и зазор от края окна, px
+    pure callback length(float, float, float, float) -> float;
+    pure callback rest(float, float, float, float) -> float;
+    pure callback frame(float, float, float, float, float) -> SelectFrame;
+}
+
+// Подпись и стрелка поля выбора: одинаковые в самом поле и в SelectMorph.
+export component SelectLabel inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: Layout.space-sm;
+    padding-right: Layout.space-xs;
+    spacing: Layout.space-xs;
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: Palette.text;
+        font-size: Type.body;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Icon {
+        size: 16px;
+        source: Icons.chevron-down;
+    }
+}
+
+// Движение и вид меню выбора: список вытекает из поля на перемычке, она рвётся, пункты приходят один за другим.
+// Select из Liquid Glass UI, https://github.com/bilalgursen/liquid-glass (MIT). Само ничего не открывает: shown и
+// leaving ставит хозяин — SelectMenu или превью в настройках; перед leaving он зовёт prepare-leave().
+// Пока shown, поле рисует этот компонент, своё поле хозяин прячет.
+export component SelectMorph inherits Rectangle {
+    in property <[string]> items;
+    in property <int> current: -1;
+    // подпись поля
+    in property <string> text;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <length> anchor-w;
+    in property <length> anchor-h;
+    in property <bool> up: false;
+    in property <bool> shown: false;
+    in property <bool> leaving: false;
+    in property <bool> glass: true;
+    in property <bool> interactive: true;
+    out property <length> panel-h: root.items.length * 36px + 8px;
+    // сколько займёт закрытие с текущего места
+    out property <duration> back: 0ms;
+    callback choose(int);
+
+    property <float> w: root.anchor-w / 1px;
+    property <float> h: root.anchor-h / 1px;
+    property <float> ph: root.panel-h / 1px;
+    property <float> full: SelectMotion.length(root.w, root.h, root.ph, root.items.length);
+    property <float> rest: SelectMotion.rest(root.w, root.h, root.ph, root.items.length);
+    // часы открытия, мс
+    property <float> clock: root.shown ? root.full : 0;
+    animate clock {
+        duration: root.shown && !Motion.reduced ? root.full * 1ms / SelectMotion.in-pace : 0ms;
+        easing: linear;
+    }
+    // Наблюдатель нужен самой анимации: пока меню ни разу не показано, часы никто не читает, Slint их не считает,
+    // и первый расчёт сразу дал бы конец — первое открытие шло бы без движения.
+    property <float> watched;
+    changed clock => { root.watched = root.clock; }
+    // часы закрытия: до него повторяют clock (не дальше rest — там уже нечего отматывать), потом идут к нулю
+    property <float> rewind: root.leaving ? 0 : Math.min(root.clock, root.rest);
+    animate rewind { duration: root.leaving ? root.back : 0ms; easing: linear; }
+    public function prepare-leave() {
+        root.back = Motion.reduced ? 0ms : root.rewind * 1ms / SelectMotion.out-pace;
+    }
+    property <SelectFrame> f: SelectMotion.frame(root.leaving ? root.rewind : root.clock, root.w, root.h, root.ph, root.items.length, root.up);
+    property <length> total: root.anchor-h + SelectMotion.gap + root.panel-h;
+
+    // пункты при закрытии гаснут первыми
+    property <float> list-on: root.leaving ? 0 : 1;
+    animate list-on { duration: root.leaving && !Motion.reduced ? 70ms : 0ms; }
+    // меню ещё вытекает, раскрывает пункты или закрывается: на это время размытая тень выключена
+    property <bool> settling: !root.shown || root.leaving || root.clock < root.full;
+
+    // мягкая тень списка (функция: отделяет от содержимого)
+    if root.shown : Rectangle {
+        x: panel.x;
+        y: panel.y;
+        width: panel.width;
+        height: panel.height;
+        border-radius: root.f.radius * 1px;
+        background: Palette.surface;
+        drop-shadow-blur: root.settling ? 0px : 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #000000.with-alpha(0.15 * Math.clamp((root.f.far - root.h) / 48, 0, 1));
+    }
+    // поле, перемычка и список — одно тело
+    if root.shown : Path {
+        x: root.anchor-x - SelectMotion.pad;
+        y: (root.up ? root.anchor-y + root.anchor-h - root.total : root.anchor-y) - SelectMotion.pad;
+        width: root.anchor-w + 2 * SelectMotion.pad;
+        height: root.total + 2 * SelectMotion.pad;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        commands: root.f.outline;
+        // поле полупрозрачное; вытекая, стекло становится плотным, иначе сквозь список читался бы текст под ним
+        // под живым стеклом заливка едва заметна: оно размывает то, что уже на экране, вместе с ней
+        fill: Palette.surface.with-alpha(Glassy.live ? 0.2 : 0.55 + 0.45 * Math.clamp(root.f.open * 4, 0, 1));
+        stroke: Palette.hairline;
+        stroke-width: 1px;
+    }
+    // подпись и стрелка поля — проседают вместе с ним
+    if root.shown : Rectangle {
+        x: root.anchor-x;
+        y: root.anchor-y + (root.up ? -1 : 1) * root.f.sag * 1px;
+        width: root.anchor-w;
+        height: root.anchor-h;
+        SelectLabel { text: root.text; }
+    }
+    panel := Rectangle {
+        width: root.f.width * 1px;
+        height: (root.f.far - root.f.near) * 1px;
+        x: root.anchor-x + (root.anchor-w - self.width) / 2;
+        y: root.up ? root.anchor-y + root.anchor-h - root.f.far * 1px : root.anchor-y + root.f.near * 1px;
+        visible: root.shown;
+        // «матовое стекло» списка проступает, когда перемычка отпускает
+        if (Glassy.live || root.f.card > 0) : Rectangle {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            opacity: Glassy.live ? 1 : root.f.card;
+            Glass {
+                border-radius: Math.max(0px, root.f.radius * 1px - 1px);
+            }
+        }
+    }
+    // пункты стоят на своих местах сразу и по очереди поднимаются на 6 px, проявляясь
+    if root.shown : Rectangle {
+        x: root.anchor-x + 4px;
+        y: (root.up ? root.anchor-y - SelectMotion.gap - root.panel-h : root.anchor-y + root.anchor-h + SelectMotion.gap) + 4px;
+        width: root.anchor-w - 8px;
+        height: root.panel-h - 8px;
+        for item[i] in root.items : Rectangle {
+            property <float> came: Math.clamp((root.f.reveal - Math.min(i, 7) * 0.06) / 0.22, 0, 1);
+            x: 0px;
+            y: i * 36px + (1 - self.came) * 6px;
+            width: parent.width;
+            height: 36px;
+            opacity: self.came * root.list-on;
+            border-radius: Layout.radius-s;
+            background: ta.has-hover ? Palette.glass-hover : transparent;
+            animate background { duration: Motion.hover; easing: ease-out-quad; }
+            accessible-role: button;
+            accessible-label: root.interactive ? item : "";
+            accessible-action-default => { root.choose(i); }
+            Text {
+                x: Layout.space-sm;
+                width: parent.width - 2 * Layout.space-sm;
+                height: parent.height;
+                text: item;
+                color: i == root.current ? Palette.accent : Palette.text;
+                font-size: Type.body;
+                font-weight: i == root.current ? Type.semibold : Type.regular;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            ta := TouchArea {
+                enabled: root.interactive;
+                mouse-cursor: pointer;
+                clicked => { root.choose(i); }
+            }
+        }
+    }
+}
+
+// Меню выбора: всплывающий список под полем (над ним, если снизу нет места). Движение — SelectMorph.
+// Окно растянуто на всё окно программы, закрывается само — как у ChoiceMenu.
+export component SelectMenu inherits PopupWindow {
+    in property <[string]> items;
+    in property <int> current: -1;
+    in property <string> text;
+    // absolute-position элемента, где объявлено меню
+    in property <length> host-x: 0px;
+    in property <length> host-y: 0px;
+    // поле в координатах окна
+    in property <length> anchor-x: 0px;
+    in property <length> anchor-y: 0px;
+    in property <length> anchor-w: 0px;
+    in property <length> anchor-h: 0px;
+    callback picked(int);
+    // меню рисует поле само (true) — хозяин прячет своё
+    callback takes-field(bool);
+    x: -root.host-x;
+    y: -root.host-y;
+    width: Ambient.win-w;
+    height: Ambient.win-h;
+    close-policy: no-auto-close;
+
+    property <bool> shown: false;
+    property <bool> leaving: false;
+    // первые 300 мс щелчок по пункту не считается: второй щелчок двойного нажатия по полю
+    property <bool> ready: false;
+    Timer {
+        interval: 300ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.ready = true;
+        }
+    }
+    // через кадр: меню не должно попасть в снимок для собственного «стекла»
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.shown = true;
+            root.takes-field(true);
+        }
+    }
+    close-timer := Timer {
+        interval: morph.back + 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.takes-field(false);
+            root.close();
+        }
+    }
+    function dismiss() {
+        if (root.leaving) {
+            return;
+        }
+        morph.prepare-leave();
+        root.leaving = true;
+        close-timer.running = true;
+    }
+
+    TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.dismiss();
+            }
+        }
+    }
+    keys := KeyFocus {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.dismiss();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    morph := SelectMorph {
+        width: root.width;
+        height: root.height;
+        items: root.items;
+        current: root.current;
+        text: root.text;
+        anchor-x: root.anchor-x;
+        anchor-y: root.anchor-y;
+        anchor-w: root.anchor-w;
+        anchor-h: root.anchor-h;
+        up: root.anchor-y + root.anchor-h + SelectMotion.gap + self.panel-h > root.height - 8px
+            && root.anchor-y - SelectMotion.gap - self.panel-h > 8px;
+        shown: root.shown;
+        leaving: root.leaving;
+        choose(i) => {
+            if (!root.leaving && root.ready) {
+                root.picked(i);
+                root.dismiss();
+            }
+        }
+    }
+}

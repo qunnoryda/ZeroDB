@@ -135,7 +135,11 @@ pub fn same_dir(a: &Path, b: &Path) -> bool {
 pub fn should_close(exe: &Path, install_dir: &Path) -> bool {
     let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let ours = [EXE_NAME, ADAPTER_EXE, YTDLP_EXE, DENO_EXE].iter().any(|n| n.eq_ignore_ascii_case(name));
-    ours && exe.parent().is_some_and(|p| same_dir(p, install_dir) || same_dir(p, &adapter_dir(install_dir)))
+    let adapter = adapter_dir(install_dir);
+    // yt-dlp лежит в своей папке: `adapters\ytdlp\yt-dlp-<версия>`
+    ours && exe.parent().is_some_and(|p| {
+        same_dir(p, install_dir) || same_dir(p, &adapter) || p.parent().is_some_and(|pp| same_dir(pp, &adapter))
+    })
 }
 
 #[cfg(test)]
@@ -147,6 +151,8 @@ mod tests {
         let dir = Path::new(r"C:\Users\u\AppData\Local\Programs\Phonotheque");
         assert!(should_close(&dir.join("PHONOTHEQUE.EXE"), dir));
         assert!(should_close(&adapter_dir(dir).join(YTDLP_EXE), dir));
+        assert!(should_close(&adapter_dir(dir).join("yt-dlp-2026.12.12").join(YTDLP_EXE), dir));
+        assert!(!should_close(&dir.join("other").join(YTDLP_EXE), dir));
         assert!(!should_close(&dir.join(UNINSTALLER_NAME), dir));
         assert!(!should_close(Path::new(r"D:\dev\zerodb\target\release\phonotheque.exe"), dir));
     }

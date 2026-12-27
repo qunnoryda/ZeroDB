@@ -2,29 +2,49 @@
 // ИНТЕРФЕЙС С RUST (структуры, свойства и колбэки AppWindow) — контракт: не переименовывать,
 // не удалять и не менять типы. Вёрстка внутри — свободная.
 
-import "../assets/fonts/Inter.ttf";
-import { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, TransferRowData, PlaylistTileData, PlaylistTrackData, MatchRowData, MatchOptionData, AdapterData, AccountData, ServiceChipData, EqBandData, ProblemRowData, StatsDayData, StatsTrackData, StatsArtistData, SidebarItemData } from "types.slint";
-import { StatsScreen } from "stats.slint";
-import { Palette, Layout, Motion, CoverSync, Type, Frost, Ambient, Chrome } from "theme.slint";
-import { ListView } from "std-widgets.slint";
-import { Sidebar, TransportBar, QueuePanel, MiniPlayer } from "shell.slint";
-import { TracksScreen, FavoritesScreen, HistoryScreen, AlbumsScreen, AlbumScreen, ArtistsScreen, ArtistScreen, SearchScreen, SettingsScreen, EmptyLibrary, NowPlayingScreen, NowPanel } from "screens.slint";
-import { AddToPlaylistPopup, PlaylistsScreen, PlaylistScreen, ImportWizard, ImportReportScreen, ServiceImportDialog, ImportServiceData, CollectionData } from "playlists.slint";
-import { IconButton, WheelForward, Scroll, Button, LibraryActions, LyricsActions, PinActions, PageBg } from "components.slint";
-import { TagEditorDialog, DropDialog, ProblemsScreen, LyricsPasteDialog, FavoritesOfferDialog } from "tools.slint";
+import { ModalOverlay } from "account.slint";
+import { DevicesPanel, PlayingElsewhere } from "devices.slint";
+import { Rooms } from "room.slint";
+import { AlbumScreen } from "album.slint";
+import { ArtistScreen } from "artist.slint";
+import { Button, Glass, Icon, IconButton, LibraryActions, LyricsActions, MenuThrow, OtherDevice, PageBg, PinActions, Scroll, WheelForward } from "base.slint";
+import { GlassTopBar, WindowButtons } from "glass.slint";
 import { HomeScreen, HomeSummaryData } from "home.slint";
 import { Icons } from "icons.slint";
-import { ModalOverlay, AccountPanel } from "account.slint";
+import { CollectionData, ImportReportScreen, ImportServiceData, ImportWizard, ServiceImportDialog } from "import.slint";
+import { AlbumsScreen, ArtistsScreen, EmptyLibrary, FavoritesScreen, TracksScreen } from "library.slint";
+import { HistoryFilter, HistoryScreen } from "history.slint";
+import { ProfileInfo, ProfileScreen } from "profile.slint";
+import { MixActions, MixCardData, MixScreen, MixSliceData } from "mix.slint";
+import { WaveActions, WaveCoverData, WavePanel, WavePoint } from "wave.slint";
+import { NowPlayingScreen } from "now.slint";
 import { Onboarding } from "onboarding.slint";
-import { SmartScreen, SmartEditorDialog, SmartActions, SmartRowData, SmartRuleData } from "smart.slint";
+import { PlaylistsScreen } from "pl_grid.slint";
+import { AddToPlaylistPopup, PlaylistScreen } from "playlist.slint";
+import { SelectMotion, SheetMotion } from "popups.slint";
+import { SearchScreen } from "search.slint";
+import { SearchNav } from "search_field.slint";
+import { SettingsScreen } from "settings.slint";
+import { MiniPlayer, QueuePanel, TransportBar } from "shell.slint";
+import { SmartActions, SmartEditorDialog, SmartRowData, SmartRuleData, SmartScreen } from "smart.slint";
+import { StatsScreen } from "stats.slint";
+import { Ambient, CoverSync, Dock, DotsMotion, Glassy, Layout, Motion, Palette, Type } from "theme.slint";
+import { DropDialog, FavoritesOfferDialog, LyricsPasteDialog, ProblemsScreen, TagEditorDialog } from "tools.slint";
+import { AccountData, AdapterData, AlbumData, ArtistData, DeviceData, EqBandData, HistoryDayData, HistoryRowData, MatchOptionData, MatchRowData, PlaylistTileData, PlaylistTrackData, ProblemRowData, ProfileArtistData, ProfileDayData, ProfileTrackData, QueueRowData, SearchItemData, RoomMemberData, ServiceChipData, StatsArtistData, StatsDayData, StatsTrackData, TrackRowData, TransferRowData } from "types.slint";
+import "../assets/fonts/Inter.ttf";
+import { ListView } from "std-widgets.slint";
 
 // Структуры TrackRowData, AlbumData, QueueRowData объявлены в types.slint (без изменений) и реэкспортируются.
 export { TrackRowData, AlbumData, QueueRowData, HistoryRowData, ArtistData, SearchItemData, TransferRowData, CoverSync }
 export { TrayPlayer } from "tray.slint";
-export { LibraryActions, LyricsActions, PinActions, SidebarItemData, ProblemRowData, StatsDayData, StatsTrackData, StatsArtistData, HomeSummaryData }
+export { LibraryActions, LyricsActions, PinActions, ProblemRowData, StatsDayData, StatsTrackData, StatsArtistData, HomeSummaryData }
 export { SmartActions, SmartRowData, SmartRuleData }
-export { SearchHistory } from "components.slint";
-export { Frost, Ambient }
+export { MixActions, MixCardData, MixSliceData }
+export { WaveActions, WaveCoverData, WavePoint }
+export { SelectMotion, SheetMotion, SelectFrame } from "popups.slint";
+export { SearchHistory } from "search_field.slint";
+export { HistoryFilter, HistoryDayData, ProfileInfo, ProfileArtistData, ProfileDayData, ProfileTrackData }
+export { Ambient, Motion, OtherDevice, Rooms }
 
 export component AppWindow inherits Window {
     title: "ZeroDB";
@@ -34,6 +54,9 @@ export component AppWindow inherits Window {
     min-width: 360px;
     min-height: root.mini-mode ? 160px : 480px;
     always-on-top: root.mini-mode && root.mini-on-top;
+    // рамки Windows нет, окно тянут за верхнюю панель и за края; мини-плеер — всегда с рамкой
+    no-frame: !root.mini-mode;
+    resize-border-width: root.window-maximized || root.window-fullscreen ? 0px : 5px;
 
     // ---------- Мини-плеер: размер окна меняет Rust (enter-mini / exit-mini)
     in-out property <bool> mini-mode: false;
@@ -46,27 +69,68 @@ export component AppWindow inherits Window {
     // ---------- Навигация и тема
     // 0 Треки, 1 Альбомы, 2 Альбом (детали), 3 Поиск, 4 Настройки, 5 Сейчас играет (полноэкранный),
     // 6 Избранное, 7 История, 8 Исполнители, 9 Исполнитель (детали),
-    // 10 Плейлисты, 11 Плейлист (детали), 12 Отчёт импорта
+    // 10 Плейлисты, 11 Плейлист (детали), 12 Отчёт импорта, 13 Главная, 14 Проверка фонотеки, 15 Статистика,
+    // 16 Умный плейлист, 17 Микс (с «Главной»)
     // куда вернуться со страницы исполнителя и из альбома (кнопка «назад»)
     property <int> artist-return-page: 8;
     property <int> album-return-page: 1;
     in-out property <int> page: 13;   // 13 — «Главная» (стартовая)
     // откуда пришли на экран поиска (кнопка «Назад»)
     property <int> search-return-page: 13;
+    // откуда открыли плейлист (кнопка «Назад»: в «Плейлисты», на «Главную», в поиск…)
+    property <int> playlist-return-page: 10;
+    property <int> last-page: 13;
+    callback page-changed(int);
+    // Экраны вкладок «Главная», «Избранное», «Плейлисты» создаются при первом заходе и дальше живут
+    // скрытыми: при быстром переключении вкладок кадр не тратится на постройку экрана заново
+    // (на видеокарте это ещё и загрузка картинок в текстуры) — линза вкладок едет без рывков.
+    property <bool> seen-home: false;
+    property <bool> seen-favorites: false;
+    property <bool> seen-playlists: false;
     changed page => {
+        if (root.page == 13) {
+            // «Главная» уже создана: её init не сработает — итоги и релизы просим заново сами
+            if (root.seen-home) {
+                root.home-opened();
+            }
+            root.seen-home = true;
+        }
+        if (root.page == 6) {
+            root.seen-favorites = true;
+        }
+        if (root.page == 10) {
+            root.seen-playlists = true;
+        }
+        if (root.page == 11 && root.last-page != 11 && root.last-page != 12 && root.last-page != 5 && root.last-page != 4) {
+            root.playlist-return-page = root.last-page;
+        }
+        root.last-page = root.page;
+        root.page-changed(root.page);
         if (root.page != 3) {
             root.search-return-page = root.page;
         }
         if (root.page == 15) {
             root.stats-opened();
         }
+        // ушли с экрана поиска: поле в верхней панели осталось, но пробел и буквы — снова клавиши программы
+        if (root.bar-search && root.page != 3) {
+            key-scope.focus();
+        }
         // Переход между экранами: новый экран мгновенно ставится ниже и прозрачным, затем выезжает.
-        root.page-entering = true;
-        Motion.entering = true;
-        Ambient.fading = true;
-        page-enter-timer.running = true;
-        page-fade-timer.running = false;
-        page-fade-timer.running = true;
+        // На «Сейчас играет» не анимируем: экран сам появляется полётом обложки (и не грузит кадры полёта).
+        // Экран въезжает целиком (один слой прозрачности на всю страницу). Лесенку строк и секций
+        // (Motion.entering) не включаем: у каждой строки свой слой прозрачности, десятки слоёв за кадр
+        // давали рывки при быстрой смене экранов — и на процессоре, и на видеокарте.
+        if (root.page != 5) {
+            root.page-entering = true;
+            if (Motion.gpu) {
+                Ambient.fading = true;
+                page-fade-timer.running = false;
+                page-fade-timer.running = true;
+            }
+            page-enter-timer.running = false;
+            page-enter-timer.running = true;
+        }
     }
     // конец проявления экрана с запасом на лесенку шапок: шапки снова рисуют свой кусок обложки
     page-fade-timer := Timer {
@@ -96,9 +160,33 @@ export component AppWindow inherits Window {
     in-out property <int> language-index: 0;
     callback language-changed(int);
     in-out property <bool> queue-open: false;
-    // боковая панель «Сейчас играет» справа (видна при достаточной ширине окна)
-    in-out property <bool> now-panel-open: true;
     in-out property <bool> reduce-motion: false;
+    in-out property <bool> quick-menus: false;
+    // предел частоты кадров анимаций, 30–240 кадров/с (fps.txt в папке данных, см. frame_rate.rs)
+    in-out property <int> frame-rate: 120;
+    callback frame-rate-changed(int);
+    // предел равен частоте основного монитора (monitor-hz, 0 — ещё не известна)
+    in-out property <bool> frame-rate-match: false;
+    callback frame-rate-match-changed(bool);
+    in property <int> monitor-hz: 0;
+    // отрисовка видеокартой (render.txt, см. renderer.rs): выбор, чем рисует этот запуск, откат после сбоя
+    in-out property <bool> render-gpu: false;
+    in property <bool> render-gpu-active: false;
+    in property <bool> render-gpu-failed: false;
+    callback render-gpu-changed(bool);
+    callback render-restart();
+    in-out property <bool> quick-select: false;
+    // Liquid Glass: скорость окна «Настройки» (вытекает из верха, по умолчанию Quick) и меню «⋯»
+    in-out property <bool> quick-sheet: true;
+    in-out property <bool> quick-dots: false;
+    callback quick-sheet-changed(bool);
+    callback quick-dots-changed(bool);
+    // своя верхняя панель: состояние окна и команды ему (src/window_chrome.rs)
+    in property <bool> window-maximized: false;
+    callback window-drag();
+    callback window-minimize();
+    callback window-toggle-maximize();
+    callback window-close();
     // ReplayGain: 0 выкл, 1 по треку, 2 по альбому; преамп в дБ (−12…+12) и его подпись
     in-out property <int> replay-gain-mode: 1;
     in-out property <float> replay-gain-preamp: 0;
@@ -125,6 +213,7 @@ export component AppWindow inherits Window {
     callback lb-disconnect();
     // ----- Аккаунт ZeroDB (облако): пустая почта — вход не выполнен
     in property <string> acc-email;
+    in property <int> acc-provider: -1;    // 0 — Google, 1 — GitHub, 2 — почта, −1 — неизвестно
     in property <bool> acc-busy: false;
     in property <string> acc-status-text;
     in property <bool> acc-error: false;
@@ -146,6 +235,26 @@ export component AppWindow inherits Window {
     callback acc-pick-avatar();
     callback acc-remove-avatar();
     callback acc-set-name(string);
+    // устройства аккаунта в сети; devices-link — состояние связи (DevicesPanel)
+    in property <[DeviceData]> devices;
+    in property <int> devices-link: 0;
+    // панель открыта плашкой «Играет на: …», а не кнопкой в плеере
+    property <bool> devices-from-chip: false;
+    callback devices-move(string);
+    property <bool> devices-open: false;
+    changed devices-open => {
+        if (!root.devices-open) {
+            root.devices-from-chip = false;
+            key-scope.focus();
+        }
+    }
+    // панель «Моей волны» закрылась — клавиши снова у окна
+    property <bool> wave-tune-open: WaveActions.tune-open;
+    changed wave-tune-open => {
+        if (!root.wave-tune-open) {
+            key-scope.focus();
+        }
+    }
     // «Настройки» и «Аккаунт» — плавающие окна поверх приложения
     in-out property <bool> settings-open: false;
     // что сделать после ухода окна «Настройки»: 0 — ничего, 1 — открыть «Аккаунт», 2 — проверка библиотеки
@@ -154,9 +263,6 @@ export component AppWindow inherits Window {
     property <bool> settings-leaving: false;
     // раздел окна «Настройки», который откроется (0 — Аккаунт, 5 — Источники, 8 — О программе)
     in-out property <int> settings-section: 0;
-    in-out property <bool> account-open: false;
-    // окно «Аккаунт» уезжает вниз (закрытие начато); account-open сбрасывается в closed оверлея
-    property <bool> account-leaving: false;
     // первоначальная настройка (onboarding.slint): поверх всего окна, пока не пройдена
     in-out property <bool> onboarding-open: false;
     callback onboarding-finished();
@@ -215,6 +321,7 @@ export component AppWindow inherits Window {
     callback fav-offer-answer(bool);
 
     in-out property <bool> check-updates: true;
+    in-out property <bool> playlist-add-top: false;
     // найденная новая версия (пусто — нет), плашка о ней, ход проверки/загрузки
     in property <string> update-version;
     in property <bool> update-banner: false;
@@ -224,6 +331,7 @@ export component AppWindow inherits Window {
     in property <string> update-status;
     callback discord-presence-changed(bool);
     callback check-updates-changed(bool);
+    callback playlist-add-top-changed(bool);
     callback update-check();
     callback update-install();
     callback update-notes();
@@ -358,22 +466,29 @@ export component AppWindow inherits Window {
     in property <bool> now-has-cover: false;
     in property <image> now-cover-big;      // 512 px для экрана «Сейчас играет»
     in property <bool> now-big-has-cover: false;
-    // панель «Сейчас играет»: блок «Об исполнителе» — фото (круглое), подпись (слушатели Deezer / треки в фонотеке)
-    in property <image> now-artist-picture;
-    in property <bool> now-artist-has-picture: false;
-    in property <string> now-artist-meta;
     // размытая обложка (48 px, растягивается) — фон экрана «Сейчас играет»
     in property <image> now-backdrop;
+    // та же размытая обложка с уже вшитой вуалью (Rust, backdrop::veiled): центр и панели рисуют её
+    // одним проходом, без полупрозрачного прямоугольника поверх
+    in property <image> ambient-backdrop;
+    // поменялись плотность или цвет вуали (тема, ползунки «Размытия»): Rust пересчитывает ambient-backdrop
+    callback ambient-veil-changed();
+    private property <float> veil-watch: Ambient.veil;
+    private property <color> veil-color-watch: Ambient.veil-color;
     in property <bool> now-has-backdrop: false;
     in property <bool> now-favorite: false;
     in property <int> now-recording-id: -1;
     // Текст песни (экран «Сейчас играет»): state 0 пусто, 1 синхронно, 2 обычный, 3 инструментал, 4 не найден
     in property <int> lyrics-state: 0;
     in property <[string]> lyrics-lines;
+    // картинки строк для большого экрана «Сейчас играет»: чёткая и три уровня размытия (lyrics_blur.rs)
+    in property <[image]> lyrics-pic-sharp;
+    in property <[image]> lyrics-pic-b1;
+    in property <[image]> lyrics-pic-b2;
+    in property <[image]> lyrics-pic-b3;
+    // плотности картинок (пикселей на логический px при базовом размере): чёткая, b1, b2, b3
+    in property <[float]> lyrics-pic-density;
     in property <int> lyrics-index: -1;
-    // границы текущей строки текста (мс) — караоке-заливка
-    in property <int> lyrics-line-start: 0;
-    in property <int> lyrics-line-end: 0;
     in property <string> lyrics-plain;
     in property <string> lyrics-caption;
     // Позиция: Rust задаёт базу, окно интерполирует таймером только при is-playing и видимом окне.
@@ -391,12 +506,19 @@ export component AppWindow inherits Window {
     in property <bool> sleep-active: false;
     in property <string> sleep-text: "";
     in property <[string]> sleep-items: [@tr("Через 15 минут"), @tr("Через 30 минут"), @tr("Через 45 минут"), @tr("Через 1 час"), @tr("Через 1,5 часа"), @tr("После этого трека"), @tr("Выключить")];
+    // меню «Очередь» в нижней панели: id следующих треков и пункты (заполняет presenter.rs)
+    in property <[int]> queue-next-ids;
+    in property <[string]> queue-menu-items;
+    // обложки следующих треков для меню «Очередь» (по порядку queue-next-ids; пустая картинка — без обложки)
+    in property <[image]> queue-menu-covers;
     in-out property <int> crossfade-s: 0;
+    in-out property <bool> resume-playback: true;
     in property <[string]> output-devices: [@tr("Системное по умолчанию")];
     in property <int> output-device-index: 0;
     callback pick-speed(int);
     callback pick-sleep(int);
     callback crossfade-changed(int);
+    callback resume-playback-changed(bool);
     callback output-devices-requested();
     callback output-device-picked(int);
     in property <bool> window-minimized: false;
@@ -409,18 +531,17 @@ export component AppWindow inherits Window {
 
     // ---------- Плейлисты и импорт (контракт с presenter.rs)
     in property <[PlaylistTileData]> playlists;
-    // сайдбар: «Закреплённое» и «Недавние» (≤ 3: плейлисты и альбомы, последние открытые)
-    in property <[SidebarItemData]> pinned-items;
-    in property <[SidebarItemData]> recent-items;
-    callback open-pinned(int);   // индекс в pinned-items
-    callback unpin(int);         // индекс в pinned-items
-    callback open-recent(int);   // индекс в recent-items
     in property <int> playlist-id: -1;
     in property <int> playlist-undo-count: 0;   // снекбар «Убрано из плейлиста: N»
     in property <string> playlist-notice: "";   // сообщение в снекбаре экрана «Плейлист»      // открытый плейлист (page 11)
     in property <string> playlist-name;
     in property <string> playlist-meta;     // «Импорт из CSV · 500 треков · 31 ч»
     in property <bool> playlist-imported: false;
+    // просмотр: плейлист открыт по ссылке или из файла, но ещё не в фонотеке
+    in property <bool> playlist-preview: false;
+    in property <bool> playlist-loading: false;
+    in property <string> playlist-load-error;
+    callback keep-preview-playlist();
     in property <int> playlist-review-count: 0;
     in property <[image]> playlist-covers;  // 0–4 обложки: 4 — мозаика, 1–3 — первая, 0 — заглушка
     in property <[PlaylistTrackData]> playlist-tracks;
@@ -521,6 +642,14 @@ export component AppWindow inherits Window {
     callback move-favorite(int, int);       // перенос строки избранного мышью: (из, в промежуток с учётом удаления)
     callback play-favorites(bool);          // избранное; true = перемешать
     callback request-favorite-cover(int);
+    callback request-queue-cover(int);
+    // список загрузок открыли: пока он закрыт, его строки не собираются
+    callback transfers-shown();
+    changed transfers-open => {
+        if (root.transfers-open) {
+            root.transfers-shown();
+        }
+    }
     callback play-history-entry(int);       // history[index]: играет один трек
     callback request-history-cover(int);
     callback clear-history();
@@ -536,6 +665,8 @@ export component AppWindow inherits Window {
     callback toggle-shuffle();
     callback cycle-repeat();
     callback toggle-favorite-current();
+    // можно ли отметить текущий трек сердцем — для кнопок на миниатюре в панели задач (taskbar.rs)
+    out property <bool> can-favorite: !OtherDevice.active || OtherDevice.known;
     // полноэкранный режим окна «Сейчас играет»: включить/выключить (Rust ставит окно и window-fullscreen)
     callback set-fullscreen(bool);
     // очередь
@@ -548,6 +679,8 @@ export component AppWindow inherits Window {
     callback rescan();
     callback theme-changed(int);
     callback reduce-motion-changed(bool);
+    callback quick-menus-changed(bool);
+    callback quick-select-changed(bool);
     callback replay-gain-changed(int, float);
     callback eq-enabled-changed(bool);
     callback eq-preset-selected(int);
@@ -557,12 +690,13 @@ export component AppWindow inherits Window {
     callback dismiss-error();
     // «Обновить обложку и текст» для записи (recording-id)
     callback refresh-metadata(int);
-    // позиция для подсветки строки текста песни (мс)
-    callback lyrics-position(int);
-    // ---------- Плейлисты и импорт
+    // ---------- Фаза 4: плейлисты и импорт
     callback open-playlist(int);
     callback undo-playlist-remove();
-    // «Главная» (page 13)
+    // «Главная» (page 13); миксы — глобал MixActions (mix.slint)
+    in property <string> home-greeting;
+    in property <string> home-hello;
+    in property <string> home-user-name;
     in property <[PlaylistTileData]> home-playlists;
     // «Главная» 2.0: новые релизы, «давно не слушали», итоги месяца и года (presenter/home.rs)
     in property <[PlaylistTileData]> home-releases;
@@ -574,10 +708,6 @@ export component AppWindow inherits Window {
     callback home-play-forgotten-all();
     callback home-open-release(int);
     in property <[ArtistData]> home-artists;
-    // сайдбар: свёрнутые разделы «Фонотека» и «Закреплённое» (запоминаются в sidebar.json)
-    in-out property <bool> sidebar-library-collapsed: false;
-    in-out property <bool> sidebar-pinned-collapsed: false;
-    callback sidebar-section-collapsed(int, bool);
     in property <[TrackRowData]> home-liked;
     in property <[TrackRowData]> home-recent;
     in property <bool> home-liked-open: false;
@@ -657,34 +787,43 @@ export component AppWindow inherits Window {
     }
 
     // ---------- Вёрстка. Контракт выше не меняется.
-    property <bool> compact-nav: root.width < 1200px;
-    property <bool> compact-transport: root.width < 800px;
+    // верхняя панель: страница начинается под ней
+    property <length> bar-h: Glassy.bar-h;
+    property <bool> window-buttons: !root.mini-mode && !root.window-fullscreen;
+    property <bool> bar-search: root.width >= 560px;
+    changed bar-search => { Glassy.bar-search = root.bar-search; }
+    changed window-buttons => { Glassy.window-buttons = root.window-buttons; }
+    // плеер — плавающая капсула внизу; страница и списки проходят под ней (Dock.inset — место в конце прокрутки)
+    property <bool> compact-dock: root.width < 1000px;
+    property <length> dock-h: root.compact-dock ? Layout.dock-h-compact : Layout.dock-h;
+    // от нижнего края окна до верха капсулы
+    property <length> dock-top: root.dock-h + Layout.dock-gap;
+    property <length> dock-inset: root.dock-top + Layout.space-md + (elsewhere.on ? 40px : 0px);
+    changed dock-inset => { Dock.inset = root.dock-inset; }
     property <bool> library-empty: root.track-count == 0 && !root.scanning;
-    property <length> sidebar-w: root.compact-nav ? Layout.rail-w : Layout.sidebar-w;
-    property <length> transport-h: Layout.transport-h;
     property <bool> update-shown: root.error-text == "" && root.update-banner && root.update-version != "";
-    property <length> banner-h: root.error-text != "" || root.update-shown ? 44px : 0px;
-    // плашка ошибки выдвигается сверху и плавно сдвигает экран
-    animate banner-h { duration: Motion.expand; easing: ease-out-quad; }
-    // экран «Сейчас играет» (page 5) закрывает всё окно: без сайдбара, транспорта и основной области
+    // экран «Сейчас играет» (page 5) закрывает всё окно: без верхней панели, плеера и основной области
     property <bool> now-playing-open: root.page == 5;
+    // экран «Сейчас играет» ещё стоит на месте, но уже уходит (полёт обложки): страница под ним уже показана
+    property <bool> now-leaving: false;
+    // запрос закрыть «Сейчас играет» с полётом (Esc): экран считает его через leave()
+    in-out property <int> now-close-tick: 0;
     // «Сейчас играет»: текст песни (скрыт/виден), полноэкранный режим окна, счётчик нажатий клавиш (будит панель)
     in-out property <bool> now-lyrics-open: true;
     in-out property <bool> window-fullscreen: false;
     in-out property <int> now-activity: 0;
     // закрыли «Сейчас играет» — полноэкранный режим выключаем
+    // (после полёта: при уходе страница уже показана, режим окна меняем, когда экран убран)
     changed now-playing-open => {
-        if (!root.now-playing-open && root.window-fullscreen) {
+        if (!root.now-playing-open && !root.now-leaving && root.window-fullscreen) {
             root.set-fullscreen(false);
         }
     }
-    property <bool> now-panel-shown: root.now-panel-open && !root.now-playing-open && root.width >= 1100px;
-    // кнопка «Показать панель» в правом верхнем углу: панель скрыта, но для неё хватает ширины
-    property <bool> panel-corner-button: !root.now-panel-open && !root.now-playing-open && !root.queue-open && root.width >= 1100px;
-    changed panel-corner-button => { Chrome.corner-button = root.panel-corner-button; }
-    property <length> now-panel-w: root.now-panel-shown ? Layout.now-panel-w : 0px;
-    // панель «Сейчас играет» выезжает справа, основная область плавно сужается
-    animate now-panel-w { duration: Motion.expand; easing: ease-out-quint; }
+    changed now-leaving => {
+        if (!root.now-leaving && !root.now-playing-open && root.window-fullscreen) {
+            root.set-fullscreen(false);
+        }
+    }
 
     // Переход на страницу исполнителя. Возврат — на текущую страницу; со «Сейчас играет» — на ту,
     // с которой его открыли (как у «свернуть»).
@@ -698,24 +837,52 @@ export component AppWindow inherits Window {
 
     // Глобальные настройки темы и движения: применяются при старте и при каждом изменении.
     init => {
+        // стартовый экран (changed page для начального значения не срабатывает)
+        root.seen-home = root.page == 13;
+        root.seen-favorites = root.page == 6;
+        root.seen-playlists = root.page == 10;
         Palette.mode = root.theme-mode;
         Motion.reduced = root.reduce-motion;
-        Ambient.cover = root.now-backdrop;
+        Motion.quick = root.quick-menus;
+        SelectMotion.quick = root.quick-select;
+        SheetMotion.quick = root.quick-sheet;
+        DotsMotion.quick = root.quick-dots;
+        Ambient.cover = root.ambient-backdrop;
         Ambient.has-cover = root.now-has-backdrop;
         Ambient.win-w = root.width;
         Ambient.win-h = root.height;
-        Chrome.corner-button = root.panel-corner-button;
+        Dock.inset = root.dock-inset;
+        Glassy.window-buttons = root.window-buttons;
+        Glassy.bar-search = root.bar-search;
     }
     changed theme-mode => {
         Palette.mode = root.theme-mode;
+    }
+    changed quick-select => {
+        SelectMotion.quick = root.quick-select;
+    }
+    changed quick-sheet => {
+        SheetMotion.quick = root.quick-sheet;
+    }
+    changed quick-dots => {
+        DotsMotion.quick = root.quick-dots;
+    }
+    changed quick-menus => {
+        Motion.quick = root.quick-menus;
     }
     changed reduce-motion => {
         Motion.reduced = root.reduce-motion;
     }
 
     // размытая обложка за панелями (Ambient): картинка и размер окна, к которому она растягивается
-    changed now-backdrop => {
-        Ambient.cover = root.now-backdrop;
+    changed ambient-backdrop => {
+        Ambient.cover = root.ambient-backdrop;
+    }
+    changed veil-watch => {
+        root.ambient-veil-changed();
+    }
+    changed veil-color-watch => {
+        root.ambient-veil-changed();
     }
     changed now-has-backdrop => {
         Ambient.has-cover = root.now-has-backdrop;
@@ -750,11 +917,14 @@ export component AppWindow inherits Window {
     }
 
     // Интерполяция позиции: только при воспроизведении и видимом окне (без таймера в покое).
+    // Шаг — сколько времени прошло на самом деле (часы в Rust), а не 250 мс: тики при тяжёлой
+    // отрисовке опаздывают, и время в окне (с ним и текст песни) копило отставание от звука.
+    callback position-elapsed() -> int;
     Timer {
         interval: 250ms;
         running: root.is-playing && !root.window-minimized;
         triggered => {
-            root.position-ms = Math.min(root.position-ms + Math.round(250 * root.speed), root.duration-ms);
+            root.position-ms = Math.min(root.position-ms + Math.round(root.position-elapsed() * root.speed), root.duration-ms);
         }
     }
 
@@ -776,14 +946,9 @@ export component AppWindow inherits Window {
     function close-settings() {
         root.settings-leaving = true;
     }
-    // закрыть «Аккаунт» с анимацией (уход вниз, как у «Настроек»)
-    function close-account() {
-        root.account-leaving = true;
-    }
-    // открыть «Аккаунт»; если окно уезжает вниз, уход отменяется
+    // «Профиль» (18): там же вход в аккаунт
     function show-account() {
-        root.account-leaving = false;
-        root.account-open = true;
+        root.page = 18;
     }
 
     // Горячие клавиши: Space — воспроизведение, Ctrl+F / Ctrl+K — поиск, стрелки — перемотка и громкость, M/L/S/R, Esc (подробно — ниже).
@@ -804,14 +969,10 @@ export component AppWindow inherits Window {
             if (root.onboarding-open) {
                 return reject;
             }
-            // окно «Настройки» или «Аккаунт» открыто: клавиши приложения не работают, Esc закрывает окно
-            if (root.account-open || root.settings-open) {
+            // окно «Настройки» открыто: клавиши приложения не работают, Esc закрывает окно
+            if (root.settings-open) {
                 if (event.text == Key.Escape) {
-                    if (root.account-open) {
-                        root.close-account();
-                    } else {
-                        root.close-settings();
-                    }
+                    root.close-settings();
                     return accept;
                 }
                 return reject;
@@ -826,7 +987,11 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (event.modifiers.control && (event.text == "f" || event.text == "F" || event.text == "k" || event.text == "K")) {
-                root.page = 3;
+                if (root.bar-search && !root.now-playing-open) {
+                    SearchNav.focus-tick += 1;
+                } else {
+                    root.page = 3;
+                }
                 return accept;
             }
             // Ctrl+← / Ctrl+→ — предыдущий / следующий трек; ← / → — перемотка на 5 с (Shift — 15 с)
@@ -882,158 +1047,37 @@ export component AppWindow inherits Window {
                     root.set-fullscreen(false);
                     return accept;
                 }
-                root.page = root.return-page == 5 ? 0 : root.return-page;
+                // закрывает экран через его leave(): обложка успевает улететь в нижнюю панель
+                root.now-close-tick += 1;
+                return accept;
+            }
+            // Esc на странице микса — обратно на «Главную»
+            if (event.text == Key.Escape && root.page == 17) {
+                root.page = 13;
                 return accept;
             }
             return reject;
         }
 
-    Sidebar {
-        x: 0;
-        y: 0;
-        width: root.sidebar-w;
-        height: root.height - root.transport-h;
-        visible: !root.now-playing-open;
-        backdrop: root.now-backdrop;
-        has-backdrop: root.now-has-backdrop && Ambient.left;
-        backdrop-x: -self.x;
-        backdrop-y: -self.y;
-        backdrop-w: root.width;
-        backdrop-h: root.height;
-        compact: root.compact-nav;
-        page: root.page;
-        track-count: root.track-count;
-        favorites-count: root.favorites-count;
-        playlist-count: root.playlists.length;
-        pinned: root.pinned-items;
-        recent: root.recent-items;
-        current-playlist: root.playlist-id;
-        update-busy: root.update-busy;
-        update-status: root.update-status;
-        update-check => { root.update-check(); }
-        navigate(p) => {
-            root.page = p;
-        }
-        open-playlist(id) => {
-            root.open-playlist(id);
-            root.page = 11;
-        }
-        open-pinned(i) => { root.open-pinned(i); }
-        unpin(i) => { root.unpin(i); }
-        open-recent(i) => { root.open-recent(i); }
-        library-collapsed <=> root.sidebar-library-collapsed;
-        pinned-collapsed <=> root.sidebar-pinned-collapsed;
-        section-collapsed(s, c) => { root.sidebar-section-collapsed(s, c); }
-        acc-display-name: root.acc-display-name;
-        acc-email: root.acc-email;
-        acc-initial: root.acc-initial;
-        acc-avatar: root.acc-avatar;
-        acc-has-avatar: root.acc-has-avatar;
-        open-account => { root.show-account(); }
-        open-settings => { root.show-settings(); }
-        sign-out => { root.acc-sign-out(); }
-    }
 
-    // основная область: плашка ошибки и экраны
+    // основная область: до низа окна, плеер лежит поверх неё
     PageBg {
         steady: true;
-        x: root.sidebar-w;
-        y: 0;
-        width: root.width - root.sidebar-w - root.now-panel-w;
-        height: root.height - root.transport-h;
+        x: 0;
+        y: root.bar-h;
+        width: root.width;
+        height: root.height - root.bar-h;
         clip: true;
         visible: !root.now-playing-open;
 
         Rectangle {
             x: 0;
-            y: 0;
+            y: root.page-entering ? Motion.enter-offset : 0px;
             width: parent.width;
-            height: root.banner-h;
-            visible: self.height > 0;
+            height: parent.height;
             clip: true;
-            background: Palette.surface;
-            Rectangle {
-                x: 0;
-                y: parent.height - 1px;
-                width: parent.width;
-                height: 1px;
-                background: root.update-shown ? Palette.accent : Palette.error;
-            }
-            // плашка «Вышла новая версия»: «Что нового», «Обновить» (во время загрузки — проценты)
-            if root.update-shown : HorizontalLayout {
-                x: 24px;
-                width: parent.width - 72px;
-                height: parent.height;
-                spacing: 8px;
-                alignment: stretch;
-                Text {
-                    horizontal-stretch: 1;
-                    text: root.update-progress >= 0
-                        ? @tr("Загрузка ZeroDB ") + root.update-version + " · " + Math.round(root.update-progress * 100) + "%"
-                        : @tr("Вышла новая версия ZeroDB ") + root.update-version;
-                    color: Palette.text;
-                    font-size: 15px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Button {
-                        text: @tr("Что нового");
-                        kind: 2;
-                        base: Palette.surface;
-                        width: 112px;
-                        clicked => { root.update-notes(); }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Button {
-                        text: root.update-busy ? @tr("Загрузка…") : @tr("Обновить");
-                        kind: 0;
-                        enabled: !root.update-busy;
-                        width: 112px;
-                        clicked => { root.update-install(); }
-                    }
-                }
-            }
-            Text {
-                visible: !root.update-shown;
-                x: 24px;
-                width: parent.width - 72px;
-                height: parent.height;
-                text: root.error-text;
-                color: Palette.error;
-                font-size: 15px;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            IconButton {
-                x: parent.width - 40px;
-                y: (parent.height - self.height) / 2;
-                size: 28px;
-                icon-size: 16px;
-                icon: Icons.x;
-                label: @tr("Закрыть сообщение");
-                base: Palette.surface;
-                clicked => {
-                    if root.update-shown {
-                        root.update-dismiss();
-                    } else {
-                        root.dismiss-error();
-                    }
-                }
-            }
-        }
-
-        Rectangle {
-            x: 0;
-            y: root.banner-h + (root.page-entering ? Motion.enter-offset : 0px);
-            width: parent.width;
-            height: parent.height - root.banner-h;
-            clip: true;
-            opacity: root.page-entering ? 0 : 1;
-            animate y { duration: root.page-entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+            opacity: root.page-entering && Motion.gpu ? 0 : 1;
+            animate y { duration: root.page-entering ? 0ms : Motion.enter; easing: ease-out-quad; }
             animate opacity { duration: root.page-entering ? 0ms : Motion.enter * 0.8; easing: ease-out-quad; }
 
             if root.page == 0 && !root.library-empty : TracksScreen {
@@ -1105,7 +1149,8 @@ export component AppWindow inherits Window {
                 playlist-picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
             }
 
-            if root.page == 8 && !root.library-empty : ArtistsScreen {
+            // исполнители из сети (история) есть и без локальной фонотеки — тогда список, а не заглушка
+            if root.page == 8 && (!root.library-empty || root.artists.length > 0) : ArtistsScreen {
                 width: parent.width;
                 height: parent.height;
                 artists: root.artists;
@@ -1162,7 +1207,8 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if root.page == 6 : FavoritesScreen {
+            if root.seen-favorites : FavoritesScreen {
+                visible: root.page == 6;
                 width: parent.width;
                 height: parent.height;
                 tracks: root.favorites;
@@ -1197,6 +1243,7 @@ export component AppWindow inherits Window {
                 refresh-metadata(id) => { root.refresh-metadata(id); }
                 request-cover(i) => { root.request-history-cover(i); }
                 remove-entry(i) => { root.remove-history-entry(i); }
+                refocus => { key-scope.focus(); }
                 playlist-picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
             }
 
@@ -1256,6 +1303,40 @@ export component AppWindow inherits Window {
                 open-artist(n) => { root.go-artist(n); }
             }
 
+            // ---------- «Профиль» (18): слушатель в цифрах; без входа — форма входа
+            if root.page == 18 : ProfileScreen {
+                width: parent.width;
+                height: parent.height;
+                acc-email: root.acc-email;
+                acc-provider: root.acc-provider;
+                acc-display-name: root.acc-display-name;
+                acc-initial: root.acc-initial;
+                acc-avatar: root.acc-avatar;
+                acc-has-avatar: root.acc-has-avatar;
+                acc-busy: root.acc-busy;
+                acc-waiting-browser: root.acc-waiting-browser;
+                acc-status-text: root.acc-status-text;
+                acc-error: root.acc-error;
+                acc-sync-text: root.acc-sync-text;
+                acc-sync-busy: root.acc-sync-busy;
+                acc-sync-error: root.acc-sync-error;
+                sign-in-with(p) => { root.acc-sign-in-with(p); }
+                cancel-sign-in => { root.acc-cancel-sign-in(); }
+                sign-in(e, p) => { root.acc-sign-in(e, p); }
+                sign-up(e, p) => { root.acc-sign-up(e, p); }
+                reset(e) => { root.acc-reset(e); }
+                sign-out => { root.acc-sign-out(); }
+                sync-now => { root.acc-sync-now(); }
+                pick-avatar => { root.acc-pick-avatar(); }
+                set-name(n) => { root.acc-set-name(n); }
+                open-week => {
+                    root.stats-period-picked(0);
+                    root.page = 15;
+                }
+                open-artist(n) => { root.go-artist(n); }
+                refocus => { key-scope.focus(); }
+            }
+
             // ---------- 1.4: «Проверка фонотеки» (14)
             if root.page == 14 : ProblemsScreen {
                 width: parent.width;
@@ -1269,10 +1350,15 @@ export component AppWindow inherits Window {
                 navigate(p) => { root.go(p); }
             }
 
-            // ---------- «Главная» (13)
-            if root.page == 13 : HomeScreen {
+            // ---------- Фаза 5: «Главная» (13)
+            if root.seen-home : HomeScreen {
+                visible: root.page == 13;
+                live: root.page == 13 && !root.window-minimized;
                 width: parent.width;
                 height: parent.height;
+                greeting: root.home-greeting;
+                hello: root.home-hello;
+                user-name: root.home-user-name;
                 playlists: root.home-playlists;
                 releases: root.home-releases;
                 forgotten: root.home-forgotten;
@@ -1311,6 +1397,7 @@ export component AppWindow inherits Window {
                 show-playlists => { root.page = 10; }
                 show-artists => { root.page = 8; }
                 open-artist(i) => { root.go-artist(root.home-artists[i].name); }
+                open-artist-name(n) => { root.go-artist(n); }
                 toggle-liked => { root.home-toggle-liked(); }
                 toggle-recent => { root.home-toggle-recent(); }
                 more-liked => { root.home-more-liked(); }
@@ -1333,14 +1420,29 @@ export component AppWindow inherits Window {
                 }
             }
 
+            // ---------- Микс (17), открывается с «Главной»
+            if root.page == 17 : MixScreen {
+                width: parent.width;
+                height: parent.height;
+                notice-text: root.playlist-notice;
+                online-metadata: root.online-metadata;
+                back => { root.page = 13; }
+                toggle-favorite(id) => { root.toggle-favorite(id); }
+                play-next-track(id) => { root.play-next-track(id); }
+                enqueue-track(id) => { root.enqueue-track(id); }
+                refresh-metadata(id) => { root.refresh-metadata(id); }
+                playlist-picker-requested(id, x, y) => { root.open-picker(0, id, x, y); }
+            }
+
             // ---------- 2.0: умный плейлист (16), открывается из раздела «Плейлисты»
             if root.page == 16 : SmartScreen {
                 width: parent.width;
                 height: parent.height;
             }
 
-            // ---------- Плейлисты (10), плейлист (11), отчёт импорта (12)
-            if root.page == 10 : PlaylistsScreen {
+            // ---------- Фаза 4: плейлисты (10), плейлист (11), отчёт импорта (12)
+            if root.seen-playlists : PlaylistsScreen {
+                visible: root.page == 10;
                 play-playlist-id(id, s) => { root.play-playlist-id(id, s); }
                 width: parent.width;
                 height: parent.height;
@@ -1370,6 +1472,10 @@ export component AppWindow inherits Window {
                 title-text: root.playlist-name;
                 meta-text: root.playlist-meta;
                 imported: root.playlist-imported;
+                preview: root.playlist-preview;
+                loading: root.playlist-loading;
+                load-error: root.playlist-load-error;
+                keep-preview => { root.keep-preview-playlist(); }
                 review-count: root.playlist-review-count;
                 covers: root.playlist-covers;
                 tracks: root.playlist-tracks;
@@ -1377,7 +1483,7 @@ export component AppWindow inherits Window {
                 undo-remove => { root.undo-playlist-remove(); }
                 notice-text: root.playlist-notice;
                 export-m3u => { root.export-playlist(root.playlist-id, root.playlist-name); }
-                back => { root.page = 10; }
+                back => { root.page = root.playlist-preview ? root.playlist-return-page : 10; }
                 rename(t) => { root.rename-playlist(root.playlist-id, t); }
                 delete-confirmed => {
                     root.delete-playlist(root.playlist-id);
@@ -1438,7 +1544,7 @@ export component AppWindow inherits Window {
                 close-panel => { root.report-close-panel(); }
             }
 
-            if (root.page == 0 || root.page == 1 || root.page == 8) && root.library-empty : EmptyLibrary {
+            if (root.page == 0 || root.page == 1 || (root.page == 8 && root.artists.length == 0)) && root.library-empty : EmptyLibrary {
                 width: parent.width;
                 height: parent.height;
                 add-folder() => { root.add-folder(); }
@@ -1446,50 +1552,189 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.now-panel-w > 0 : NowPanel {
-        x: root.width - root.now-panel-w;
+
+    // «Liquid Glass»: верхняя панель с вкладками; «Сейчас играет» закрывает её целиком
+    if !root.now-playing-open : GlassTopBar {
+        x: 0;
         y: 0;
-        width: Layout.now-panel-w;
-        height: root.height - root.transport-h;
-        has-track: root.has-track;
-        title: root.now-title;
-        artist: root.now-artist;
-        cover: root.now-cover-big;
-        has-cover: root.now-big-has-cover;
-        backdrop: root.now-backdrop;
-        has-backdrop: root.now-has-backdrop && Ambient.right;
-        backdrop-x: -self.x;
-        backdrop-y: -self.y;
-        backdrop-w: root.width;
-        backdrop-h: root.height;
-        favorite: root.now-favorite;
-        position-ms: root.position-ms;
-        lyrics-state: root.lyrics-state;
-        lyrics-lines: root.lyrics-lines;
-        lyrics-index: root.lyrics-index;
-        lyrics-line-start: root.lyrics-line-start;
-        lyrics-line-end: root.lyrics-line-end;
-        lyrics-plain: root.lyrics-plain;
-        lyrics-caption: root.lyrics-caption;
-        lyrics-position(ms) => { root.lyrics-position(ms); }
-        artist-picture: root.now-artist-picture;
-        artist-has-picture: root.now-artist-has-picture;
-        artist-meta: root.now-artist-meta;
-        queue: root.queue;
-        queue-current: root.queue-current;
-        queue-play(id) => { root.queue-play(id); }
-        open-queue => { root.queue-open = true; }
-        close => { root.now-panel-open = false; }
-        expand => {
-            root.return-page = root.page;
-            root.page = 5;
+        width: root.width;
+        page: root.page;
+        acc-initial: root.acc-initial;
+        acc-name: root.acc-email == "" ? "" : (root.acc-display-name != "" ? root.acc-display-name : root.acc-email);
+        acc-avatar: root.acc-avatar;
+        acc-has-avatar: root.acc-has-avatar;
+        search-query: root.search-query;
+        search-edited(t) => {
+            root.search-query = t;
+            root.search-edited(t);
+            if (t != "") {
+                root.page = 3;
+            }
         }
-        toggle-favorite => { root.toggle-favorite-current(); }
-        open-artist(n) => { root.go-artist(n); }
+        search-left => { key-scope.focus(); }
+        navigate(p) => { root.page = p; }
+        open-account => { root.show-account(); }
+        open-settings => { root.show-settings(); }
+        drag => { root.window-drag(); }
+        toggle-maximize => { root.window-toggle-maximize(); }
+    }
+
+    // «Liquid Glass»: «Вышла новая версия» — стеклянная капсула по центру под верхней панелью (полоса её не заменяет
+    // в этом стиле). Всегда на месте: выезжает сверху и гаснет, поэтому не `if`. Скрыта — кликов не ловит.
+    glass-update := Rectangle {
+        property <bool> live: !root.now-playing-open && root.update-shown;
+        property <bool> mounted: self.live || self.opacity > 0.01;
+        // ширина по тексту, но не шире окна (с отступами 12 px); текст обрезается, кнопки остаются справа
+        property <length> cap-max: root.width - 24px < 720px ? root.width - 24px : 720px;
+        property <length> cap-want: update-text.preferred-width + 324px;
+        x: (root.width - self.width) / 2;
+        y: Glassy.bar-h + 10px + (self.live ? 0px : -16px);
+        width: self.cap-want > self.cap-max ? self.cap-max : self.cap-want;
+        height: 44px;
+        border-radius: 22px;
+        background: transparent;
+        border-width: 1px;
+        border-color: Glassy.lens-rim.with-alpha(Glassy.lens-rim-alpha);
+        opacity: self.live ? 1 : 0;
+        visible: self.mounted;
+        animate y { duration: self.live ? Motion.expand : Motion.exit; easing: spring(0); }
+        animate opacity { duration: self.live ? Motion.enter : Motion.exit-fade; easing: ease-out-quad; }
+
+        if glass-update.mounted : Glass {
+            width: parent.width;
+            height: parent.height;
+            border-radius: 22px;
+        }
+        Icon {
+            x: 14px;
+            y: (parent.height - self.height) / 2;
+            size: 16px;
+            width: self.size;
+            height: self.size;
+            source: Icons.download;
+            colorize: Palette.accent;
+        }
+        update-text := Text {
+            x: 38px;
+            // всё, что справа от текста (кнопки и отступы, 324 px с левым отступом), занимает своё место
+            width: parent.width > 324px ? parent.width - 324px : 0px;
+            overflow: elide;
+            height: parent.height;
+            text: root.update-progress >= 0
+                ? @tr("Загрузка ZeroDB ") + root.update-version + " · " + Math.round(root.update-progress * 100) + "%"
+                : @tr("Вышла новая версия ZeroDB ") + root.update-version;
+            color: Palette.text;
+            font-size: Type.body;
+            vertical-alignment: center;
+        }
+        // интерактивные дети монтируются только пока капсула видна или уходит анимацией
+        if glass-update.mounted : Rectangle {
+            width: parent.width;
+            height: parent.height;
+            // глухая подложка: клики по капсуле не уходят на экран под ней
+            TouchArea {
+                width: parent.width;
+                height: parent.height;
+            }
+            update-notes-btn := Button {
+                x: update-text.x + update-text.width + 12px;
+                y: (parent.height - self.height) / 2;
+                width: 112px;
+                text: @tr("Что нового");
+                kind: 2;
+                base: Palette.surface;
+                clicked => { root.update-notes(); }
+            }
+            update-install-btn := Button {
+                x: update-notes-btn.x + update-notes-btn.width + 8px;
+                y: (parent.height - self.height) / 2;
+                width: 112px;
+                text: root.update-busy ? @tr("Загрузка…") : @tr("Обновить");
+                kind: 0;
+                enabled: !root.update-busy;
+                clicked => { root.update-install(); }
+            }
+            update-dismiss-btn := IconButton {
+                x: update-install-btn.x + update-install-btn.width + 6px;
+                y: (parent.height - self.height) / 2;
+                size: 28px;
+                icon-size: 16px;
+                icon: Icons.x;
+                label: @tr("Закрыть сообщение");
+                base: Palette.surface;
+                clicked => { root.update-dismiss(); }
+            }
+        }
+    }
+
+    // «Liquid Glass»: ошибка — такая же капсула на том же месте, что и «Вышла новая версия» (они не видны вместе:
+    // капсула обновления требует error-text == ""). Тонкий акцент ошибки в рамке; ширина по тексту, не больше 720 px.
+    glass-error := Rectangle {
+        property <bool> live: !root.now-playing-open && root.error-text != "";
+        property <bool> mounted: self.live || self.opacity > 0.01;
+        property <length> cap-max: root.width - 80px < 720px ? root.width - 80px : 720px;
+        property <length> cap-want: error-msg.preferred-width + 86px;
+        x: (root.width - self.width) / 2;
+        y: Glassy.bar-h + 10px + (self.live ? 0px : -16px);
+        width: self.cap-want > self.cap-max ? self.cap-max : self.cap-want;
+        height: 44px;
+        border-radius: 22px;
+        background: transparent;
+        border-width: 1px;
+        border-color: Palette.error.with-alpha(0.35);
+        opacity: self.live ? 1 : 0;
+        visible: self.mounted;
+        animate y { duration: self.live ? Motion.expand : Motion.exit; easing: spring(0); }
+        animate opacity { duration: self.live ? Motion.enter : Motion.exit-fade; easing: ease-out-quad; }
+
+        if glass-error.mounted : Glass {
+            width: parent.width;
+            height: parent.height;
+            border-radius: 22px;
+        }
+        Icon {
+            x: 14px;
+            y: (parent.height - self.height) / 2;
+            size: 16px;
+            width: self.size;
+            height: self.size;
+            source: Icons.info;
+            colorize: Palette.error;
+        }
+        error-msg := Text {
+            x: 38px;
+            width: parent.width - 86px;
+            height: parent.height;
+            text: root.error-text;
+            color: Palette.error;
+            font-size: Type.body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        // интерактивные дети монтируются только пока капсула видна или уходит анимацией
+        if glass-error.mounted : Rectangle {
+            width: parent.width;
+            height: parent.height;
+            // глухая подложка: клики по капсуле не уходят на экран под ней
+            TouchArea {
+                width: parent.width;
+                height: parent.height;
+            }
+            error-dismiss-btn := IconButton {
+                x: parent.width - 36px;
+                y: (parent.height - self.height) / 2;
+                size: 28px;
+                icon-size: 16px;
+                icon: Icons.x;
+                label: @tr("Закрыть сообщение");
+                base: Palette.surface;
+                clicked => { root.dismiss-error(); }
+            }
+        }
     }
 
     // полноэкранный экран «Сейчас играет»; объявлен до очереди, чтобы панель очереди была поверх
-    if root.now-playing-open : NowPlayingScreen {
+    if root.now-playing-open || root.now-leaving : NowPlayingScreen {
         x: 0;
         y: 0;
         width: root.width;
@@ -1508,28 +1753,38 @@ export component AppWindow inherits Window {
         duration-ms: root.duration-ms;
         shuffle: root.shuffle;
         repeat-mode: root.repeat-mode;
-        recording-id: root.now-recording-id;
-        online-metadata: root.online-metadata;
         volume: root.volume;
         muted: root.muted;
         fullscreen: root.window-fullscreen;
+        window-drag => { root.window-drag(); }
+        window-toggle-maximize => { root.window-toggle-maximize(); }
         request-fullscreen(v) => { root.set-fullscreen(v); }
         lyrics-open <=> root.now-lyrics-open;
         activity-tick: root.now-activity;
+        close-tick: root.now-close-tick;
         set-volume(v) => { root.set-volume(v); }
         toggle-mute => { root.toggle-mute(); }
         lyrics-state: root.lyrics-state;
         lyrics-lines: root.lyrics-lines;
+        lyrics-pic-sharp: root.lyrics-pic-sharp;
+        lyrics-pic-b1: root.lyrics-pic-b1;
+        lyrics-pic-b2: root.lyrics-pic-b2;
+        lyrics-pic-b3: root.lyrics-pic-b3;
+        lyrics-pic-density: root.lyrics-pic-density;
         lyrics-index: root.lyrics-index;
-        lyrics-line-start: root.lyrics-line-start;
-        lyrics-line-end: root.lyrics-line-end;
         lyrics-plain: root.lyrics-plain;
         lyrics-caption: root.lyrics-caption;
-        lyrics-position(ms) => { root.lyrics-position(ms); }
-        refresh-metadata(id) => { root.refresh-metadata(id); }
+        lyrics-ticking: root.is-playing && !root.window-minimized;
         open-artist(n) => { root.go-artist(n); }
-        queue-open <=> root.queue-open;
-        collapse => { root.page = root.return-page == 5 ? 0 : root.return-page; }
+        // при уходе страница переключена уже в closing: здесь экран просто убираем
+        closing => {
+            root.now-leaving = true;
+            root.page = root.return-page == 5 ? 0 : root.return-page;
+        }
+        collapse => { root.now-leaving = false; }
+        // открыли снова во время ухода: экран остаётся смонтированным, уход отменён
+        is-open: root.now-playing-open;
+        reopened => { root.now-leaving = false; }
         toggle-play => { root.toggle-play(); }
         next => { Motion.track-dir = 1; root.next(); }
         previous => { Motion.track-dir = -1; root.previous(); }
@@ -1538,25 +1793,28 @@ export component AppWindow inherits Window {
         cycle-repeat => { root.cycle-repeat(); }
     }
 
-    // открыть панель «Сейчас играет»: на том же месте, где у открытой панели кнопка «закрыть»
-    if root.panel-corner-button : IconButton {
-        // по центру шапки экрана и в 16 px от правого края; поиск в шапке (TopBar) стоит на той же высоте
-        x: root.width - 16px - self.width;
-        y: (Layout.topbar-h - self.height) / 2;
-        icon: Icons.panel-right;
-        label: @tr("Показать панель «Сейчас играет»");
-        clicked => { root.now-panel-open = true; }
+
+    // щелчок мимо открытой очереди закрывает её (своей кнопки «закрыть» у панели нет); нижняя панель
+    // объявлена ниже и остаётся доступной — плеером можно управлять, не закрывая очередь
+    if root.queue-open : TouchArea {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        clicked => { root.queue-open = false; }
     }
 
     QueuePanel {
-        x: (root.width - Layout.queue-w) + (root.queue-open ? 0px : Motion.queue-offset);
-        y: 0;
+        // уход быстрее выезда (принцип Apple)
+        closing: !root.queue-open;
+        x: (root.width - Layout.queue-w) + (1 - self.open-t) * Motion.queue-offset;
+        // в полный экран кнопок окна нет, очередь занимает всю высоту
+        y: !root.window-buttons ? 0px : root.now-playing-open ? Layout.topbar-h : root.bar-h;
         width: Layout.queue-w;
-        height: root.now-playing-open ? root.height : root.height - root.transport-h;
+        height: root.height - self.y - (root.now-playing-open ? Layout.dock-gap : root.dock-top + Layout.dock-gap);
         queue: root.queue;
-        visible: root.queue-open;
-        // доля открытия по текущему (анимируемому) сдвигу: панель проявляется во время выезда
-        open-t: 1 - Math.clamp((self.x - (root.width - Layout.queue-w)) / Motion.queue-offset, 0, 1);
+        // видна и во время выезда (закрытие): пока open-t > 0, панель не прячется раньше анимации
+        visible: root.queue-open || self.open-t > 0.001;
         close => {
             root.queue-open = false;
         }
@@ -1565,21 +1823,16 @@ export component AppWindow inherits Window {
         }
         play(id) => { root.queue-play(id); }
         remove(id) => { root.queue-remove(id); }
+        request-cover(i) => { root.request-queue-cover(i); }
     }
 
-    TransportBar {
-        x: 0;
-        y: root.height - root.transport-h;
-        width: root.width;
-        height: root.transport-h;
+    transport := TransportBar {
+        width: Math.min(root.width - 2 * Layout.dock-gap, Layout.dock-max);
+        height: root.dock-h;
+        x: (root.width - self.width) / 2;
+        y: root.height - root.dock-top;
         visible: !root.now-playing-open;
-        compact: root.compact-transport;
-        backdrop: root.now-backdrop;
-        has-backdrop: root.now-has-backdrop && Ambient.bottom;
-        backdrop-x: -self.x;
-        backdrop-y: -self.y;
-        backdrop-w: root.width;
-        backdrop-h: root.height;
+        compact: root.compact-dock;
         has-track: root.has-track;
         is-playing: root.is-playing;
         now-title: root.now-title;
@@ -1594,8 +1847,7 @@ export component AppWindow inherits Window {
         shuffle: root.shuffle;
         repeat-mode: root.repeat-mode;
         queue-open <=> root.queue-open;
-        panel-open <=> root.now-panel-open;
-        panel-available: root.width >= 1100px;
+        devices-open <=> root.devices-open;
         toggle-play => { root.toggle-play(); }
         next => { Motion.track-dir = 1; root.next(); }
         previous => { Motion.track-dir = -1; root.previous(); }
@@ -1612,6 +1864,10 @@ export component AppWindow inherits Window {
         sleep-active: root.sleep-active;
         sleep-text: root.sleep-text;
         sleep-items: root.sleep-items;
+        queue-next-ids: root.queue-next-ids;
+        queue-menu-items: root.queue-menu-items;
+        queue-menu-covers: root.queue-menu-covers;
+        queue-play(id) => { root.queue-play(id); }
         pick-speed(i) => { root.pick-speed(i); }
         pick-sleep(i) => { root.pick-sleep(i); }
         wait-text: root.wait-text;
@@ -1626,7 +1882,47 @@ export component AppWindow inherits Window {
         mini => { root.enter-mini(); }
     }
 
-    // ---------- Попап «Добавить в плейлист» и мастер импорта (поверх страницы)
+    elsewhere := PlayingElsewhere {
+        x: transport.x + transport.width - self.width;
+        y: root.height - root.dock-top - self.height - 8px;
+        device: OtherDevice.name;
+        playing: root.is-playing;
+        label: Rooms.code != "" && !OtherDevice.active
+            ? @tr("Комната {0} · слушают: {1}", Rooms.code, Math.max(1, Rooms.members.length)) : "";
+        on: (OtherDevice.active || Rooms.code != "") && !root.now-playing-open;
+        clicked => {
+            MenuThrow.take();
+            root.devices-from-chip = true;
+            root.devices-open = true;
+        }
+    }
+    if root.devices-open : DevicesPanel {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        anchor-x: root.devices-from-chip ? elsewhere.x : transport.src-x;
+        anchor-y: root.devices-from-chip ? elsewhere.y : transport.src-y;
+        anchor-w: root.devices-from-chip ? elsewhere.width : transport.src-w;
+        anchor-h: root.devices-from-chip ? elsewhere.height : transport.src-h;
+        devices: root.devices;
+        link: root.devices-link;
+        move-here(id) => { root.devices-move(id); }
+        sign-in => {
+            root.devices-open = false;
+            root.show-account();
+        }
+        closed => { root.devices-open = false; }
+    }
+    if WaveActions.tune-open : WavePanel {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        closed => { WaveActions.tune-open = false; }
+    }
+
+    // ---------- Фаза 4: попап «Добавить в плейлист» и мастер импорта (поверх страницы)
     if root.pl-picker-open : TouchArea {
         x: 0;
         y: 0;
@@ -1636,7 +1932,7 @@ export component AppWindow inherits Window {
     }
     if root.pl-picker-open : AddToPlaylistPopup {
         x: Math.max(8px, Math.min(root.pl-picker-x, root.width - self.width - 8px));
-        y: Math.max(8px, Math.min(root.pl-picker-y, root.height - root.transport-h - self.height - 8px));
+        y: Math.max(8px, Math.min(root.pl-picker-y, root.height - root.dock-top - self.height - 8px));
         playlists: root.playlists;
         picked(id) => { root.picker-pick(id); }
         closed => { root.pl-picker-open = false; }
@@ -1644,7 +1940,7 @@ export component AppWindow inherits Window {
 
     if root.import-open : ImportWizard {
         x: (root.width - self.width) / 2;
-        y: (root.height - root.transport-h - self.height) / 2;
+        y: (root.height - root.dock-top - self.height) / 2;
         step: root.import-step;
         file: root.import-file;
         error-text: root.import-error;
@@ -1667,7 +1963,7 @@ export component AppWindow inherits Window {
 
     if root.svc-import-open : ServiceImportDialog {
         x: (root.width - self.width) / 2;
-        y: Math.max(8px, (root.height - root.transport-h - self.height) / 2);
+        y: Math.max(8px, (root.height - root.dock-top - self.height) / 2);
         services: root.svc-import-services;
         selected <=> root.svc-import-selected;
         collections: root.svc-import-collections;
@@ -1753,14 +2049,16 @@ export component AppWindow inherits Window {
     // ---------- Индикатор загрузок над транспортом (клик — список загрузок)
     Rectangle {
         x: root.width - 224px;
-        y: root.height - root.transport-h - 40px;
+        y: root.height - root.dock-top - 40px;
         width: 200px;
         height: 28px;
         border-radius: 14px;
         background: Palette.surface;
         border-width: 1px;
         border-color: Palette.hairline;
-        visible: root.transfers-active > 0 && !root.now-playing-open;
+        opacity: root.transfers-active > 0 && !root.now-playing-open ? 1 : 0;
+        animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+        visible: self.opacity > 0;
         accessible-role: button;
         accessible-label: @tr("Загрузки");
         Text {
@@ -1783,17 +2081,18 @@ export component AppWindow inherits Window {
     // ---------- Список загрузок: название, фаза, причина, отмена
     if root.transfers-open && root.transfers.length > 0 && !root.now-playing-open : Rectangle {
         x: root.width - 384px;
-        y: root.height - root.transport-h - 48px - Math.min(360px, 48px + root.transfers.length * 60px);
+        y: root.height - root.dock-top - 48px - Math.min(360px, 48px + root.transfers.length * 60px);
         width: 360px;
         height: Math.min(360px, 48px + root.transfers.length * 60px);
-        background: Palette.surface;
         border-radius: Layout.radius-l;
         border-width: 1px;
-        border-color: Palette.hairline;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 6px;
-        drop-shadow-color: #00000026;
+        border-color: Glassy.rim;
         clip: true;
+        Glass {
+            width: parent.width;
+            height: parent.height;
+            border-radius: Layout.radius-l;
+        }
 
         Rectangle {
             x: 0;
@@ -1817,7 +2116,7 @@ export component AppWindow inherits Window {
                 icon-size: 16px;
                 icon: Icons.x;
                 label: @tr("Закрыть список загрузок");
-                base: Palette.surface;
+                base: transparent;
                 clicked => { root.transfers-open = false; }
             }
         }
@@ -1830,7 +2129,6 @@ export component AppWindow inherits Window {
             for t[i] in root.transfers : Rectangle {
                 width: parent.width;
                 height: 60px;
-                background: Palette.surface;
                 WheelForward {
                     x: 0;
                     y: 0;
@@ -1905,8 +2203,9 @@ export component AppWindow inherits Window {
         restore => { root.exit-mini(); }
     }
 
-    // ---------- Полная перерисовка после фона (см. repaint-tick)
-    Rectangle {
+    // ---------- Полная перерисовка после фона (см. repaint-tick). Нужна только программной отрисовке
+    // (softbuffer): видеокарта и так рисует каждый кадр целиком.
+    if !root.render-gpu-active : Rectangle {
         x: 0;
         y: 0;
         width: root.width;
@@ -1923,8 +2222,8 @@ export component AppWindow inherits Window {
         height: root.height;
         card-width: 1180px;
         card-height: root.height - 80px;
-        // выезд снизу и уход вниз; settings-open сбрасывается после анимации (closed)
-        from-bottom: true;
+        // окно вытекает из верхнего края (ooze); settings-open сбрасывается после анимации (closed)
+        ooze: true;
         leaving: root.settings-leaving;
         close => { root.close-settings(); }
         closed => {
@@ -1949,6 +2248,20 @@ export component AppWindow inherits Window {
             language-index <=> root.language-index;
             language-changed(i) => { root.language-changed(i); }
             reduce-motion <=> root.reduce-motion;
+            quick-menus <=> root.quick-menus;
+            quick-select <=> root.quick-select;
+            quick-sheet <=> root.quick-sheet;
+            quick-dots <=> root.quick-dots;
+            frame-rate <=> root.frame-rate;
+            frame-rate-changed(f) => { root.frame-rate-changed(f); }
+            frame-rate-match <=> root.frame-rate-match;
+            frame-rate-match-changed(on) => { root.frame-rate-match-changed(on); }
+            monitor-hz: root.monitor-hz;
+            render-gpu <=> root.render-gpu;
+            render-gpu-active: root.render-gpu-active;
+            render-gpu-failed: root.render-gpu-failed;
+            render-gpu-changed(g) => { root.render-gpu-changed(g); }
+            render-restart => { root.render-restart(); }
             replay-gain-mode <=> root.replay-gain-mode;
             replay-gain-preamp <=> root.replay-gain-preamp;
             replay-gain-preamp-text: root.replay-gain-preamp-text;
@@ -1966,9 +2279,15 @@ export component AppWindow inherits Window {
             backup-import => { root.backup-import(); }
             theme-changed(m) => { root.theme-changed(m); }
             reduce-motion-changed(v) => { root.reduce-motion-changed(v); }
+            quick-menus-changed(v) => { root.quick-menus-changed(v); }
+            quick-select-changed(v) => { root.quick-select-changed(v); }
+            quick-sheet-changed(v) => { root.quick-sheet-changed(v); }
+            quick-dots-changed(v) => { root.quick-dots-changed(v); }
             replay-gain-changed(m, p) => { root.replay-gain-changed(m, p); }
             crossfade-s <=> root.crossfade-s;
             crossfade-changed(s) => { root.crossfade-changed(s); }
+            resume-playback <=> root.resume-playback;
+            resume-playback-changed(v) => { root.resume-playback-changed(v); }
             output-devices: root.output-devices;
             output-device-index: root.output-device-index;
             output-devices-requested => { root.output-devices-requested(); }
@@ -1988,6 +2307,8 @@ export component AppWindow inherits Window {
             discord-available: root.discord-available;
             discord-presence <=> root.discord-presence;
             check-updates <=> root.check-updates;
+            playlist-add-top <=> root.playlist-add-top;
+            playlist-add-top-changed(v) => { root.playlist-add-top-changed(v); }
             update-version: root.update-version;
             update-busy: root.update-busy;
             update-progress: root.update-progress;
@@ -2058,48 +2379,6 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.account-open : ModalOverlay {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        card-width: 480px;
-        fit-content: true;
-        // выезд снизу и уход вниз, как у «Настроек»; account-open сбрасывается после анимации
-        from-bottom: true;
-        leaving: root.account-leaving;
-        close => { root.close-account(); }
-        closed => {
-            root.account-open = false;
-            root.account-leaving = false;
-            key-scope.focus();
-        }
-        AccountPanel {
-            acc-email: root.acc-email;
-            acc-display-name: root.acc-display-name;
-            acc-initial: root.acc-initial;
-            acc-avatar: root.acc-avatar;
-            acc-has-avatar: root.acc-has-avatar;
-            acc-busy: root.acc-busy;
-            acc-waiting-browser: root.acc-waiting-browser;
-            acc-status-text: root.acc-status-text;
-            acc-error: root.acc-error;
-            acc-sync-text: root.acc-sync-text;
-            acc-sync-busy: root.acc-sync-busy;
-            acc-sync-error: root.acc-sync-error;
-            sign-in-with(p) => { root.acc-sign-in-with(p); }
-            cancel-sign-in => { root.acc-cancel-sign-in(); }
-            sign-in(e, p) => { root.acc-sign-in(e, p); }
-            sign-up(e, p) => { root.acc-sign-up(e, p); }
-            reset(e) => { root.acc-reset(e); }
-            sign-out => { root.acc-sign-out(); }
-            sync-now => { root.acc-sync-now(); }
-            pick-avatar => { root.acc-pick-avatar(); }
-            remove-avatar => { root.acc-remove-avatar(); }
-            set-name(n) => { root.acc-set-name(n); }
-        }
-    }
-
     // ---------- Первоначальная настройка: поверх всего окна, последним слоем
     if root.onboarding-open : Onboarding {
         x: 0;
@@ -2118,6 +2397,7 @@ export component AppWindow inherits Window {
         online-metadata <=> root.online-metadata;
         online-metadata-changed(v) => { root.online-metadata-changed(v); }
         acc-email: root.acc-email;
+        acc-provider: root.acc-provider;
         acc-display-name: root.acc-display-name;
         acc-initial: root.acc-initial;
         acc-avatar: root.acc-avatar;
@@ -2140,5 +2420,16 @@ export component AppWindow inherits Window {
         remove-avatar => { root.acc-remove-avatar(); }
         set-name(n) => { root.acc-set-name(n); }
         finished => { root.onboarding-finished(); }
+    }
+
+    // ---------- «Liquid Glass»: кнопки окна поверх всего, чтобы окно всегда можно было свернуть и закрыть
+    if root.window-buttons : WindowButtons {
+        x: root.width - self.width;
+        y: 0;
+        maximized: root.window-maximized;
+        bar-h: root.now-playing-open ? Layout.topbar-h : Glassy.bar-h;
+        minimize => { root.window-minimize(); }
+        toggle-maximize => { root.window-toggle-maximize(); }
+        close => { root.window-close(); }
     }
 }

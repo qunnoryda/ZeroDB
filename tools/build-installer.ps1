@@ -33,7 +33,9 @@ try {
     $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages |
         Where-Object name -eq 'installer' | Select-Object -ExpandProperty version
     New-Item -ItemType Directory -Force (Join-Path $repo 'dist') | Out-Null
-    $out = Join-Path $repo "dist\ZeroDB-Setup-$version.exe"
+    # Имя для людей: 2.0.0-preview -> 2.0-preview, 1.5.0 -> 1.5 (как в программе).
+    $shown = $version -replace '^(\d+\.\d+)\.0(?=$|-)', '$1'
+    $out = Join-Path $repo "dist\ZeroDB-Setup-$shown.exe"
     Copy-Item (Join-Path $repo 'target\installer\zerodb-setup.exe') $out -Force
     $mb = [math]::Round((Get-Item $out).Length / 1MB, 1)
     Write-Host "Установщик: $out ($mb МБ)"

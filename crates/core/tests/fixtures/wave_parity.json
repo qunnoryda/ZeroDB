@@ -1,0 +1,3251 @@
+{
+  "now": 86472000000,
+  "picks": [
+    {
+      "before": [],
+      "count": 10,
+      "events": [],
+      "expect": [
+        "Near 0",
+        "Near 1",
+        "Own 7",
+        "New 10",
+        "New 13",
+        "Own 1",
+        "New 12",
+        "Near 2",
+        "Own 5",
+        "New 3"
+      ],
+      "name": "blend",
+      "pool": [
+        {
+          "artist": "Friend 0",
+          "energy": 0.2,
+          "known": true,
+          "title": "Own 0"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.5,
+          "known": true,
+          "rank": 100000,
+          "title": "Own 1"
+        },
+        {
+          "artist": "Friend 2",
+          "energy": 0.8,
+          "known": true,
+          "rank": 200000,
+          "title": "Own 2"
+        },
+        {
+          "artist": "Friend 3",
+          "known": true,
+          "rank": 300000,
+          "title": "Own 3"
+        },
+        {
+          "artist": "Friend 4",
+          "energy": 0.2,
+          "known": true,
+          "rank": 400000,
+          "title": "Own 4"
+        },
+        {
+          "artist": "Friend 0",
+          "energy": 0.5,
+          "known": true,
+          "rank": 500000,
+          "title": "Own 5"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.8,
+          "known": true,
+          "rank": 600000,
+          "title": "Own 6"
+        },
+        {
+          "artist": "Friend 2",
+          "known": true,
+          "rank": 700000,
+          "title": "Own 7"
+        },
+        {
+          "artist": "Stranger 0",
+          "energy": 0.1,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 0"
+        },
+        {
+          "artist": "Stranger 1",
+          "energy": 0.4,
+          "rank": 60000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 1"
+        },
+        {
+          "artist": "Stranger 2",
+          "energy": 0.6,
+          "rank": 120000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 2"
+        },
+        {
+          "artist": "Stranger 3",
+          "energy": 0.9,
+          "rank": 180000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 3"
+        },
+        {
+          "artist": "Stranger 4",
+          "rank": 240000,
+          "title": "New 4"
+        },
+        {
+          "artist": "Stranger 5",
+          "energy": 0.1,
+          "rank": 300000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 5"
+        },
+        {
+          "artist": "Stranger 6",
+          "energy": 0.4,
+          "rank": 360000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 6"
+        },
+        {
+          "artist": "Stranger 7",
+          "energy": 0.6,
+          "rank": 420000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 7"
+        },
+        {
+          "artist": "Stranger 8",
+          "energy": 0.9,
+          "rank": 480000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 8"
+        },
+        {
+          "artist": "Stranger 9",
+          "rank": 540000,
+          "title": "New 9"
+        },
+        {
+          "artist": "Stranger 10",
+          "energy": 0.1,
+          "rank": 600000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 10"
+        },
+        {
+          "artist": "Stranger 11",
+          "energy": 0.4,
+          "rank": 660000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 11"
+        },
+        {
+          "artist": "Stranger 12",
+          "energy": 0.6,
+          "rank": 720000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 12"
+        },
+        {
+          "artist": "Stranger 13",
+          "energy": 0.9,
+          "rank": 780000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 13"
+        },
+        {
+          "artist": "Friend 0",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 0"
+        },
+        {
+          "artist": "Friend 1",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 1"
+        },
+        {
+          "artist": "Friend 2",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 2"
+        },
+        {
+          "artist": "Friend 3",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 3"
+        },
+        {
+          "artist": "Friend 4",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 4"
+        },
+        {
+          "artist": "Friend 5",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 5"
+        },
+        {
+          "artist": "Группа",
+          "known": true,
+          "title": "Песня"
+        },
+        {
+          "artist": "Группа 2",
+          "known": true,
+          "resting": true,
+          "title": "Отдыхает"
+        },
+        {
+          "artist": "Now",
+          "known": true,
+          "title": "Just"
+        },
+        {
+          "artist": "Bad",
+          "title": "Banned"
+        }
+      ],
+      "salt": 1,
+      "settings": ",,",
+      "taste": {
+        "artists": {
+          "friend 0": 1.0,
+          "friend 1": 0.7,
+          "friend 2": 0.4,
+          "stranger 3": 0.2
+        },
+        "just_now": [
+          [
+            "just",
+            "now"
+          ]
+        ],
+        "lately": [
+          [
+            "own 2",
+            "friend 2"
+          ]
+        ],
+        "weights": {
+          "own 1\nfriend 1": 1.0,
+          "own 5\nfriend 0": 0.5
+        }
+      }
+    },
+    {
+      "before": [],
+      "count": 10,
+      "events": [],
+      "expect": [
+        "Near 0",
+        "Near 1",
+        "Own 7",
+        "New 10",
+        "New 3",
+        "Own 1",
+        "New 5",
+        "Near 2",
+        "Own 5",
+        "Near 4"
+      ],
+      "name": "blend_other_salt",
+      "pool": [
+        {
+          "artist": "Friend 0",
+          "energy": 0.2,
+          "known": true,
+          "title": "Own 0"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.5,
+          "known": true,
+          "rank": 100000,
+          "title": "Own 1"
+        },
+        {
+          "artist": "Friend 2",
+          "energy": 0.8,
+          "known": true,
+          "rank": 200000,
+          "title": "Own 2"
+        },
+        {
+          "artist": "Friend 3",
+          "known": true,
+          "rank": 300000,
+          "title": "Own 3"
+        },
+        {
+          "artist": "Friend 4",
+          "energy": 0.2,
+          "known": true,
+          "rank": 400000,
+          "title": "Own 4"
+        },
+        {
+          "artist": "Friend 0",
+          "energy": 0.5,
+          "known": true,
+          "rank": 500000,
+          "title": "Own 5"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.8,
+          "known": true,
+          "rank": 600000,
+          "title": "Own 6"
+        },
+        {
+          "artist": "Friend 2",
+          "known": true,
+          "rank": 700000,
+          "title": "Own 7"
+        },
+        {
+          "artist": "Stranger 0",
+          "energy": 0.1,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 0"
+        },
+        {
+          "artist": "Stranger 1",
+          "energy": 0.4,
+          "rank": 60000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 1"
+        },
+        {
+          "artist": "Stranger 2",
+          "energy": 0.6,
+          "rank": 120000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 2"
+        },
+        {
+          "artist": "Stranger 3",
+          "energy": 0.9,
+          "rank": 180000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 3"
+        },
+        {
+          "artist": "Stranger 4",
+          "rank": 240000,
+          "title": "New 4"
+        },
+        {
+          "artist": "Stranger 5",
+          "energy": 0.1,
+          "rank": 300000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 5"
+        },
+        {
+          "artist": "Stranger 6",
+          "energy": 0.4,
+          "rank": 360000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 6"
+        },
+        {
+          "artist": "Stranger 7",
+          "energy": 0.6,
+          "rank": 420000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 7"
+        },
+        {
+          "artist": "Stranger 8",
+          "energy": 0.9,
+          "rank": 480000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 8"
+        },
+        {
+          "artist": "Stranger 9",
+          "rank": 540000,
+          "title": "New 9"
+        },
+        {
+          "artist": "Stranger 10",
+          "energy": 0.1,
+          "rank": 600000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 10"
+        },
+        {
+          "artist": "Stranger 11",
+          "energy": 0.4,
+          "rank": 660000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 11"
+        },
+        {
+          "artist": "Stranger 12",
+          "energy": 0.6,
+          "rank": 720000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 12"
+        },
+        {
+          "artist": "Stranger 13",
+          "energy": 0.9,
+          "rank": 780000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 13"
+        },
+        {
+          "artist": "Friend 0",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 0"
+        },
+        {
+          "artist": "Friend 1",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 1"
+        },
+        {
+          "artist": "Friend 2",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 2"
+        },
+        {
+          "artist": "Friend 3",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 3"
+        },
+        {
+          "artist": "Friend 4",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 4"
+        },
+        {
+          "artist": "Friend 5",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 5"
+        },
+        {
+          "artist": "Группа",
+          "known": true,
+          "title": "Песня"
+        },
+        {
+          "artist": "Группа 2",
+          "known": true,
+          "resting": true,
+          "title": "Отдыхает"
+        },
+        {
+          "artist": "Now",
+          "known": true,
+          "title": "Just"
+        },
+        {
+          "artist": "Bad",
+          "title": "Banned"
+        }
+      ],
+      "salt": 987654,
+      "settings": ",,",
+      "taste": {
+        "artists": {
+          "friend 0": 1.0,
+          "friend 1": 0.7,
+          "friend 2": 0.4,
+          "stranger 3": 0.2
+        },
+        "just_now": [
+          [
+            "just",
+            "now"
+          ]
+        ],
+        "lately": [
+          [
+            "own 2",
+            "friend 2"
+          ]
+        ],
+        "weights": {
+          "own 1\nfriend 1": 1.0,
+          "own 5\nfriend 0": 0.5
+        }
+      }
+    },
+    {
+      "before": [
+        {
+          "artist": "Friend 0",
+          "known": true,
+          "title": "Own 0"
+        },
+        {
+          "artist": "Stranger 9",
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "Prior"
+        }
+      ],
+      "count": 10,
+      "events": [
+        {
+          "artist": "Bad",
+          "at": 86470200000,
+          "known": false,
+          "signal": "Dislike",
+          "title": "t"
+        },
+        {
+          "artist": "Friend 1",
+          "at": 86470800000,
+          "energy": 70,
+          "known": true,
+          "part": 100,
+          "signal": "Finish",
+          "sources": [
+            [
+              "s2",
+              "x"
+            ]
+          ],
+          "title": "t"
+        },
+        {
+          "artist": "Stranger 0",
+          "at": 86471400000,
+          "energy": 10,
+          "known": false,
+          "seconds": 6,
+          "signal": "Skip",
+          "sources": [
+            [
+              "s1",
+              "x"
+            ]
+          ],
+          "title": "t"
+        }
+      ],
+      "expect": [
+        "Near 1",
+        "New 13",
+        "Own 5",
+        "New 3",
+        "Own 1",
+        "Near 2",
+        "Песня",
+        "Own 3",
+        "New 12",
+        "New 8"
+      ],
+      "name": "after_reactions",
+      "pool": [
+        {
+          "artist": "Friend 0",
+          "energy": 0.2,
+          "known": true,
+          "title": "Own 0"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.5,
+          "known": true,
+          "rank": 100000,
+          "title": "Own 1"
+        },
+        {
+          "artist": "Friend 2",
+          "energy": 0.8,
+          "known": true,
+          "rank": 200000,
+          "title": "Own 2"
+        },
+        {
+          "artist": "Friend 3",
+          "known": true,
+          "rank": 300000,
+          "title": "Own 3"
+        },
+        {
+          "artist": "Friend 4",
+          "energy": 0.2,
+          "known": true,
+          "rank": 400000,
+          "title": "Own 4"
+        },
+        {
+          "artist": "Friend 0",
+          "energy": 0.5,
+          "known": true,
+          "rank": 500000,
+          "title": "Own 5"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.8,
+          "known": true,
+          "rank": 600000,
+          "title": "Own 6"
+        },
+        {
+          "artist": "Friend 2",
+          "known": true,
+          "rank": 700000,
+          "title": "Own 7"
+        },
+        {
+          "artist": "Stranger 0",
+          "energy": 0.1,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 0"
+        },
+        {
+          "artist": "Stranger 1",
+          "energy": 0.4,
+          "rank": 60000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 1"
+        },
+        {
+          "artist": "Stranger 2",
+          "energy": 0.6,
+          "rank": 120000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 2"
+        },
+        {
+          "artist": "Stranger 3",
+          "energy": 0.9,
+          "rank": 180000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 3"
+        },
+        {
+          "artist": "Stranger 4",
+          "rank": 240000,
+          "title": "New 4"
+        },
+        {
+          "artist": "Stranger 5",
+          "energy": 0.1,
+          "rank": 300000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 5"
+        },
+        {
+          "artist": "Stranger 6",
+          "energy": 0.4,
+          "rank": 360000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 6"
+        },
+        {
+          "artist": "Stranger 7",
+          "energy": 0.6,
+          "rank": 420000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 7"
+        },
+        {
+          "artist": "Stranger 8",
+          "energy": 0.9,
+          "rank": 480000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 8"
+        },
+        {
+          "artist": "Stranger 9",
+          "rank": 540000,
+          "title": "New 9"
+        },
+        {
+          "artist": "Stranger 10",
+          "energy": 0.1,
+          "rank": 600000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 10"
+        },
+        {
+          "artist": "Stranger 11",
+          "energy": 0.4,
+          "rank": 660000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 11"
+        },
+        {
+          "artist": "Stranger 12",
+          "energy": 0.6,
+          "rank": 720000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 12"
+        },
+        {
+          "artist": "Stranger 13",
+          "energy": 0.9,
+          "rank": 780000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 13"
+        },
+        {
+          "artist": "Friend 0",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 0"
+        },
+        {
+          "artist": "Friend 1",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 1"
+        },
+        {
+          "artist": "Friend 2",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 2"
+        },
+        {
+          "artist": "Friend 3",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 3"
+        },
+        {
+          "artist": "Friend 4",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 4"
+        },
+        {
+          "artist": "Friend 5",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 5"
+        },
+        {
+          "artist": "Группа",
+          "known": true,
+          "title": "Песня"
+        },
+        {
+          "artist": "Группа 2",
+          "known": true,
+          "resting": true,
+          "title": "Отдыхает"
+        },
+        {
+          "artist": "Now",
+          "known": true,
+          "title": "Just"
+        },
+        {
+          "artist": "Bad",
+          "title": "Banned"
+        }
+      ],
+      "salt": 42,
+      "settings": ",,",
+      "taste": {
+        "artists": {
+          "friend 0": 1.0,
+          "friend 1": 0.7,
+          "friend 2": 0.4,
+          "stranger 3": 0.2
+        },
+        "just_now": [
+          [
+            "just",
+            "now"
+          ]
+        ],
+        "lately": [
+          [
+            "own 2",
+            "friend 2"
+          ]
+        ],
+        "weights": {
+          "own 1\nfriend 1": 1.0,
+          "own 5\nfriend 0": 0.5
+        }
+      }
+    },
+    {
+      "before": [],
+      "count": 8,
+      "events": [
+        {
+          "artist": "Bad",
+          "at": 86470200000,
+          "known": false,
+          "signal": "Dislike",
+          "title": "t"
+        },
+        {
+          "artist": "Friend 1",
+          "at": 86470800000,
+          "energy": 70,
+          "known": true,
+          "part": 100,
+          "signal": "Finish",
+          "sources": [
+            [
+              "s2",
+              "x"
+            ]
+          ],
+          "title": "t"
+        },
+        {
+          "artist": "Stranger 0",
+          "at": 86471400000,
+          "energy": 10,
+          "known": false,
+          "seconds": 6,
+          "signal": "Skip",
+          "sources": [
+            [
+              "s1",
+              "x"
+            ]
+          ],
+          "title": "t"
+        }
+      ],
+      "expect": [
+        "Own 1",
+        "Own 5",
+        "Own 7",
+        "Own 3",
+        "Own 6",
+        "Own 0",
+        "Песня",
+        "Own 4"
+      ],
+      "name": "favorite",
+      "pool": [
+        {
+          "artist": "Friend 0",
+          "energy": 0.2,
+          "known": true,
+          "title": "Own 0"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.5,
+          "known": true,
+          "rank": 100000,
+          "title": "Own 1"
+        },
+        {
+          "artist": "Friend 2",
+          "energy": 0.8,
+          "known": true,
+          "rank": 200000,
+          "title": "Own 2"
+        },
+        {
+          "artist": "Friend 3",
+          "known": true,
+          "rank": 300000,
+          "title": "Own 3"
+        },
+        {
+          "artist": "Friend 4",
+          "energy": 0.2,
+          "known": true,
+          "rank": 400000,
+          "title": "Own 4"
+        },
+        {
+          "artist": "Friend 0",
+          "energy": 0.5,
+          "known": true,
+          "rank": 500000,
+          "title": "Own 5"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.8,
+          "known": true,
+          "rank": 600000,
+          "title": "Own 6"
+        },
+        {
+          "artist": "Friend 2",
+          "known": true,
+          "rank": 700000,
+          "title": "Own 7"
+        },
+        {
+          "artist": "Stranger 0",
+          "energy": 0.1,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 0"
+        },
+        {
+          "artist": "Stranger 1",
+          "energy": 0.4,
+          "rank": 60000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 1"
+        },
+        {
+          "artist": "Stranger 2",
+          "energy": 0.6,
+          "rank": 120000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 2"
+        },
+        {
+          "artist": "Stranger 3",
+          "energy": 0.9,
+          "rank": 180000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 3"
+        },
+        {
+          "artist": "Stranger 4",
+          "rank": 240000,
+          "title": "New 4"
+        },
+        {
+          "artist": "Stranger 5",
+          "energy": 0.1,
+          "rank": 300000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 5"
+        },
+        {
+          "artist": "Stranger 6",
+          "energy": 0.4,
+          "rank": 360000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 6"
+        },
+        {
+          "artist": "Stranger 7",
+          "energy": 0.6,
+          "rank": 420000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 7"
+        },
+        {
+          "artist": "Stranger 8",
+          "energy": 0.9,
+          "rank": 480000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 8"
+        },
+        {
+          "artist": "Stranger 9",
+          "rank": 540000,
+          "title": "New 9"
+        },
+        {
+          "artist": "Stranger 10",
+          "energy": 0.1,
+          "rank": 600000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 10"
+        },
+        {
+          "artist": "Stranger 11",
+          "energy": 0.4,
+          "rank": 660000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 11"
+        },
+        {
+          "artist": "Stranger 12",
+          "energy": 0.6,
+          "rank": 720000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 12"
+        },
+        {
+          "artist": "Stranger 13",
+          "energy": 0.9,
+          "rank": 780000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 13"
+        },
+        {
+          "artist": "Friend 0",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 0"
+        },
+        {
+          "artist": "Friend 1",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 1"
+        },
+        {
+          "artist": "Friend 2",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 2"
+        },
+        {
+          "artist": "Friend 3",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 3"
+        },
+        {
+          "artist": "Friend 4",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 4"
+        },
+        {
+          "artist": "Friend 5",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 5"
+        },
+        {
+          "artist": "Группа",
+          "known": true,
+          "title": "Песня"
+        },
+        {
+          "artist": "Группа 2",
+          "known": true,
+          "resting": true,
+          "title": "Отдыхает"
+        },
+        {
+          "artist": "Now",
+          "known": true,
+          "title": "Just"
+        },
+        {
+          "artist": "Bad",
+          "title": "Banned"
+        }
+      ],
+      "salt": 7,
+      "settings": ",favorite,",
+      "taste": {
+        "artists": {
+          "friend 0": 1.0,
+          "friend 1": 0.7,
+          "friend 2": 0.4,
+          "stranger 3": 0.2
+        },
+        "just_now": [
+          [
+            "just",
+            "now"
+          ]
+        ],
+        "lately": [
+          [
+            "own 2",
+            "friend 2"
+          ]
+        ],
+        "weights": {
+          "own 1\nfriend 1": 1.0,
+          "own 5\nfriend 0": 0.5
+        }
+      }
+    },
+    {
+      "before": [],
+      "count": 8,
+      "events": [
+        {
+          "artist": "Bad",
+          "at": 86470200000,
+          "known": false,
+          "signal": "Dislike",
+          "title": "t"
+        },
+        {
+          "artist": "Friend 1",
+          "at": 86470800000,
+          "energy": 70,
+          "known": true,
+          "part": 100,
+          "signal": "Finish",
+          "sources": [
+            [
+              "s2",
+              "x"
+            ]
+          ],
+          "title": "t"
+        },
+        {
+          "artist": "Stranger 0",
+          "at": 86471400000,
+          "energy": 10,
+          "known": false,
+          "seconds": 6,
+          "signal": "Skip",
+          "sources": [
+            [
+              "s1",
+              "x"
+            ]
+          ],
+          "title": "t"
+        }
+      ],
+      "expect": [
+        "Near 1",
+        "New 3",
+        "New 8",
+        "Near 0",
+        "New 13",
+        "Near 2",
+        "Near 3",
+        "Near 5"
+      ],
+      "name": "discover",
+      "pool": [
+        {
+          "artist": "Friend 0",
+          "energy": 0.2,
+          "known": true,
+          "title": "Own 0"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.5,
+          "known": true,
+          "rank": 100000,
+          "title": "Own 1"
+        },
+        {
+          "artist": "Friend 2",
+          "energy": 0.8,
+          "known": true,
+          "rank": 200000,
+          "title": "Own 2"
+        },
+        {
+          "artist": "Friend 3",
+          "known": true,
+          "rank": 300000,
+          "title": "Own 3"
+        },
+        {
+          "artist": "Friend 4",
+          "energy": 0.2,
+          "known": true,
+          "rank": 400000,
+          "title": "Own 4"
+        },
+        {
+          "artist": "Friend 0",
+          "energy": 0.5,
+          "known": true,
+          "rank": 500000,
+          "title": "Own 5"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.8,
+          "known": true,
+          "rank": 600000,
+          "title": "Own 6"
+        },
+        {
+          "artist": "Friend 2",
+          "known": true,
+          "rank": 700000,
+          "title": "Own 7"
+        },
+        {
+          "artist": "Stranger 0",
+          "energy": 0.1,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 0"
+        },
+        {
+          "artist": "Stranger 1",
+          "energy": 0.4,
+          "rank": 60000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 1"
+        },
+        {
+          "artist": "Stranger 2",
+          "energy": 0.6,
+          "rank": 120000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 2"
+        },
+        {
+          "artist": "Stranger 3",
+          "energy": 0.9,
+          "rank": 180000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 3"
+        },
+        {
+          "artist": "Stranger 4",
+          "rank": 240000,
+          "title": "New 4"
+        },
+        {
+          "artist": "Stranger 5",
+          "energy": 0.1,
+          "rank": 300000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 5"
+        },
+        {
+          "artist": "Stranger 6",
+          "energy": 0.4,
+          "rank": 360000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 6"
+        },
+        {
+          "artist": "Stranger 7",
+          "energy": 0.6,
+          "rank": 420000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 7"
+        },
+        {
+          "artist": "Stranger 8",
+          "energy": 0.9,
+          "rank": 480000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 8"
+        },
+        {
+          "artist": "Stranger 9",
+          "rank": 540000,
+          "title": "New 9"
+        },
+        {
+          "artist": "Stranger 10",
+          "energy": 0.1,
+          "rank": 600000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 10"
+        },
+        {
+          "artist": "Stranger 11",
+          "energy": 0.4,
+          "rank": 660000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 11"
+        },
+        {
+          "artist": "Stranger 12",
+          "energy": 0.6,
+          "rank": 720000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 12"
+        },
+        {
+          "artist": "Stranger 13",
+          "energy": 0.9,
+          "rank": 780000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 13"
+        },
+        {
+          "artist": "Friend 0",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 0"
+        },
+        {
+          "artist": "Friend 1",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 1"
+        },
+        {
+          "artist": "Friend 2",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 2"
+        },
+        {
+          "artist": "Friend 3",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 3"
+        },
+        {
+          "artist": "Friend 4",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 4"
+        },
+        {
+          "artist": "Friend 5",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 5"
+        },
+        {
+          "artist": "Группа",
+          "known": true,
+          "title": "Песня"
+        },
+        {
+          "artist": "Группа 2",
+          "known": true,
+          "resting": true,
+          "title": "Отдыхает"
+        },
+        {
+          "artist": "Now",
+          "known": true,
+          "title": "Just"
+        },
+        {
+          "artist": "Bad",
+          "title": "Banned"
+        }
+      ],
+      "salt": 7,
+      "settings": ",discover,",
+      "taste": {
+        "artists": {
+          "friend 0": 1.0,
+          "friend 1": 0.7,
+          "friend 2": 0.4,
+          "stranger 3": 0.2
+        },
+        "just_now": [
+          [
+            "just",
+            "now"
+          ]
+        ],
+        "lately": [
+          [
+            "own 2",
+            "friend 2"
+          ]
+        ],
+        "weights": {
+          "own 1\nfriend 1": 1.0,
+          "own 5\nfriend 0": 0.5
+        }
+      }
+    },
+    {
+      "before": [],
+      "count": 8,
+      "events": [],
+      "expect": [
+        "Near 0",
+        "New 13",
+        "New 11",
+        "Near 1",
+        "Own 5",
+        "New 8",
+        "Near 2",
+        "New 6"
+      ],
+      "name": "popular",
+      "pool": [
+        {
+          "artist": "Friend 0",
+          "energy": 0.2,
+          "known": true,
+          "title": "Own 0"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.5,
+          "known": true,
+          "rank": 100000,
+          "title": "Own 1"
+        },
+        {
+          "artist": "Friend 2",
+          "energy": 0.8,
+          "known": true,
+          "rank": 200000,
+          "title": "Own 2"
+        },
+        {
+          "artist": "Friend 3",
+          "known": true,
+          "rank": 300000,
+          "title": "Own 3"
+        },
+        {
+          "artist": "Friend 4",
+          "energy": 0.2,
+          "known": true,
+          "rank": 400000,
+          "title": "Own 4"
+        },
+        {
+          "artist": "Friend 0",
+          "energy": 0.5,
+          "known": true,
+          "rank": 500000,
+          "title": "Own 5"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.8,
+          "known": true,
+          "rank": 600000,
+          "title": "Own 6"
+        },
+        {
+          "artist": "Friend 2",
+          "known": true,
+          "rank": 700000,
+          "title": "Own 7"
+        },
+        {
+          "artist": "Stranger 0",
+          "energy": 0.1,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 0"
+        },
+        {
+          "artist": "Stranger 1",
+          "energy": 0.4,
+          "rank": 60000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 1"
+        },
+        {
+          "artist": "Stranger 2",
+          "energy": 0.6,
+          "rank": 120000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 2"
+        },
+        {
+          "artist": "Stranger 3",
+          "energy": 0.9,
+          "rank": 180000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 3"
+        },
+        {
+          "artist": "Stranger 4",
+          "rank": 240000,
+          "title": "New 4"
+        },
+        {
+          "artist": "Stranger 5",
+          "energy": 0.1,
+          "rank": 300000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 5"
+        },
+        {
+          "artist": "Stranger 6",
+          "energy": 0.4,
+          "rank": 360000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 6"
+        },
+        {
+          "artist": "Stranger 7",
+          "energy": 0.6,
+          "rank": 420000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 7"
+        },
+        {
+          "artist": "Stranger 8",
+          "energy": 0.9,
+          "rank": 480000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 8"
+        },
+        {
+          "artist": "Stranger 9",
+          "rank": 540000,
+          "title": "New 9"
+        },
+        {
+          "artist": "Stranger 10",
+          "energy": 0.1,
+          "rank": 600000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 10"
+        },
+        {
+          "artist": "Stranger 11",
+          "energy": 0.4,
+          "rank": 660000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 11"
+        },
+        {
+          "artist": "Stranger 12",
+          "energy": 0.6,
+          "rank": 720000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 12"
+        },
+        {
+          "artist": "Stranger 13",
+          "energy": 0.9,
+          "rank": 780000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 13"
+        },
+        {
+          "artist": "Friend 0",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 0"
+        },
+        {
+          "artist": "Friend 1",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 1"
+        },
+        {
+          "artist": "Friend 2",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 2"
+        },
+        {
+          "artist": "Friend 3",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 3"
+        },
+        {
+          "artist": "Friend 4",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 4"
+        },
+        {
+          "artist": "Friend 5",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 5"
+        },
+        {
+          "artist": "Группа",
+          "known": true,
+          "title": "Песня"
+        },
+        {
+          "artist": "Группа 2",
+          "known": true,
+          "resting": true,
+          "title": "Отдыхает"
+        },
+        {
+          "artist": "Now",
+          "known": true,
+          "title": "Just"
+        },
+        {
+          "artist": "Bad",
+          "title": "Banned"
+        }
+      ],
+      "salt": 7,
+      "settings": ",popular,",
+      "taste": {
+        "artists": {
+          "friend 0": 1.0,
+          "friend 1": 0.7,
+          "friend 2": 0.4,
+          "stranger 3": 0.2
+        },
+        "just_now": [
+          [
+            "just",
+            "now"
+          ]
+        ],
+        "lately": [
+          [
+            "own 2",
+            "friend 2"
+          ]
+        ],
+        "weights": {
+          "own 1\nfriend 1": 1.0,
+          "own 5\nfriend 0": 0.5
+        }
+      }
+    },
+    {
+      "before": [],
+      "count": 8,
+      "events": [
+        {
+          "artist": "Bad",
+          "at": 86470200000,
+          "known": false,
+          "signal": "Dislike",
+          "title": "t"
+        },
+        {
+          "artist": "Friend 1",
+          "at": 86470800000,
+          "energy": 70,
+          "known": true,
+          "part": 100,
+          "signal": "Finish",
+          "sources": [
+            [
+              "s2",
+              "x"
+            ]
+          ],
+          "title": "t"
+        },
+        {
+          "artist": "Stranger 0",
+          "at": 86471400000,
+          "energy": 10,
+          "known": false,
+          "seconds": 6,
+          "signal": "Skip",
+          "sources": [
+            [
+              "s1",
+              "x"
+            ]
+          ],
+          "title": "t"
+        }
+      ],
+      "expect": [
+        "New 11",
+        "Own 1",
+        "New 6",
+        "New 1",
+        "Own 0",
+        "New 10",
+        "Own 4",
+        "Near 1"
+      ],
+      "name": "calm",
+      "pool": [
+        {
+          "artist": "Friend 0",
+          "energy": 0.2,
+          "known": true,
+          "title": "Own 0"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.5,
+          "known": true,
+          "rank": 100000,
+          "title": "Own 1"
+        },
+        {
+          "artist": "Friend 2",
+          "energy": 0.8,
+          "known": true,
+          "rank": 200000,
+          "title": "Own 2"
+        },
+        {
+          "artist": "Friend 3",
+          "known": true,
+          "rank": 300000,
+          "title": "Own 3"
+        },
+        {
+          "artist": "Friend 4",
+          "energy": 0.2,
+          "known": true,
+          "rank": 400000,
+          "title": "Own 4"
+        },
+        {
+          "artist": "Friend 0",
+          "energy": 0.5,
+          "known": true,
+          "rank": 500000,
+          "title": "Own 5"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.8,
+          "known": true,
+          "rank": 600000,
+          "title": "Own 6"
+        },
+        {
+          "artist": "Friend 2",
+          "known": true,
+          "rank": 700000,
+          "title": "Own 7"
+        },
+        {
+          "artist": "Stranger 0",
+          "energy": 0.1,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 0"
+        },
+        {
+          "artist": "Stranger 1",
+          "energy": 0.4,
+          "rank": 60000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 1"
+        },
+        {
+          "artist": "Stranger 2",
+          "energy": 0.6,
+          "rank": 120000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 2"
+        },
+        {
+          "artist": "Stranger 3",
+          "energy": 0.9,
+          "rank": 180000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 3"
+        },
+        {
+          "artist": "Stranger 4",
+          "rank": 240000,
+          "title": "New 4"
+        },
+        {
+          "artist": "Stranger 5",
+          "energy": 0.1,
+          "rank": 300000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 5"
+        },
+        {
+          "artist": "Stranger 6",
+          "energy": 0.4,
+          "rank": 360000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 6"
+        },
+        {
+          "artist": "Stranger 7",
+          "energy": 0.6,
+          "rank": 420000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 7"
+        },
+        {
+          "artist": "Stranger 8",
+          "energy": 0.9,
+          "rank": 480000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 8"
+        },
+        {
+          "artist": "Stranger 9",
+          "rank": 540000,
+          "title": "New 9"
+        },
+        {
+          "artist": "Stranger 10",
+          "energy": 0.1,
+          "rank": 600000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 10"
+        },
+        {
+          "artist": "Stranger 11",
+          "energy": 0.4,
+          "rank": 660000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 11"
+        },
+        {
+          "artist": "Stranger 12",
+          "energy": 0.6,
+          "rank": 720000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 12"
+        },
+        {
+          "artist": "Stranger 13",
+          "energy": 0.9,
+          "rank": 780000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 13"
+        },
+        {
+          "artist": "Friend 0",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 0"
+        },
+        {
+          "artist": "Friend 1",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 1"
+        },
+        {
+          "artist": "Friend 2",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 2"
+        },
+        {
+          "artist": "Friend 3",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 3"
+        },
+        {
+          "artist": "Friend 4",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 4"
+        },
+        {
+          "artist": "Friend 5",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 5"
+        },
+        {
+          "artist": "Группа",
+          "known": true,
+          "title": "Песня"
+        },
+        {
+          "artist": "Группа 2",
+          "known": true,
+          "resting": true,
+          "title": "Отдыхает"
+        },
+        {
+          "artist": "Now",
+          "known": true,
+          "title": "Just"
+        },
+        {
+          "artist": "Bad",
+          "title": "Banned"
+        }
+      ],
+      "salt": 5,
+      "settings": ",,calm",
+      "taste": {
+        "artists": {
+          "friend 0": 1.0,
+          "friend 1": 0.7,
+          "friend 2": 0.4,
+          "stranger 3": 0.2
+        },
+        "just_now": [
+          [
+            "just",
+            "now"
+          ]
+        ],
+        "lately": [
+          [
+            "own 2",
+            "friend 2"
+          ]
+        ],
+        "weights": {
+          "own 1\nfriend 1": 1.0,
+          "own 5\nfriend 0": 0.5
+        }
+      }
+    },
+    {
+      "before": [],
+      "count": 8,
+      "events": [
+        {
+          "artist": "Z",
+          "at": 86464800000,
+          "energy": 95,
+          "signal": "Finish",
+          "title": "t"
+        }
+      ],
+      "expect": [
+        "Near 1",
+        "New 8",
+        "Own 2",
+        "New 10",
+        "Near 5",
+        "Own 6",
+        "New 12",
+        "New 13"
+      ],
+      "name": "sport_with_history",
+      "pool": [
+        {
+          "artist": "Friend 0",
+          "energy": 0.2,
+          "known": true,
+          "title": "Own 0"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.5,
+          "known": true,
+          "rank": 100000,
+          "title": "Own 1"
+        },
+        {
+          "artist": "Friend 2",
+          "energy": 0.8,
+          "known": true,
+          "rank": 200000,
+          "title": "Own 2"
+        },
+        {
+          "artist": "Friend 3",
+          "known": true,
+          "rank": 300000,
+          "title": "Own 3"
+        },
+        {
+          "artist": "Friend 4",
+          "energy": 0.2,
+          "known": true,
+          "rank": 400000,
+          "title": "Own 4"
+        },
+        {
+          "artist": "Friend 0",
+          "energy": 0.5,
+          "known": true,
+          "rank": 500000,
+          "title": "Own 5"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.8,
+          "known": true,
+          "rank": 600000,
+          "title": "Own 6"
+        },
+        {
+          "artist": "Friend 2",
+          "known": true,
+          "rank": 700000,
+          "title": "Own 7"
+        },
+        {
+          "artist": "Stranger 0",
+          "energy": 0.1,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 0"
+        },
+        {
+          "artist": "Stranger 1",
+          "energy": 0.4,
+          "rank": 60000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 1"
+        },
+        {
+          "artist": "Stranger 2",
+          "energy": 0.6,
+          "rank": 120000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 2"
+        },
+        {
+          "artist": "Stranger 3",
+          "energy": 0.9,
+          "rank": 180000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 3"
+        },
+        {
+          "artist": "Stranger 4",
+          "rank": 240000,
+          "title": "New 4"
+        },
+        {
+          "artist": "Stranger 5",
+          "energy": 0.1,
+          "rank": 300000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 5"
+        },
+        {
+          "artist": "Stranger 6",
+          "energy": 0.4,
+          "rank": 360000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 6"
+        },
+        {
+          "artist": "Stranger 7",
+          "energy": 0.6,
+          "rank": 420000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 7"
+        },
+        {
+          "artist": "Stranger 8",
+          "energy": 0.9,
+          "rank": 480000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 8"
+        },
+        {
+          "artist": "Stranger 9",
+          "rank": 540000,
+          "title": "New 9"
+        },
+        {
+          "artist": "Stranger 10",
+          "energy": 0.1,
+          "rank": 600000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 10"
+        },
+        {
+          "artist": "Stranger 11",
+          "energy": 0.4,
+          "rank": 660000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 11"
+        },
+        {
+          "artist": "Stranger 12",
+          "energy": 0.6,
+          "rank": 720000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 12"
+        },
+        {
+          "artist": "Stranger 13",
+          "energy": 0.9,
+          "rank": 780000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 13"
+        },
+        {
+          "artist": "Friend 0",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 0"
+        },
+        {
+          "artist": "Friend 1",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 1"
+        },
+        {
+          "artist": "Friend 2",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 2"
+        },
+        {
+          "artist": "Friend 3",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 3"
+        },
+        {
+          "artist": "Friend 4",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 4"
+        },
+        {
+          "artist": "Friend 5",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 5"
+        },
+        {
+          "artist": "Группа",
+          "known": true,
+          "title": "Песня"
+        },
+        {
+          "artist": "Группа 2",
+          "known": true,
+          "resting": true,
+          "title": "Отдыхает"
+        },
+        {
+          "artist": "Now",
+          "known": true,
+          "title": "Just"
+        },
+        {
+          "artist": "Bad",
+          "title": "Banned"
+        }
+      ],
+      "salt": 11,
+      "settings": ",,",
+      "taste": {
+        "artists": {},
+        "just_now": [],
+        "lately": [],
+        "weights": {}
+      }
+    },
+    {
+      "before": [],
+      "count": 40,
+      "events": [
+        {
+          "artist": "Bad",
+          "at": 86470200000,
+          "known": false,
+          "signal": "Dislike",
+          "title": "t"
+        },
+        {
+          "artist": "Friend 1",
+          "at": 86470800000,
+          "energy": 70,
+          "known": true,
+          "part": 100,
+          "signal": "Finish",
+          "sources": [
+            [
+              "s2",
+              "x"
+            ]
+          ],
+          "title": "t"
+        },
+        {
+          "artist": "Stranger 0",
+          "at": 86471400000,
+          "energy": 10,
+          "known": false,
+          "seconds": 6,
+          "signal": "Skip",
+          "sources": [
+            [
+              "s1",
+              "x"
+            ]
+          ],
+          "title": "t"
+        }
+      ],
+      "expect": [
+        "Near 1",
+        "New 8",
+        "Own 5",
+        "New 13",
+        "Own 1",
+        "New 7",
+        "Own 7",
+        "Near 0",
+        "Own 6",
+        "New 12",
+        "New 3",
+        "Own 0",
+        "Near 2",
+        "Песня",
+        "New 2",
+        "Own 3",
+        "Near 4",
+        "Own 2",
+        "New 10",
+        "Near 3",
+        "Own 4",
+        "Near 5",
+        "New 6",
+        "New 5",
+        "New 11",
+        "New 1",
+        "New 4",
+        "New 9",
+        "New 0",
+        "Отдыхает",
+        "Just",
+        "Banned"
+      ],
+      "name": "everything",
+      "pool": [
+        {
+          "artist": "Friend 0",
+          "energy": 0.2,
+          "known": true,
+          "title": "Own 0"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.5,
+          "known": true,
+          "rank": 100000,
+          "title": "Own 1"
+        },
+        {
+          "artist": "Friend 2",
+          "energy": 0.8,
+          "known": true,
+          "rank": 200000,
+          "title": "Own 2"
+        },
+        {
+          "artist": "Friend 3",
+          "known": true,
+          "rank": 300000,
+          "title": "Own 3"
+        },
+        {
+          "artist": "Friend 4",
+          "energy": 0.2,
+          "known": true,
+          "rank": 400000,
+          "title": "Own 4"
+        },
+        {
+          "artist": "Friend 0",
+          "energy": 0.5,
+          "known": true,
+          "rank": 500000,
+          "title": "Own 5"
+        },
+        {
+          "artist": "Friend 1",
+          "energy": 0.8,
+          "known": true,
+          "rank": 600000,
+          "title": "Own 6"
+        },
+        {
+          "artist": "Friend 2",
+          "known": true,
+          "rank": 700000,
+          "title": "Own 7"
+        },
+        {
+          "artist": "Stranger 0",
+          "energy": 0.1,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 0"
+        },
+        {
+          "artist": "Stranger 1",
+          "energy": 0.4,
+          "rank": 60000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 1"
+        },
+        {
+          "artist": "Stranger 2",
+          "energy": 0.6,
+          "rank": 120000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 2"
+        },
+        {
+          "artist": "Stranger 3",
+          "energy": 0.9,
+          "rank": 180000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 3"
+        },
+        {
+          "artist": "Stranger 4",
+          "rank": 240000,
+          "title": "New 4"
+        },
+        {
+          "artist": "Stranger 5",
+          "energy": 0.1,
+          "rank": 300000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 5"
+        },
+        {
+          "artist": "Stranger 6",
+          "energy": 0.4,
+          "rank": 360000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 6"
+        },
+        {
+          "artist": "Stranger 7",
+          "energy": 0.6,
+          "rank": 420000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 7"
+        },
+        {
+          "artist": "Stranger 8",
+          "energy": 0.9,
+          "rank": 480000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 8"
+        },
+        {
+          "artist": "Stranger 9",
+          "rank": 540000,
+          "title": "New 9"
+        },
+        {
+          "artist": "Stranger 10",
+          "energy": 0.1,
+          "rank": 600000,
+          "sources": {
+            "s1\nx": 1.0
+          },
+          "title": "New 10"
+        },
+        {
+          "artist": "Stranger 11",
+          "energy": 0.4,
+          "rank": 660000,
+          "sources": {
+            "s1\nx": 0.8,
+            "s2\nx": 0.7
+          },
+          "title": "New 11"
+        },
+        {
+          "artist": "Stranger 12",
+          "energy": 0.6,
+          "rank": 720000,
+          "sources": {
+            "s3\nx": 0.5
+          },
+          "title": "New 12"
+        },
+        {
+          "artist": "Stranger 13",
+          "energy": 0.9,
+          "rank": 780000,
+          "sources": {
+            "s2\nx": 0.9,
+            "s4\nx": 0.6
+          },
+          "title": "New 13"
+        },
+        {
+          "artist": "Friend 0",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 0"
+        },
+        {
+          "artist": "Friend 1",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 1"
+        },
+        {
+          "artist": "Friend 2",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 2"
+        },
+        {
+          "artist": "Friend 3",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 3"
+        },
+        {
+          "artist": "Friend 4",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 4"
+        },
+        {
+          "artist": "Friend 5",
+          "sources": {
+            "s1\nx": 0.9,
+            "s2\nx": 0.9
+          },
+          "title": "Near 5"
+        },
+        {
+          "artist": "Группа",
+          "known": true,
+          "title": "Песня"
+        },
+        {
+          "artist": "Группа 2",
+          "known": true,
+          "resting": true,
+          "title": "Отдыхает"
+        },
+        {
+          "artist": "Now",
+          "known": true,
+          "title": "Just"
+        },
+        {
+          "artist": "Bad",
+          "title": "Banned"
+        }
+      ],
+      "salt": 3,
+      "settings": ",,",
+      "taste": {
+        "artists": {
+          "friend 0": 1.0,
+          "friend 1": 0.7,
+          "friend 2": 0.4,
+          "stranger 3": 0.2
+        },
+        "just_now": [
+          [
+            "just",
+            "now"
+          ]
+        ],
+        "lately": [
+          [
+            "own 2",
+            "friend 2"
+          ]
+        ],
+        "weights": {
+          "own 1\nfriend 1": 1.0,
+          "own 5\nfriend 0": 0.5
+        }
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "events": [],
+      "expect": {
+        "artists": {},
+        "energy": null,
+        "explore_share": 0.30000001192092896,
+        "known_share": 0.3333333432674408,
+        "rejected": [],
+        "run": 0,
+        "strength": 0.0,
+        "trust": {}
+      },
+      "name": "empty"
+    },
+    {
+      "events": [
+        {
+          "artist": "Old feat. Guest",
+          "at": 83016000000,
+          "signal": "Like",
+          "title": "t"
+        },
+        {
+          "artist": "Old",
+          "at": 86212800000,
+          "signal": "Skip",
+          "title": "t"
+        },
+        {
+          "artist": "Radio",
+          "at": 86464800000,
+          "signal": "Finish",
+          "title": "t"
+        },
+        {
+          "artist": "Silent",
+          "at": 86468400000,
+          "signal": null,
+          "title": "t"
+        }
+      ],
+      "expect": {
+        "artists": {
+          "old": -0.1270790547132492,
+          "radio": 0.4876292943954468
+        },
+        "energy": null,
+        "explore_share": 0.30000001192092896,
+        "known_share": 0.3333333432674408,
+        "rejected": [],
+        "run": 0,
+        "strength": 0.0,
+        "trust": {}
+      },
+      "name": "old_and_radio_lines"
+    },
+    {
+      "events": [
+        {
+          "artist": "Liked",
+          "at": 86471460000,
+          "known": false,
+          "signal": "Like",
+          "title": "t"
+        },
+        {
+          "artist": "Heard",
+          "at": 86471520000,
+          "known": false,
+          "part": 100,
+          "seconds": 200,
+          "signal": "Finish",
+          "title": "t"
+        },
+        {
+          "artist": "Mostly",
+          "at": 86471580000,
+          "part": 85,
+          "seconds": 170,
+          "signal": "Finish",
+          "title": "t"
+        },
+        {
+          "artist": "AtOnce",
+          "at": 86471640000,
+          "part": 2,
+          "seconds": 5,
+          "signal": "Skip",
+          "title": "t"
+        },
+        {
+          "artist": "Soon",
+          "at": 86471700000,
+          "part": 10,
+          "seconds": 20,
+          "signal": "Skip",
+          "title": "t"
+        },
+        {
+          "artist": "Late",
+          "at": 86471760000,
+          "part": 40,
+          "seconds": 80,
+          "signal": "Skip",
+          "title": "t"
+        },
+        {
+          "artist": "NoSeconds",
+          "at": 86471820000,
+          "part": 40,
+          "signal": "Skip",
+          "title": "t"
+        },
+        {
+          "artist": "Heard",
+          "at": 86471880000,
+          "known": true,
+          "signal": "Dislike",
+          "title": "t"
+        },
+        {
+          "artist": "Heard",
+          "at": 86471940000,
+          "known": true,
+          "signal": "Like",
+          "title": "t"
+        }
+      ],
+      "expect": {
+        "artists": {
+          "atonce": -0.8228809237480164,
+          "heard": -0.627476692199707,
+          "late": -0.3327127695083618,
+          "liked": 0.48587024211883545,
+          "mostly": 0.6547852754592896,
+          "noseconds": -0.3345136046409607,
+          "soon": -0.6618514060974121
+        },
+        "energy": null,
+        "explore_share": 0.36000266671180725,
+        "known_share": 0.22301732003688812,
+        "rejected": [
+          "heard"
+        ],
+        "run": 0,
+        "strength": 0.0,
+        "trust": {}
+      },
+      "name": "implicit_over_explicit"
+    },
+    {
+      "events": [
+        {
+          "artist": "A",
+          "at": 86400000000,
+          "energy": 90,
+          "known": false,
+          "signal": "Finish",
+          "sources": [
+            [
+              "s1",
+              "x"
+            ]
+          ],
+          "title": "t"
+        },
+        {
+          "artist": "B",
+          "at": 86446800000,
+          "signal": "Dislike",
+          "title": "t"
+        },
+        {
+          "artist": "C",
+          "at": 86454000000,
+          "signal": "Dislike",
+          "title": "t"
+        },
+        {
+          "artist": "A",
+          "at": 86461200000,
+          "energy": 80,
+          "known": true,
+          "signal": "Finish",
+          "sources": [
+            [
+              "s1",
+              "x"
+            ],
+            [
+              "s2",
+              "x"
+            ]
+          ],
+          "title": "t"
+        },
+        {
+          "artist": "D",
+          "at": 86468400000,
+          "energy": 10,
+          "known": false,
+          "part": 20,
+          "seconds": 40,
+          "signal": "Skip",
+          "sources": [
+            [
+              "s2",
+              "x"
+            ]
+          ],
+          "title": "t"
+        }
+      ],
+      "expect": {
+        "artists": {
+          "a": 0.6445696949958801,
+          "b": -0.6353428363800049,
+          "c": -0.6963314414024353,
+          "d": -0.2510943114757538
+        },
+        "energy": 0.8529167175292969,
+        "explore_share": 0.2899245023727417,
+        "known_share": 0.36350706219673157,
+        "rejected": [
+          "c"
+        ],
+        "run": 0,
+        "strength": 0.6299605369567871,
+        "trust": {
+          "s1\nx": 1.0750291347503662,
+          "s2\nx": 0.999404788017273
+        }
+      },
+      "name": "sitting_fades"
+    },
+    {
+      "events": [
+        {
+          "artist": "A",
+          "at": 86469600000,
+          "known": true,
+          "signal": "Finish",
+          "sources": [
+            [
+              "s1",
+              "x"
+            ]
+          ],
+          "title": "t"
+        },
+        {
+          "artist": "B",
+          "at": 86470200000,
+          "known": false,
+          "seconds": 4,
+          "signal": "Skip",
+          "sources": [
+            [
+              "s1",
+              "x"
+            ]
+          ],
+          "title": "t"
+        },
+        {
+          "artist": "C",
+          "at": 86470260000,
+          "known": false,
+          "seconds": 8,
+          "signal": "Skip",
+          "sources": [
+            [
+              "s2",
+              "x"
+            ]
+          ],
+          "title": "t"
+        },
+        {
+          "artist": "N",
+          "at": 86470320000,
+          "signal": null,
+          "title": "t"
+        },
+        {
+          "artist": "D",
+          "at": 86470380000,
+          "known": false,
+          "seconds": 20,
+          "signal": "Skip",
+          "sources": [
+            [
+              "s1",
+              "x"
+            ],
+            [
+              "s3",
+              "x"
+            ]
+          ],
+          "title": "t"
+        }
+      ],
+      "expect": {
+        "artists": {
+          "a": 0.6907600164413452,
+          "b": -0.7261000275611877,
+          "c": -0.7297858595848083,
+          "d": -0.5897945165634155
+        },
+        "energy": null,
+        "explore_share": 0.23625850677490234,
+        "known_share": 0.5572799444198608,
+        "rejected": [],
+        "run": 3,
+        "strength": 0.0,
+        "trust": {
+          "s1\nx": 0.4625084698200226,
+          "s2\nx": 0.4351479709148407,
+          "s3\nx": 0.4801584780216217
+        }
+      },
+      "name": "run_of_quick_skips"
+    },
+    {
+      "events": [
+        {
+          "artist": "A",
+          "at": 86385600000,
+          "energy": 20,
+          "signal": "Finish",
+          "title": "t"
+        },
+        {
+          "artist": "B",
+          "at": 86295600000,
+          "energy": 30,
+          "signal": "Like",
+          "title": "t"
+        },
+        {
+          "artist": "C",
+          "at": 86220000000,
+          "energy": 10,
+          "signal": "Finish",
+          "title": "t"
+        },
+        {
+          "artist": "D",
+          "at": 86083200000,
+          "energy": 95,
+          "signal": "Finish",
+          "title": "t"
+        },
+        {
+          "artist": "E",
+          "at": 86040000000,
+          "energy": 95,
+          "seconds": 3,
+          "signal": "Skip",
+          "title": "t"
+        }
+      ],
+      "expect": {
+        "artists": {
+          "a": 0.24428999423980713,
+          "b": 0.1430884301662445,
+          "c": 0.23370780050754547,
+          "d": 0.22531262040138245,
+          "e": -0.22272467613220215
+        },
+        "energy": 0.1854095309972763,
+        "explore_share": 0.30000001192092896,
+        "known_share": 0.3333333432674408,
+        "rejected": [],
+        "run": 0,
+        "strength": 0.5,
+        "trust": {}
+      },
+      "name": "usual_at_this_hour"
+    },
+    {
+      "events": [
+        {
+          "artist": "A",
+          "at": 86385600000,
+          "energy": 20,
+          "signal": "Finish",
+          "title": "t"
+        },
+        {
+          "artist": "B",
+          "at": 86299200000,
+          "energy": 20,
+          "signal": "Finish",
+          "title": "t"
+        },
+        {
+          "artist": "C",
+          "at": 86212800000,
+          "energy": 20,
+          "signal": "Finish",
+          "title": "t"
+        },
+        {
+          "artist": "D",
+          "at": 86464800000,
+          "energy": 90,
+          "signal": "Finish",
+          "title": "t"
+        }
+      ],
+      "expect": {
+        "artists": {
+          "a": 0.24428999423980713,
+          "b": 0.2387104034423828,
+          "c": 0.23325824737548828,
+          "d": 0.4876292943954468
+        },
+        "energy": 0.5977450609207153,
+        "explore_share": 0.30000001192092896,
+        "known_share": 0.3333333432674408,
+        "rejected": [],
+        "run": 0,
+        "strength": 0.6984251737594604,
+        "trust": {}
+      },
+      "name": "hour_and_sitting"
+    }
+  ]
+}

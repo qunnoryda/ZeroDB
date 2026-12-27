@@ -64,6 +64,7 @@ impl SpecResolver for FakeResolver {
                 url: format!("fake://track/{}", candidate.0),
                 headers: Vec::new(),
                 range_start: 0,
+                layout: Default::default(),
             },
             ext: "wav".into(),
             expected_bytes: None,
@@ -746,4 +747,29 @@ fn download_all_reports_progress_and_marks_rows() {
         })
     });
     assert_eq!(badges, [AvailabilityBadge::CachedReady, AvailabilityBadge::CachedReady]);
+}
+
+/// Отмена «Скачать всё» прерывает только свои загрузки: трек, который скачивали отдельно, остаётся.
+#[test]
+fn cancelling_download_all_keeps_separately_requested_track() {
+    let h = start(Options { delay: Duration::from_millis(60), chunk: 4096, ..Options::serving(wav_bytes(2000)) });
+    let (ra, a) = insert_remote(&h.db_path, "One", "ext-a");
+    let (rb, b) = insert_remote(&h.db_path, "Two", "ext-b");
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Create {
+        name: "Сеть".into(),
+        recordings: vec![(ra, Some(a)), (rb, Some(b))],
+    }));
+    let pid = wait_until(|| {
+        h.log.lock().unwrap().iter().find_map(|e| match e {
+            CoreEvent::Playlist(PlaylistEvent::Created { playlist_id }) => Some(*playlist_id),
+            _ => None,
+        })
+    });
+    h.core.send(UiCommand::StartCandidateDownload { candidate_id: a, pin_offline: false });
+    wait_transfer(&h, a, TransferPhase::Downloading);
+    h.core.send(UiCommand::Playlist(PlaylistCommand::DownloadAll { playlist_id: pid }));
+    wait_transfer(&h, b, TransferPhase::Downloading);
+    h.core.send(UiCommand::Playlist(PlaylistCommand::DownloadAll { playlist_id: pid }));
+    wait_transfer(&h, b, TransferPhase::Cancelled);
+    wait_transfer(&h, a, TransferPhase::Ready);
 }

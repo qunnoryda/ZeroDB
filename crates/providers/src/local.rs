@@ -185,8 +185,19 @@ pub fn write_tags(path: &Path, edit: &TagEdit) -> Result<()> {
 
     let mut tagged = lofty::read_from_path(path).with_context(|| format!("разбор {}", path.display()))?;
     if tagged.primary_tag().is_none() {
+        // Основного тега нет, но может быть другой (например ID3v1): переносим его поля,
+        // иначе название, исполнитель и альбом пропадут при записи.
         let tag_type = tagged.primary_tag_type();
-        tagged.insert_tag(Tag::new(tag_type));
+        let mut tag = Tag::new(tag_type);
+        if let Some(old) = tagged.first_tag() {
+            for item in old.items() {
+                tag.insert(item.clone());
+            }
+            for pic in old.pictures() {
+                tag.push_picture(pic.clone());
+            }
+        }
+        tagged.insert_tag(tag);
     }
     let tag = tagged.primary_tag_mut().ok_or_else(|| anyhow!("формат не поддерживает теги"))?;
 
@@ -231,7 +242,25 @@ pub fn write_tags(path: &Path, edit: &TagEdit) -> Result<()> {
 
 /// Читает теги, техданные и обложку одного файла.
 /// Обложка: `CoverFront`, иначе первая картинка. Ошибка сохранения обложки не валит трек.
+/// Паника внутри разбора (lofty, декодер картинок на битом файле) становится ошибкой этого
+/// файла: иначе она оборвала бы весь скан папки.
 pub fn read_track(path: &Path, covers: &CoverStore) -> Result<ScannedTrack> {
+    guard_panic(|| read_track_unguarded(path, covers))
+}
+
+/// Выполняет `f`, превращая панику в ошибку.
+fn guard_panic<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+        let text = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        Err(anyhow!("паника при разборе файла: {text}"))
+    })
+}
+
+fn read_track_unguarded(path: &Path, covers: &CoverStore) -> Result<ScannedTrack> {
     let meta = std::fs::metadata(path).with_context(|| format!("stat {}", path.display()))?;
     let tagged =
         lofty::read_from_path(path).with_context(|| format!("разбор {}", path.display()))?;
@@ -354,8 +383,9 @@ fn non_empty(s: Option<String>) -> Option<String> {
     s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
+/// Конечное число: «NaN» и «inf» из битых тегов не попадают в базу и в расчёт громкости.
 fn parse_f32(s: &str) -> Option<f32> {
-    s.trim().parse().ok()
+    s.trim().parse().ok().filter(|v: &f32| v.is_finite())
 }
 
 /// ReplayGain-гейн вида `-6.48 dB`.
@@ -472,6 +502,24 @@ mod tests {
         for size in [64u32, 128, 256, 512] {
             assert!(crate::covers::thumb_file(&tmp.path().join("covers"), &key.0, size).is_file());
         }
+    }
+
+    #[test]
+    fn write_tags_keeps_fields_of_non_primary_tag() {
+        // У WAV основной тег — RIFF INFO, а здесь есть только ID3v2: при правке поля ID3v2 не должны пропасть.
+        let tmp = tempfile::tempdir().unwrap();
+        let covers = CoverStore::new(tmp.path().join("covers")).unwrap();
+        let wav = tmp.path().join("song.wav");
+        write_silence_wav(&wav, 1);
+        tag_wav(&wav, None);
+
+        let edit = TagEdit { album: Some("Новый альбом".into()), ..Default::default() };
+        write_tags(&wav, &edit).unwrap();
+
+        let t = read_track(&wav, &covers).unwrap();
+        assert_eq!(t.album, "Новый альбом");
+        assert_eq!(t.title, "Тестовый трек", "название из ID3v2 не должно потеряться");
+        assert_eq!(t.artist, "Тестовый исполнитель", "исполнитель из ID3v2 не должен потеряться");
     }
 
     #[test]
@@ -605,6 +653,17 @@ mod tests {
         assert_eq!(parse_gain_db("-6.48 dB"), Some(-6.48));
         assert_eq!(parse_gain_db("+1.20 dB"), Some(1.2));
         assert_eq!(parse_gain_db("junk"), None);
+        assert_eq!(parse_gain_db("NaN dB"), None);
+        assert_eq!(parse_gain_db("inf dB"), None);
+    }
+
+    #[test]
+    fn panic_inside_reader_becomes_error() {
+        assert_eq!(guard_panic(|| Ok(5)).unwrap(), 5);
+        let err = guard_panic::<u32>(|| panic!("битый тег")).unwrap_err();
+        assert!(format!("{err:#}").contains("битый тег"));
+        let err = guard_panic::<u32>(|| std::panic::panic_any(7u8)).unwrap_err();
+        assert!(format!("{err:#}").contains("паника"));
     }
 
     #[test]

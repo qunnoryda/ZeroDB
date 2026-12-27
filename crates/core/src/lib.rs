@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod adapters;
+pub mod devices;
 pub mod downloads;
 pub mod enrich;
 pub mod online;
@@ -20,7 +21,7 @@ pub use enrich::{HttpSource, MetadataSource};
 pub use downloads::{DownloadDeps, FetchSpec, SpecResolver};
 pub use remote_search::{RemoteOutcome, RemoteSearch, SEARCH_LIMIT, SEARCH_TIMEOUT};
 pub use service::{
-    CoreConfig, CoreHandle, EventSink, LIVE_START_BYTES, PlayerEvent, PlayerPort, SourcesOptions, spawn,
+    CoreConfig, CoreHandle, EventSink, LIVE_START_BYTES, MixCatalog, PlayerEvent, PlayerPort, SourcesOptions, spawn,
     spawn_with_downloads,
     spawn_with_source, spawn_with_sources,
 };

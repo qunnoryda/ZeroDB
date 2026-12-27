@@ -8,8 +8,8 @@
 //! они ссылаются. Пути файлов, кеш и настройки — нет. Сеть — в рабочих потоках, база — только в
 //! потоке ядра.
 //!
-//! Когда: сразу после входа (и при запуске), раз в 3 минуты, через ~15 с после своих изменений
-//! и по кнопке «Синхронизировать сейчас».
+//! Когда: после входа и при запуске, через ~2 с после своих изменений, по сигналу другого устройства
+//! (канал устройств, ADR 0003 и 0004), по кнопке «Повторить» после ошибки и раз в 15 минут как страховка (3 — без канала).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -30,10 +30,14 @@ const MARK_PREFIX: &str = "sync.mark.";
 const MARKS: [&str; 8] =
     ["playlist", "playlist_item", "favorite", "history", "recording", "tombstone", "setting", "saved_release"];
 
-/// Полная синхронизация не реже этого.
+/// Полная синхронизация не реже этого, пока канал устройств закрыт.
 const INTERVAL: Duration = Duration::from_secs(180);
-/// Проверка своих изменений (дешёвые запросы к базе).
-const DIRTY_EVERY: Duration = Duration::from_secs(15);
+/// То же при открытом канале: о чужих изменениях сообщает он, цикл — страховка.
+const LIVE_INTERVAL: Duration = Duration::from_secs(15 * 60);
+/// Свои изменения уходят не чаще этого: правки подряд собираются в одну пачку.
+const DIRTY_EVERY: Duration = Duration::from_secs(2);
+/// Искать свои изменения, даже если это соединение с базой ничего не писало.
+const DIRTY_FALLBACK: Duration = Duration::from_secs(15);
 /// Повтор после сбоя связи.
 const RETRY: Duration = Duration::from_secs(60);
 /// Прослушиваний за один цикл (первая отправка большой истории идёт несколькими циклами).
@@ -81,9 +85,20 @@ fn row(kind: &str, uid: String, data: Value, updated_at: i64) -> SyncRow {
 }
 
 /// Новая отметка: наибольшее время из отправленного, но не позже начала сборки (часы другого
-/// устройства могут спешить, а свои новые изменения нельзя пропустить).
+/// устройства могут спешить, а свои новые изменения нельзя пропустить). На миллисекунду раньше
+/// `now`: строка, записанная в ту же миллисекунду уже после выборки, имеет время `now` и должна
+/// попасть в следующую выборку (она берёт время строго «после отметки»).
 fn next_mark(old: i64, times: impl Iterator<Item = i64>, now: i64) -> Option<i64> {
-    times.max().map(|m| m.min(now).max(old))
+    times.max().map(|m| m.min(now - 1).max(old))
+}
+
+/// Отметка истории. Выборка ограничена `HISTORY_BATCH` и идёт по возрастанию времени: полная
+/// пачка могла обрезать группу строк с последним временем. Тогда отметку откатываем на 1 мс, чтобы
+/// следующий цикл прочитал эту группу целиком (повторно отправленные строки безвредны: сервер
+/// обновляет их по uid). Если откат не даёт продвижения, оставляем обычную отметку.
+fn history_mark(old: i64, times: impl Iterator<Item = i64>, now: i64, full: bool) -> Option<i64> {
+    let v = next_mark(old, times, now)?;
+    Some(if full && v - 1 > old { v - 1 } else { v })
 }
 
 /// Собрать свои изменения после отметок. `new_kinds` — сервер знает настройки и альбомы (SQL 0002).
@@ -131,7 +146,7 @@ pub fn build_outbox(db: &Db, new_kinds: bool) -> storage::Result<Outbox> {
     let m = mark("history");
     let list = db.sync_history_since(m, HISTORY_BATCH)?;
     out.more = list.len() >= HISTORY_BATCH;
-    if let Some(v) = next_mark(m, list.iter().map(|h| h.played_at), now) {
+    if let Some(v) = history_mark(m, list.iter().map(|h| h.played_at), now, out.more) {
         out.marks.push(("history", v));
     }
     for h in list {
@@ -251,6 +266,8 @@ pub struct Applied {
     pub changed: u32,
     /// Изменились настройки: ядру — перечитать и применить.
     pub settings_changed: bool,
+    /// Изменилось общее состояние волны и миксов (ADR 0005).
+    pub shared_changed: bool,
     /// Изменились сохранённые альбомы.
     pub saved: Vec<SavedChange>,
     /// Нужно дозапросить: записи и плейлисты по `uid`.
@@ -335,6 +352,11 @@ pub fn apply_rows(db: &mut Db, mut rows: Vec<SyncRow>, recordings: &mut HashMap<
                 let value = d["value"].as_str().unwrap_or("");
                 let outcome = db.sync_apply_setting(&r.uid, value, r.updated_at);
                 if matches!(outcome, Ok(ApplyOutcome::Changed)) {
+                    if storage::is_shared_state(&r.uid) {
+                        // Списков и настроек на экране это не касается.
+                        out.shared_changed = true;
+                        continue;
+                    }
                     out.settings_changed = true;
                 }
                 outcome
@@ -388,10 +410,14 @@ pub struct AfterSync {
     pub changed: bool,
     /// Пришли настройки: перечитать и применить.
     pub settings_changed: bool,
+    /// Пришло общее состояние волны и миксов.
+    pub shared_changed: bool,
     /// Пришли сохранённые альбомы: внести в список.
     pub saved: Vec<SavedChange>,
     /// Сервер не принял токен: продлить сессию.
     pub refresh_token: bool,
+    /// Сервер принял изменения этого устройства: сообщить остальным.
+    pub pushed: bool,
 }
 
 /// Текст ошибки синхронизации для пользователя.
@@ -428,6 +454,13 @@ pub struct SyncRuntime {
     token: Option<String>,
     next_full: Option<Instant>,
     next_dirty: Option<Instant>,
+    next_fallback: Option<Instant>,
+    /// `Db::change_count` при последней проверке своих изменений.
+    seen_changes: u64,
+    /// Другое устройство сообщило о новом (или сигналы могли быть пропущены).
+    remote: bool,
+    /// Канал устройств открыт.
+    live: bool,
     retry_at: Option<Instant>,
     /// Попросили синхронизировать сейчас (кнопка, вход, большая история).
     want_now: bool,
@@ -444,9 +477,15 @@ pub struct SyncRuntime {
     /// Изменений за текущий цикл (с учётом дозапроса).
     cycle_changed: u32,
     cycle_settings: bool,
+    cycle_shared: bool,
+    /// Когда начат текущий цикл и последний удачный: всё отправленное до этого момента здесь уже есть.
+    cycle_from: i64,
+    synced_from: i64,
     cycle_saved: Vec<SavedChange>,
-    /// Сервер без SQL 0002: настройки и альбомы не отправляются (до кнопки «Синхронизировать»).
+    /// Сервер без SQL 0002: настройки и альбомы не отправляются (до кнопки «Повторить»).
     old_schema: bool,
+    /// Пользователь, для которого `check_user` уже сверил отметки (чтобы не читать БД на каждом тике).
+    checked_user: Option<String>,
 }
 
 impl SyncRuntime {
@@ -460,6 +499,10 @@ impl SyncRuntime {
             token: None,
             next_full: None,
             next_dirty: None,
+            next_fallback: None,
+            seen_changes: 0,
+            remote: false,
+            live: false,
             retry_at: None,
             want_now: false,
             not_set_up: false,
@@ -471,8 +514,12 @@ impl SyncRuntime {
             recordings: HashMap::new(),
             cycle_changed: 0,
             cycle_settings: false,
+            cycle_shared: false,
+            cycle_from: 0,
+            synced_from: 0,
             cycle_saved: Vec::new(),
             old_schema: false,
+            checked_user: None,
         }
     }
 
@@ -480,7 +527,7 @@ impl SyncRuntime {
         SyncStatus { running: self.running, last_ok_ms: self.last_ok_ms, error: self.error.clone(), received: self.received }
     }
 
-    /// «Синхронизировать сейчас».
+    /// «Повторить» после ошибки.
     pub fn request_now(&mut self) {
         self.want_now = true;
         self.not_set_up = false;
@@ -488,10 +535,21 @@ impl SyncRuntime {
         self.retry_at = None;
     }
 
+    /// В облаке есть новое от другого устройства. Идёт цикл — следующий начнётся сразу после него.
+    pub fn remote_changed(&mut self) {
+        self.remote = true;
+    }
+
+    /// Начало последнего удачного обмена в этом запуске (мс Unix): более ранние чужие изменения уже здесь. 0 — не было.
+    pub fn synced_from(&self) -> i64 {
+        self.synced_from
+    }
+
     /// Выход из аккаунта: текущий цикл забывается, следующий начнётся после входа.
     pub fn stop(&mut self) {
         self.generation += 1;
         self.running = false;
+        self.synced_from = 0;
         self.token = None;
         self.next_full = None;
         self.deferred.clear();
@@ -502,7 +560,12 @@ impl SyncRuntime {
 
     /// Чья коллекция на устройстве: если вошёл другой пользователь, всё отправляется заново.
     fn check_user(&mut self, db: &Db, user_id: &str) {
+        // Проверка идёт на каждом тике ядра (4 раза в секунду): без смены пользователя — без запроса к БД.
+        if self.checked_user.as_deref() == Some(user_id) {
+            return;
+        }
         let stored = db.get_setting(KEY_USER).ok().flatten().unwrap_or_default();
+        self.checked_user = Some(user_id.to_owned());
         if stored == user_id {
             return;
         }
@@ -516,8 +579,9 @@ impl SyncRuntime {
         self.next_full = None;
     }
 
-    /// Запускает цикл, если пора. `true` — цикл начался (состояние на экране поменялось).
-    pub fn tick(&mut self, db: &Db, token: Option<&str>, user_id: Option<&str>) -> bool {
+    /// Запускает цикл, если пора. `live` — открыт канал устройств. `true` — цикл начался (состояние на экране поменялось).
+    pub fn tick(&mut self, db: &Db, token: Option<&str>, user_id: Option<&str>, live: bool) -> bool {
+        self.live = live;
         if self.running {
             return false;
         }
@@ -527,13 +591,21 @@ impl SyncRuntime {
             return false;
         }
         self.check_user(db, user_id);
-        let due = self.want_now || self.next_full.is_none_or(|t| now >= t);
+        if !live {
+            // Канал закрылся: ждать длинную паузу страховки уже нельзя.
+            self.next_full = self.next_full.map(|t| t.min(now + INTERVAL));
+        }
+        let due = self.want_now || self.remote || self.next_full.is_none_or(|t| now >= t);
+        let changes = db.change_count();
         if !due {
-            if self.next_dirty.is_some_and(|t| now < t) {
+            let quiet = changes == self.seen_changes && self.next_fallback.is_some_and(|t| now < t);
+            if quiet || self.next_dirty.is_some_and(|t| now < t) {
                 return false;
             }
-            self.next_dirty = Some(now + DIRTY_EVERY);
         }
+        self.next_dirty = Some(now + DIRTY_EVERY);
+        self.next_fallback = Some(now + DIRTY_FALLBACK);
+        self.seen_changes = changes;
         let outbox = match build_outbox(db, !self.old_schema) {
             Ok(o) => o,
             Err(e) => {
@@ -567,9 +639,12 @@ impl SyncRuntime {
         if started {
             self.running = true;
             self.want_now = false;
+            self.remote = false;
             self.token = Some(token.to_owned());
             self.cycle_changed = 0;
             self.cycle_settings = false;
+            self.cycle_shared = false;
+            self.cycle_from = now_ms();
             self.cycle_saved.clear();
         }
         started
@@ -587,12 +662,14 @@ impl SyncRuntime {
                 match result {
                     Ok(out) => {
                         log::info!("синхронизация: отправлено {}, получено {}", out.pushed, out.pulled.len());
+                        after.pushed = out.pushed > 0;
                         for (name, value) in marks {
                             save(db, &format!("{MARK_PREFIX}{name}"), &value.to_string());
                         }
                         let applied = apply_rows(db, out.pulled, &mut self.recordings);
                         self.cycle_changed += applied.changed;
                         self.cycle_settings |= applied.settings_changed;
+                        self.cycle_shared |= applied.shared_changed;
                         self.cycle_saved.extend(applied.saved);
                         if applied.deferred.is_empty() {
                             save(db, KEY_CURSOR, &out.cursor.to_string());
@@ -642,6 +719,7 @@ impl SyncRuntime {
         if !self.running {
             after.changed = self.cycle_changed > 0;
             after.settings_changed = std::mem::take(&mut self.cycle_settings);
+            after.shared_changed = std::mem::take(&mut self.cycle_shared);
             after.saved = std::mem::take(&mut self.cycle_saved);
         }
         after
@@ -670,12 +748,13 @@ impl SyncRuntime {
     fn finish_ok(&mut self, db: &Db, more: bool) {
         let now = now_ms();
         self.last_ok_ms = Some(now);
+        self.synced_from = self.cycle_from;
         save(db, KEY_LAST_OK, &now.to_string());
         self.error = if self.old_schema { outdated_text() } else { String::new() };
         self.received = self.cycle_changed;
         self.retry_at = None;
         self.not_set_up = false;
-        self.next_full = Some(Instant::now() + INTERVAL);
+        self.next_full = Some(Instant::now() + if self.live { LIVE_INTERVAL } else { INTERVAL });
         self.want_now = more;
     }
 
@@ -730,13 +809,14 @@ mod tests {
         /// Полный цикл синхронизации до конца (с дозапросом, если он понадобится).
         fn sync(&mut self) -> AfterSync {
             self.rt.request_now();
-            assert!(self.rt.tick(&self.db, Some("token"), Some("user-1")), "цикл должен начаться");
+            assert!(self.rt.tick(&self.db, Some("token"), Some("user-1"), false), "цикл должен начаться");
             let mut after = AfterSync::default();
             while self.rt.running {
                 let msg = self.rx.recv_timeout(Duration::from_secs(10)).expect("ответ синхронизации");
                 let a = self.rt.on_msg(&mut self.db, msg);
                 after.changed |= a.changed;
                 after.refresh_token |= a.refresh_token;
+                after.pushed |= a.pushed;
             }
             assert_eq!(self.rt.status().error, "", "синхронизация без ошибок");
             after
@@ -832,6 +912,27 @@ mod tests {
         assert_ne!(get_i64(&a.db, KEY_CURSOR), 999);
     }
 
+    /// Общее состояние волны и миксов доходит, но списки и настройки экрана не перечитываются.
+    #[test]
+    fn shared_state_travels_quietly() {
+        let server = Arc::new(MemoryServer::default());
+        let mut a = Device::new(&server);
+        let mut b = Device::new(&server);
+        assert_eq!(a.rt.synced_from(), 0);
+        a.db.set_setting("wave.r.1", "5\tSkip\tРаз\tКино").unwrap();
+        a.db.set_setting("mix.set.0", "1/1/{}").unwrap();
+        a.db.set_setting("wave.queue", "[]").unwrap();
+        a.sync();
+        assert!(a.rt.synced_from() > 0);
+        b.rt.request_now();
+        assert!(b.rt.tick(&b.db, Some("token"), Some("user-1"), false));
+        let msg = b.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let after = b.rt.on_msg(&mut b.db, msg);
+        assert!(after.shared_changed && !after.changed && !after.settings_changed);
+        assert_eq!(b.db.settings_with_prefix("wave.").unwrap().len(), 1);
+        assert_eq!(b.db.get_setting("mix.set.0").unwrap().as_deref(), Some("1/1/{}"));
+    }
+
     #[test]
     fn settings_and_saved_releases_travel_between_devices() {
         let server = Arc::new(MemoryServer::default());
@@ -843,7 +944,7 @@ mod tests {
         a.sync();
 
         b.rt.request_now();
-        assert!(b.rt.tick(&b.db, Some("token"), Some("user-1")));
+        assert!(b.rt.tick(&b.db, Some("token"), Some("user-1"), false));
         let msg = b.rx.recv_timeout(Duration::from_secs(10)).unwrap();
         let after = b.rt.on_msg(&mut b.db, msg);
         assert!(after.settings_changed);
@@ -855,6 +956,51 @@ mod tests {
     }
 
     #[test]
+    fn own_change_goes_out_and_signal_brings_it_to_the_other_device() {
+        let server = Arc::new(MemoryServer::default());
+        let mut a = Device::new(&server);
+        let mut b = Device::new(&server);
+        a.sync();
+        b.sync();
+        let tick = |d: &mut Device| d.rt.tick(&d.db, Some("token"), Some("user-1"), true);
+        assert!(!tick(&mut b), "канал открыт, нового нет — тихо");
+
+        let r = recording(&mut a.db, "Song");
+        a.db.set_favorite(r, true).unwrap();
+        a.rt.next_dirty = None; // прошли 2 с
+        assert!(tick(&mut a), "своё изменение уходит, не дожидаясь полного цикла");
+        let msg = a.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(a.rt.on_msg(&mut a.db, msg).pushed, "остальным нужно сообщить");
+
+        b.rt.remote_changed();
+        assert!(tick(&mut b), "по сигналу — сразу");
+        // Второй сигнал во время цикла не теряется.
+        b.rt.remote_changed();
+        assert!(!tick(&mut b));
+        let msg = b.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(b.rt.on_msg(&mut b.db, msg).changed);
+        assert_eq!(b.db.favorites_dump().unwrap().len(), 1);
+        assert!(tick(&mut b), "второй сигнал — ещё один цикл");
+        while b.rt.running {
+            let msg = b.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(!b.rt.on_msg(&mut b.db, msg).pushed, "полученное не уходит обратно: сигналы не ходят по кругу");
+        }
+    }
+
+    #[test]
+    fn long_interval_only_while_channel_is_open() {
+        let server = Arc::new(MemoryServer::default());
+        let mut a = Device::new(&server);
+        a.sync();
+        a.rt.live = true;
+        a.rt.finish_ok(&a.db, false);
+        let left = |d: &Device| d.rt.next_full.unwrap().saturating_duration_since(Instant::now());
+        assert!(left(&a) > INTERVAL);
+        a.rt.tick(&a.db, Some("token"), Some("user-1"), false);
+        assert!(left(&a) <= INTERVAL, "канал закрылся — снова раз в 3 минуты");
+    }
+
+    #[test]
     fn old_server_schema_still_syncs_the_rest() {
         let server = Arc::new(MemoryServer::with_old_schema());
         let mut a = Device::new(&server);
@@ -862,11 +1008,11 @@ mod tests {
         let r = recording(&mut a.db, "Song");
         a.db.set_favorite(r, true).unwrap();
         a.rt.request_now();
-        assert!(a.rt.tick(&a.db, Some("token"), Some("user-1")));
+        assert!(a.rt.tick(&a.db, Some("token"), Some("user-1"), false));
         // Первая попытка отклонена целиком, вторая — без настроек и альбомов.
         let msg = a.rx.recv_timeout(Duration::from_secs(10)).unwrap();
         a.rt.on_msg(&mut a.db, msg);
-        assert!(a.rt.tick(&a.db, Some("token"), Some("user-1")), "повтор сразу");
+        assert!(a.rt.tick(&a.db, Some("token"), Some("user-1"), false), "повтор сразу");
         let msg = a.rx.recv_timeout(Duration::from_secs(10)).unwrap();
         a.rt.on_msg(&mut a.db, msg);
         assert!(server.snapshot().iter().any(|r| r.kind == kind::FAVORITE));
@@ -880,9 +1026,22 @@ mod tests {
 
     #[test]
     fn next_mark_never_runs_ahead_of_now() {
-        assert_eq!(next_mark(5, [10, 20].into_iter(), 15), Some(15));
+        assert_eq!(next_mark(5, [10, 20].into_iter(), 15), Some(14));
         assert_eq!(next_mark(5, [10].into_iter(), 100), Some(10));
         assert_eq!(next_mark(50, [10].into_iter(), 100), Some(50));
         assert_eq!(next_mark(5, std::iter::empty(), 100), None);
+        // Строка с временем «сейчас» не должна уйти за отметку: её допишут в той же миллисекунде.
+        assert_eq!(next_mark(0, [100].into_iter(), 100), Some(99));
+    }
+
+    #[test]
+    fn full_history_batch_rewinds_mark_to_keep_boundary_group() {
+        // Неполная пачка: отметка — наибольшее время.
+        assert_eq!(history_mark(0, [5, 7].into_iter(), 100, false), Some(7));
+        // Полная пачка: группа со временем 7 могла обрезаться — откатываемся на 1 мс.
+        assert_eq!(history_mark(0, [5, 7, 7].into_iter(), 100, true), Some(6));
+        // Откат не даёт продвижения (всё в одной миллисекунде после отметки): берём обычную.
+        assert_eq!(history_mark(6, [7, 7].into_iter(), 100, true), Some(7));
+        assert_eq!(history_mark(0, std::iter::empty(), 100, true), None);
     }
 }

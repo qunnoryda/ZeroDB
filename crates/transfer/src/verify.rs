@@ -6,7 +6,7 @@ use std::path::Path;
 use lofty::prelude::*;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::registry::CodecRegistry;
-use symphonia::core::common::Tier;
+use symphonia::core::common::{Limit, Tier};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::FormatOptions;
@@ -43,11 +43,15 @@ pub struct AudioVerifier;
 /// Сколько пакетов можно пропустить с ошибкой декодирования, прежде чем считать файл повреждённым.
 const MAX_BAD_PACKETS: usize = 32;
 
-fn codec_registry() -> CodecRegistry {
-    let mut registry = CodecRegistry::new();
-    symphonia::default::register_enabled_codecs(&mut registry);
-    registry.register_audio_decoder_at_tier::<symphonia_opus::OpusDecoder>(Tier::Fallback);
-    registry
+/// Реестр кодеков инициализируется один раз и переиспользуется всеми проверками.
+fn codec_registry() -> &'static CodecRegistry {
+    static REGISTRY: std::sync::OnceLock<CodecRegistry> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let mut registry = CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut registry);
+        registry.register_audio_decoder_at_tier::<symphonia_opus::OpusDecoder>(Tier::Fallback);
+        registry
+    })
 }
 
 /// Свойства из lofty. Ошибка чтения тегов не фатальна: решает Symphonia.
@@ -75,8 +79,10 @@ impl Verifier for AudioVerifier {
         if !ext.is_empty() {
             hint.with_extension(ext);
         }
+        // Обложки при проверке не нужны.
+        let meta_opts = MetadataOptions::default().limit_visual_bytes(Limit::Maximum(0));
         let mut format = symphonia::default::get_probe()
-            .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+            .probe(&hint, mss, FormatOptions::default(), meta_opts)
             .map_err(map_symphonia)?;
 
         let track = format
@@ -98,7 +104,7 @@ impl Verifier for AudioVerifier {
             .and_then(|(tb, dur)| tb.calc_duration(dur))
             .map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX))
             .or_else(|| match (track.num_frames, params.sample_rate) {
-                (Some(nf), Some(sr)) if sr > 0 => Some(nf * 1000 / u64::from(sr)),
+                (Some(nf), Some(sr)) => frames_to_ms(nf, sr),
                 _ => None,
             });
 
@@ -137,6 +143,15 @@ impl Verifier for AudioVerifier {
             sample_rate: lofty_rate.or(params.sample_rate).or(Some(decoded_rate)).filter(|&r| r > 0),
         })
     }
+}
+
+/// Длительность из числа кадров и частоты. Для нулевой частоты или переполнения — `None`
+/// (битый заголовок не должен ронять проверку паникой в debug-сборке).
+pub(crate) fn frames_to_ms(frames: u64, sample_rate: u32) -> Option<u64> {
+    if sample_rate == 0 {
+        return None;
+    }
+    frames.checked_mul(1000).map(|ms| ms / u64::from(sample_rate))
 }
 
 fn map_symphonia(e: SymphoniaError) -> VerifyError {

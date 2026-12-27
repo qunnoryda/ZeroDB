@@ -122,11 +122,12 @@ pub fn ru_form<'a>(n: i64, one: &'a str, few: &'a str, many: &'a str) -> &'a str
     }
 }
 
-/// Простой разбор `.po`: msgctxt (игнорируется), msgid, msgid_plural, msgstr, msgstr[N],
+/// Простой разбор `.po`: msgctxt (перевод с контекстом нужен Slint и обычный с тем же ключом не заменяет), msgid, msgid_plural, msgstr, msgstr[N],
 /// многострочные строки и экранирование `\n \t \" \\`.
 fn parse_po(text: &str) -> Catalog {
     #[derive(Default)]
     struct Entry {
+        context: bool,
         id: String,
         plural: Option<String>,
         strs: Vec<String>,
@@ -150,6 +151,9 @@ fn parse_po(text: &str) -> Catalog {
             Some(_) => {
                 cat.plurals.insert(entry.id, entry.strs);
             }
+            None if entry.context => {
+                cat.strings.entry(entry.id).or_insert(entry.strs.into_iter().next().unwrap_or_default());
+            }
             None => {
                 cat.strings.insert(entry.id, entry.strs.into_iter().next().unwrap_or_default());
             }
@@ -168,6 +172,7 @@ fn parse_po(text: &str) -> Catalog {
         match key {
             "msgctxt" => {
                 flush(&mut e, &mut cat);
+                e.context = true;
                 field = Field::Ctx;
             }
             "msgid" => {
@@ -238,6 +243,10 @@ msgstr "Settings"
 msgctxt "Menu"
 msgid "Открыть"
 msgstr "Open"
+
+msgctxt "Menu"
+msgid "Настройки"
+msgstr "Preferences"
 
 msgid "Строка с \"кавычками\""
 msgstr ""

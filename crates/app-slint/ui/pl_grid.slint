@@ -1,0 +1,559 @@
+// Экран «Плейлисты».
+
+
+// ---------- Плитка плейлиста (экран «Плейлисты»)
+
+import { Button, DirectScrollView, Icon, KeyFocus, PageBg, PinActions } from "base.slint";
+import { Icons } from "icons.slint";
+import { TopBar } from "menus.slint";
+import { PlBadge, PlMenuItem, PlMenuSeparator } from "pl_common.slint";
+import { PopMenuBox } from "popups.slint";
+import { SmartStrip } from "smart.slint";
+import { CoverSync, Dock, Fonts, Layout, Motion, Palette, Type } from "theme.slint";
+import { PlaylistTileData } from "types.slint";
+
+// Кнопки «Создать» / «Импортировать…» / «Из YouTube…»: в шапке (широкое окно) или строкой под ней (узкое).
+component PlCreateButtons inherits HorizontalLayout {
+    in property <bool> service-import: false;
+    callback create-clicked();
+    callback import-clicked();
+    callback service-import-clicked();
+
+    height: Layout.control-h;
+    spacing: Layout.space-xs;
+    alignment: start;
+    Button {
+        text: @tr("Создать");
+        kind: 0;
+        width: 104px;
+        clicked => { root.create-clicked(); }
+    }
+    Button {
+        text: @tr("Импортировать из файла…");
+        kind: 1;
+        clicked => { root.import-clicked(); }
+    }
+    if root.service-import : Button {
+        text: @tr("Из YouTube, Spotify, SoundCloud…");
+        kind: 1;
+        clicked => { root.service-import-clicked(); }
+    }
+}
+
+export component PlaylistTile inherits Rectangle {
+    in property <int> index;
+    in property <string> name;
+    in property <string> meta;
+    in property <int> review-count: 0;
+    in property <image> tile-cover;
+    in property <bool> has-cover: false;
+    // закреплённый плейлист: значок булавки на обложке
+    in property <bool> pinned: false;
+    // номер в каскаде появления сетки
+    in property <int> enter-index: 0;
+    // ширина плитки: сетка растягивает её между полями страницы
+    in property <length> tile-w: 192px;
+    callback clicked();
+    callback badge-clicked();
+    callback cover-requested(int);
+    callback menu-requested(length, length);   // ПКМ: абсолютные координаты курсора
+
+    // обложка во всю ширину плитки: край ряда — ровно на поле страницы; наведение — подъём обложки и кнопка «играть»
+    property <length> cover-s: root.tile-w;
+
+    width: root.tile-w;
+    height: root.cover-s + 54px;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => { root.clicked(); }
+
+    // однократный таймер 120 мс: перезапуск через running, т.к. restart() не запускает остановленный таймер
+    property <int> cover-epoch: CoverSync.epoch;
+    changed cover-epoch => {
+        cover-timer.running = false;
+        cover-timer.running = true;
+    }
+    cover-timer := Timer {
+        interval: 120ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.cover-requested(root.index);
+        }
+    }
+    init => {
+        cover-timer.running = false;
+        cover-timer.running = true;
+    }
+    changed index => {
+        cover-timer.running = false;
+        cover-timer.running = true;
+    }
+
+    // FocusScope объявлен до TouchArea: иначе он лежит сверху и забирает клик.
+    keys := KeyFocus {
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    // клик по всей плитке; объявлен раньше содержимого, поэтому бейдж «Проверить» (ниже) перехватывает свой клик
+    area := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: pointer;
+        clicked => {
+            keys.focus();
+            root.clicked();
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                root.menu-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    // кольцо фокуса accent 2 px
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        border-radius: Layout.radius-l;
+        border-width: 2px;
+        border-color: Palette.accent;
+        visible: keys.ring;
+    }
+
+    // Всё содержимое плитки: при появлении сетки выезжает снизу и проявляется с задержкой по номеру
+    body := Rectangle {
+        x: 0;
+        y: Motion.entering ? Motion.enter-offset : 0px;
+        width: parent.width;
+        height: parent.height;
+        opacity: Motion.entering ? 0 : 1;
+        animate y {
+            delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index);
+            duration: Motion.entering ? 0ms : Motion.enter;
+            easing: spring(0);
+        }
+        animate opacity {
+            delay: Motion.entering ? 0ms : Motion.stagger(root.enter-index);
+            duration: Motion.entering ? 0ms : Motion.enter;
+            easing: ease-out-quad;
+        }
+
+        // нажатие: содержимое проседает на 1 px (Motion.press), отпускание — пружинка (Motion.spring)
+        press := Rectangle {
+            width: parent.width;
+            height: parent.height;
+            y: (area.pressed && !Motion.reduced) ? 1px : 0px;
+            animate y {
+                duration: area.pressed ? Motion.press : Motion.spring;
+                easing: area.pressed ? ease-out-quad : spring(0.18);
+            }
+
+            // обложка: радиус 18
+            Rectangle {
+                x: 0;
+                y: 0px - (area.has-hover ? Motion.lift : 0px);
+                width: root.cover-s;
+                height: root.cover-s;
+                border-radius: Layout.radius-l;
+                border-top-left-radius: Layout.radius-l;
+                border-top-right-radius: Layout.radius-l;
+                border-bottom-left-radius: Layout.radius-l;
+                border-bottom-right-radius: Layout.radius-l;
+                clip: true;
+                background: Palette.pressed;
+                animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+                if root.has-cover : Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.tile-cover;
+                    image-fit: cover;
+                }
+                if !root.has-cover : Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    size: 40px;
+                    source: Icons.list-music;
+                    colorize: Palette.secondary;
+                }
+            }
+
+            // кнопка «играть» на обложке: появляется при наведении (проявление и подъём)
+            Rectangle {
+                x: root.cover-s - 52px;
+                y: root.cover-s - (area.has-hover ? 52px : 44px) - (area.has-hover ? Motion.lift : 0px);
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                background: Palette.accent;
+                opacity: area.has-hover ? 1 : 0;
+                animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+                animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    size: 18px;
+                    source: Icons.play;
+                    colorize: Palette.on-accent;
+                }
+            }
+
+            if root.review-count > 0 : PlBadge {
+                x: 10px;
+                y: 10px;
+                text: @tr("Проверить: {}", root.review-count);
+                kind: 3;
+                clicked => { root.badge-clicked(); }
+            }
+
+            // булавка закреплённого плейлиста: правый верх обложки, круг 28, появляется по opacity
+            Rectangle {
+                x: root.cover-s - 38px;
+                y: 10px - (area.has-hover ? Motion.lift : 0px);
+                animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: #00000080;
+                opacity: root.pinned ? 1 : 0;
+                animate opacity { duration: Motion.hover; easing: ease-out-quad; }
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    size: 14px;
+                    source: Icons.pin;
+                    colorize: #FFFFFF;
+                }
+            }
+
+            Text {
+                x: 0;
+                y: root.cover-s + 8px;
+                width: root.cover-s;
+                height: 22px;
+                text: root.name;
+                color: Palette.text;
+                font-size: Type.body;
+                font-weight: Type.semibold;
+                font-family: Fonts.meta;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+
+            Text {
+                x: 0;
+                y: root.cover-s + 30px;
+                width: root.cover-s;
+                height: 18px;
+                text: root.meta;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// ---------- 10: Плейлисты
+
+export component PlaylistsScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
+    in property <[PlaylistTileData]> playlists;
+    callback open-playlist(int);
+    callback create-clicked();
+    callback import-clicked();
+    // импорт из YouTube/SoundCloud (кнопка есть, если подключён адаптер с плейлистами)
+    in property <bool> service-import: false;
+    callback service-import-clicked();
+    callback open-report(int);
+    callback request-cover(int);
+    // «Играть» / «Перемешать» из меню плитки: id плейлиста, shuffle
+    callback play-playlist-id(int, bool);
+
+    // меню плитки (ПКМ): id плейлиста, позиция относительно экрана, выезд
+    property <int> tile-menu-id: -1;
+    property <length> tile-menu-x;
+    property <length> tile-menu-y;
+    property <bool> tile-menu-anim: false;
+    tile-menu-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.tile-menu-anim = true;
+        }
+    }
+
+    function open-tile-menu(id: int, x: length, y: length) {
+        root.tile-menu-id = id;
+        root.tile-menu-x = x - root.absolute-position.x;
+        root.tile-menu-y = y - root.absolute-position.y;
+        root.tile-menu-anim = false;
+        tile-menu-timer.running = true;
+        tile-menu.show();
+    }
+
+    clip: true;
+
+    // сетка между полями страницы (Layout.page-pad): промежуток 24; колонок столько, чтобы плитка была не уже 192;
+    // плитки растягиваются так, чтобы ряд сходился к обоим полям
+    property <int> cols: Math.max(1, Math.floor((root.width - 2 * Layout.page-pad + 24px) / 216px));
+    property <length> tile-w: (root.width - 2 * Layout.page-pad - (root.cols - 1) * 24px) / root.cols;
+    property <length> pitch-y: root.tile-w + 54px + 24px;
+    // окно шире 1000 px: кнопки в шапке; уже — строкой под шапкой
+    property <bool> wide-bar: root.width >= 1000px;
+
+    // экран живёт скрытым (app.slint): Ctrl+N / Ctrl+I — только пока он на виду
+    changed visible => {
+        if (root.visible) {
+            key-scope.focus();
+        } else {
+            key-scope.clear-focus();
+        }
+    }
+    key-scope := FocusScope {
+        init => { key-scope.focus(); }
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "n" || event.text == "N")) {
+                root.create-clicked();
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "i" || event.text == "I")) {
+                root.import-clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    VerticalLayout {
+        // шапка: справа — кнопки создания и импорта (если есть плейлисты и ширины хватает)
+        TopBar {
+            title: @tr("Плейлисты");
+            subtitle: @tr("{n} плейлист" | "{n} плейлистов" % root.playlists.length);
+            if root.playlists.length > 0 && root.wide-bar : PlCreateButtons {
+                service-import: root.service-import;
+                create-clicked => { root.create-clicked(); }
+                import-clicked => { root.import-clicked(); }
+                service-import-clicked => { root.service-import-clicked(); }
+            }
+        }
+
+        // узкое окно: кнопки строкой под шапкой (поле страницы, высота 52)
+        if root.playlists.length > 0 && !root.wide-bar : HorizontalLayout {
+            height: Layout.toolbar-h;
+            padding-left: Layout.page-pad;
+            padding-right: Layout.page-pad;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                PlCreateButtons {
+                    service-import: root.service-import;
+                    create-clicked => { root.create-clicked(); }
+                    import-clicked => { root.import-clicked(); }
+                    service-import-clicked => { root.service-import-clicked(); }
+                }
+            }
+        }
+
+        // умные плейлисты по правилам (smart.slint): остаются над сеткой
+        SmartStrip { }
+
+        // пустое состояние
+        if root.playlists.length == 0 : Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+            VerticalLayout {
+                alignment: center;
+                spacing: Layout.space-md;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 88px;
+                        height: 88px;
+                        border-radius: 44px;
+                        background: Palette.glass-hover;
+                        border-width: 1px;
+                        border-color: Palette.rule;
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            size: 36px;
+                            source: Icons.list-music;
+                            colorize: Palette.secondary;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Text {
+                        text: @tr("Плейлистов пока нет");
+                        color: Palette.text;
+                        font-size: Type.h2;
+                        font-weight: Type.semibold;
+                        letter-spacing: Type.track-title;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Text {
+                        width: 460px;
+                        text: @tr("Соберите подборку из треков фонотеки или импортируйте готовый плейлист из файла M3U, XSPF или CSV.");
+                        color: Palette.secondary;
+                        font-size: Type.body;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: Layout.space-xs;
+                    Button {
+                        text: @tr("Создать плейлист");
+                        kind: 0;
+                        width: 176px;
+                        clicked => { root.create-clicked(); }
+                    }
+                    Button {
+                        text: @tr("Импортировать из файла…");
+                        kind: 1;
+                        clicked => { root.import-clicked(); }
+                    }
+                    if root.service-import : Button {
+                        text: @tr("Из YouTube, Spotify, SoundCloud…");
+                        kind: 1;
+                        clicked => { root.service-import-clicked(); }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: Layout.space-xs;
+                    for fmt in ["M3U / M3U8", "XSPF", "CSV"] : Rectangle {
+                        height: 22px;
+                        width: fmt-label.width + 20px;
+                        border-radius: Layout.radius-m;
+                        background: Palette.pressed;
+                        fmt-label := Text {
+                            x: 10px;
+                            width: self.preferred-width;
+                            height: parent.height;
+                            text: fmt;
+                            color: Palette.secondary;
+                            font-size: Type.cap;
+                            font-weight: Type.semibold;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // сетка плиток
+        if root.playlists.length > 0 : sv := DirectScrollView {
+            changed content-y => { Motion.scroll-tick += 1; }
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            content-width: root.width;
+            // высота содержимого = ряды плиток + место под плеером (Dock.inset); без Math.max(root.height, …):
+            // root.height включает шапку, из-за него прокрутка была возможна при малом числе плейлистов
+            content-height: Math.floor((root.playlists.length + root.cols - 1) / root.cols) * root.pitch-y + 8px + Dock.inset;
+
+            // ленивое создание плиток: лёгкая обёртка держит место, PlaylistTile живёт только в видимых строках (±2 ряда)
+            for p[i] in root.playlists : tile-cell := Rectangle {
+                x: Layout.page-pad + Math.mod(i, root.cols) * (root.tile-w + 24px);
+                y: 8px + Math.floor(i / root.cols) * root.pitch-y;
+                width: root.tile-w;
+                height: root.tile-w + 54px;
+                if tile-cell.y + root.pitch-y >= -sv.content-y - 2 * root.pitch-y
+                    && tile-cell.y <= -sv.content-y + sv.visible-height + 2 * root.pitch-y : PlaylistTile {
+                    x: 0;
+                    y: 0;
+                    index: i;
+                    enter-index: i;
+                    name: p.name;
+                    meta: p.meta;
+                    review-count: p.review-count;
+                    tile-cover: p.cover;
+                    has-cover: p.has-cover;
+                    pinned: p.pinned;
+                    tile-w: root.tile-w;
+                    clicked => { root.open-playlist(p.id); }
+                    badge-clicked => { root.open-report(p.id); }
+                    cover-requested(idx) => { root.request-cover(idx); }
+                    menu-requested(x, y) => { root.open-tile-menu(p.id, x, y); }
+                }
+            }
+        }
+    }
+
+    // меню плитки (ПКМ): открыть, играть, перемешать, закрепить
+    tile-menu := PopupWindow {
+        x: Math.max(0px, Math.min(root.tile-menu-x, root.width - 240px));
+        y: root.tile-menu-y;
+        width: 232px;
+        height: 8px + 4 * 36px + 9px;
+        menu-box-1 := PopMenuBox {
+            shown: root.tile-menu-anim;
+            anchor-right: false;
+            // пункты: окно-обрезка и сдвиг — внутри PopMenuBox
+            VerticalLayout {
+                    padding: 4px;
+                    PlMenuItem {
+                        text: @tr("Открыть");
+                        has-icon: true;
+                        icon: Icons.arrow-up-right;
+                        shown: root.tile-menu-anim;
+                        enter-index: 0;
+                        clicked => {
+                            root.open-playlist(root.tile-menu-id);
+                            tile-menu.close();
+                        }
+                    }
+                    PlMenuItem {
+                        text: @tr("Играть");
+                        has-icon: true;
+                        icon: Icons.play;
+                        shown: root.tile-menu-anim;
+                        enter-index: 1;
+                        clicked => {
+                            root.play-playlist-id(root.tile-menu-id, false);
+                            tile-menu.close();
+                        }
+                    }
+                    PlMenuItem {
+                        text: @tr("Перемешать");
+                        has-icon: true;
+                        icon: Icons.shuffle;
+                        shown: root.tile-menu-anim;
+                        enter-index: 2;
+                        clicked => {
+                            root.play-playlist-id(root.tile-menu-id, true);
+                            tile-menu.close();
+                        }
+                    }
+                    PlMenuSeparator { }
+                    PlMenuItem {
+                        text: PinActions.playlist-pinned(root.tile-menu-id, PinActions.revision) ? @tr("Открепить") : @tr("Закрепить");
+                        has-icon: true;
+                        icon: PinActions.playlist-pinned(root.tile-menu-id, PinActions.revision) ? Icons.pin-off : Icons.pin;
+                        shown: root.tile-menu-anim;
+                        enter-index: 3;
+                        clicked => {
+                            PinActions.toggle-playlist(root.tile-menu-id);
+                            tile-menu.close();
+                        }
+                    }
+                }
+        }
+    }
+}

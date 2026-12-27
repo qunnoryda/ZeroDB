@@ -37,3 +37,29 @@ pub fn serve_once(status: u16, body: &'static str) -> (String, std::thread::Join
     });
     (addr, join)
 }
+
+/// Как `serve_once`, но тело обрывается: объявлено 100 байт, отправлено 3, соединение закрыто.
+pub fn serve_truncated(status: u16) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut len = 0usize;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+        }
+        let mut body_in = vec![0u8; len];
+        reader.read_exact(&mut body_in).unwrap();
+        let mut out = stream;
+        write!(out, "HTTP/1.1 {status} X\r\nContent-Length: 100\r\nConnection: close\r\n\r\nabc").unwrap();
+    });
+    addr
+}

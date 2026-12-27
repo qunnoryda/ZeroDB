@@ -2,20 +2,29 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod artwork;
+mod atomic_file;
 mod backdrop;
 mod discord;
-mod frost;
+mod frame_rate;
 #[cfg(windows)]
 mod background;
 mod hotkeys;
 mod lyrics;
+mod lyrics_blur;
 mod media_controls;
+mod memory;
 mod presenter;
+mod renderer;
+mod select_motion;
 mod i18n;
+mod live_glass;
 mod shell;
+#[cfg(windows)]
+mod taskbar;
 #[cfg(windows)]
 mod tray;
 mod updater;
+mod window_chrome;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -148,17 +157,25 @@ fn main() -> anyhow::Result<()> {
     let dir = data_dir();
     let instance_key = instance_key(&dir);
     // Файлы и папки из командной строки (Проводник → «Открыть с помощью ZeroDB»).
-    let open_args: Vec<String> = std::env::args().skip(1).filter(|a| Path::new(a).exists()).collect();
+    // Ключ `--size=1536x864` (размер окна, для ярлыка) идёт вместе с ними: его поймёт и уже работающая копия.
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| window_chrome::size_arg(a).is_some() || presenter::room::is_room_link(a) || Path::new(a).exists())
+        .collect();
     // Уже работает (например, свёрнута в трей) — показываем её окно (и отдаём ей файлы) вместо второй копии.
     #[cfg(windows)]
-    if tray::signal_running_instance(&instance_key, &open_args) {
+    if tray::signal_running_instance(&instance_key, &args) {
         return Ok(());
     }
+    let (open_args, window_size) = window_chrome::split_size(args);
     // после проверки: вторая копия не должна обнулять журнал работающей
     init_log(&dir);
-    slint::BackendSelector::new()
+    // процессор или видеокарта (render.txt); незавершённый прошлый запуск на видеокарте — откат
+    let render = renderer::startup(&dir);
+    let gpu = render.renderer == renderer::Renderer::Gpu;
+    let selected = slint::BackendSelector::new()
         .backend_name("winit".into())
-        .renderer_name("software".into())
+        .renderer_name(render.renderer.slint_name().into())
         .with_winit_window_attributes_hook(|attrs| {
             // Плеер у значка в трее — окно со скрытым владельцем: без кнопки на панели задач.
             // Заголовок окна в этот момент ещё не задан, поэтому окно узнаём по владельцу,
@@ -170,7 +187,15 @@ fn main() -> anyhow::Result<()> {
             }
             attrs
         })
-        .select()?;
+        .select();
+    if let Err(e) = selected {
+        if gpu {
+            render.gpu_failed(&e);
+            renderer::restart_if_requested();
+            return Ok(());
+        }
+        return Err(e.into());
+    }
 
     // Язык нужен до запуска ядра (его сообщения тоже переводятся) и до первых надписей.
     let language_file = dir.join("language.txt");
@@ -178,13 +203,32 @@ fn main() -> anyhow::Result<()> {
     core_model::i18n::set_current(i18n::language_from_setting(&language_setting));
 
     let covers_dir = dir.join("cache").join("covers");
-    let ui = AppWindow::new()?;
+    let ui = match AppWindow::new() {
+        Ok(ui) => ui,
+        Err(e) if gpu => {
+            render.gpu_failed(&e);
+            renderer::restart_if_requested();
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    render.install(&ui);
+    live_glass::install(&ui, render.renderer);
+    // первый кадр снимает метку незавершённого запуска; дальше — замер плавности, если включён в журнале
+    let render_first = render.clone();
+    frame_rate::observe(move || render_first.frame_drawn());
     i18n::set_language(i18n::language_from_setting(&language_setting));
     ui.set_language_index(match language_setting.as_str() {
         "ru" => 1,
         "en" => 2,
         _ => 0,
     });
+    window_chrome::install(&ui);
+    // предел частоты кадров анимаций (fps.txt)
+    let monitor_rate = frame_rate::install(&ui, dir.join("fps.txt"));
+    // частота основного монитора — после создания окна; дальше — при каждом получении фокуса
+    let rate_at_start = std::rc::Rc::clone(&monitor_rate);
+    slint::Timer::single_shot(Duration::from_millis(200), move || rate_at_start.update());
     let ui_weak_lang = ui.as_weak();
     ui.on_language_changed(move |index| {
         let value = match index {
@@ -192,7 +236,7 @@ fn main() -> anyhow::Result<()> {
             2 => "en",
             _ => "auto",
         };
-        if let Err(e) = std::fs::write(&language_file, value) {
+        if let Err(e) = crate::atomic_file::write(&language_file, value) {
             log::warn!("язык не сохранён: {e}");
         }
         i18n::set_language(i18n::language_from_setting(value));
@@ -246,9 +290,9 @@ fn main() -> anyhow::Result<()> {
         let _ = slint::invoke_from_event_loop(move || with_presenter(move |p| p.on_cover_decoded(d)));
     });
     let mut presenter = Presenter::new(&ui, core.clone(), CoverStore::new(&covers_dir)?, artwork::Artwork::new(deliver));
-    presenter.load_sidebar(dir.join("sidebar.json"));
+    presenter.load_pins(dir.join("sidebar.json"));
     presenter.load_search_history(dir.join("search_history.json"));
-    // в каких частях окна размытая обложка (blur.json, только на этом устройстве)
+    // размытая обложка на фоне (blur.json, только на этом устройстве)
     presenter.load_blur_zones(dir.join("blur.json"));
     // первоначальная настройка: открывается один раз (флаг в onboarding.json)
     presenter.start_onboarding(dir.join("onboarding.json"));
@@ -261,18 +305,44 @@ fn main() -> anyhow::Result<()> {
     core.send(UiCommand::Library(LibraryCommand::ListArtists));
     core.send(UiCommand::Playlist(PlaylistCommand::List));
     core.send(UiCommand::Smart(SmartCommand::List));
+    // «Главная» стартовая: её `init` срабатывает при создании окна, раньше презентера и
+    // обработчиков, и запрос итогов/релизов терялся — запрашиваем явно.
+    with_presenter(|p| p.home_opened());
     if !open_args.is_empty() {
         with_presenter(move |p| p.open_external(open_args));
     }
     #[cfg(windows)]
-    tray::set_open_handler(|paths| with_presenter(move |p| p.open_external(paths)));
+    {
+        thread_local!(static UI: RefCell<slint::Weak<AppWindow>> = RefCell::default());
+        UI.set(ui.as_weak());
+        tray::set_open_handler(|args| {
+            let (paths, size) = window_chrome::split_size(args);
+            if let Some(size) = size {
+                let weak = UI.with_borrow(Clone::clone);
+                // следом придёт просьба показать окно (могло быть в трее) — размер ставим показанному
+                slint::Timer::single_shot(Duration::from_millis(150), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        window_chrome::resize(&ui, size);
+                    }
+                });
+            }
+            if !paths.is_empty() {
+                with_presenter(move |p| p.open_external(paths));
+            }
+        });
+    }
 
     // ---------- свёрнутое окно: ядро молчит, обложки освобождаются
     let minimized = Cell::new(false);
     let ui_weak = ui.as_weak();
     let core_for_window = core.clone();
     let modifiers = Cell::new(ModifiersState::empty());
+    let render_failed = render.clone();
     ui.window().on_winit_window_event(move |window, event| {
+        if matches!(event, WindowEvent::Focused(true)) {
+            let rate = std::rc::Rc::clone(&monitor_rate);
+            slint::Timer::single_shot(Duration::ZERO, move || rate.update());
+        }
         // Ctrl+C/V/X/A/Z/… в любой раскладке: в русской Windows присылает «с», «м»… и Slint
         // не узнаёт сочетание. Подменяем букву на латинскую той же клавиши.
         if let WindowEvent::ModifiersChanged(m) = event {
@@ -297,8 +367,15 @@ fn main() -> anyhow::Result<()> {
             with_presenter(move |p| p.file_dropped(path));
             return EventResult::Propagate;
         }
-        if matches!(event, WindowEvent::Focused(true) | WindowEvent::Occluded(false)) {
+        // (только программная отрисовка: видеокарта рисует каждый кадр целиком)
+        if !gpu && matches!(event, WindowEvent::Focused(true) | WindowEvent::Occluded(false)) {
             force_full_repaint(&ui_weak);
+        }
+        // развёрнуто ли окно (для кнопки в верхней панели «Liquid Glass»)
+        if matches!(event, WindowEvent::Resized(_))
+            && let Some(ui) = ui_weak.upgrade()
+        {
+            window_chrome::sync_maximized(&ui);
         }
         if matches!(event, WindowEvent::Resized(_) | WindowEvent::Occluded(_) | WindowEvent::Focused(_)) {
             let now = window.with_winit_window(|w| w.is_minimized()).flatten().unwrap_or(minimized.get());
@@ -309,8 +386,12 @@ fn main() -> anyhow::Result<()> {
                 if now {
                     core_for_window.send(UiCommand::SetWindowState { visible: true, minimized: true });
                     with_presenter(|p| p.release_artwork());
+                    let weak = ui_weak.clone();
+                    memory::trim_later(move || weak.upgrade().is_some_and(|ui| ui.window().is_minimized()));
                 } else {
-                    force_full_repaint(&ui_weak);
+                    if !gpu {
+                        force_full_repaint(&ui_weak);
+                    }
                     core_for_window.send(UiCommand::RequestFreshSnapshot);
                     with_presenter(|p| p.restore_artwork());
                 }
@@ -330,7 +411,19 @@ fn main() -> anyhow::Result<()> {
     let ticker = slint::Timer::default();
     ticker.start(slint::TimerMode::Repeated, Duration::from_secs(1), || with_presenter(|p| p.second_tick()));
 
-    ui.show()?;
+    if let Some((w, h)) = window_size {
+        ui.window().set_size(slint::LogicalSize::new(w, h));
+    }
+    if let Err(e) = ui.show() {
+        if !gpu {
+            return Err(e.into());
+        }
+        core.send(UiCommand::Shutdown);
+        let _ = core_thread.join();
+        render_failed.gpu_failed(&e);
+        renderer::restart_if_requested();
+        return Ok(());
+    }
     attach_media(ui.as_weak(), 40);
     if background.is_some() {
         slint::run_event_loop_until_quit()?;
@@ -350,6 +443,8 @@ fn main() -> anyhow::Result<()> {
     }
     // «Обновить»: установщик скачан — запускаем его, когда плеер уже всё сохранил.
     updater::launch_pending();
+    // «Перезапустить» после смены отрисовки
+    renderer::restart_if_requested();
     Ok(())
 }
 
@@ -379,12 +474,40 @@ fn send(cmd: UiCommand) {
     with_presenter(move |p| p.core().send(cmd));
 }
 
+fn taskbar_state(ui: &AppWindow) -> taskbar::State {
+    taskbar::State { has_track: ui.get_has_track(), playing: ui.get_is_playing(), favorite: ui.get_now_favorite(), can_favorite: ui.get_can_favorite() }
+}
+
+/// Обновляет кнопки на миниатюре. Зовёт презентер, а не `changed` в Slint: тот ждёт следующего пробуждения
+/// цикла событий, а свёрнутое окно на паузе спит, и значок оставался бы старым.
+fn refresh_taskbar(ui: &AppWindow) {
+    taskbar::update(taskbar_state(ui));
+}
+
+/// Кнопка на миниатюре в панели задач — то же, что эта кнопка в нижней панели.
+fn taskbar_click(ui: &AppWindow, button: taskbar::Button) {
+    match button {
+        taskbar::Button::Favorite => ui.invoke_toggle_favorite_current(),
+        taskbar::Button::Previous => ui.invoke_previous(),
+        taskbar::Button::PlayPause => ui.invoke_toggle_play(),
+        taskbar::Button::Next => ui.invoke_next(),
+    }
+}
+
 /// Подключает системные медиа-элементы управления и значки окна из ресурсов exe, когда у окна появится HWND
 /// (сразу после `show()` нативное окно может быть ещё не создано).
 fn attach_media(ui: slint::Weak<AppWindow>, retries_left: u8) {
     let Some(window_ui) = ui.upgrade() else { return };
     if let Some(hwnd) = media_controls::hwnd(window_ui.window()) {
         tray::set_window_icons(hwnd);
+        // скруглённые углы и тень у окна без рамки (Windows 11)
+        tray::round_corners(hwnd);
+        let weak = ui.clone();
+        taskbar::attach(hwnd, taskbar_state(&window_ui), move |button| {
+            if let Some(ui) = weak.upgrade() {
+                taskbar_click(&ui, button);
+            }
+        });
         with_presenter(move |p| p.attach_media(window_ui.window()));
     } else if retries_left > 0 {
         slint::Timer::single_shot(Duration::from_millis(20), move || attach_media(ui, retries_left - 1));
@@ -414,6 +537,7 @@ fn wire_callbacks(ui: &AppWindow) {
     let fullscreen_ui = ui.as_weak();
     ui.on_set_fullscreen(move |on| {
         if let Some(ui) = fullscreen_ui.upgrade() {
+            window_chrome::allow_full_monitor(ui.window(), on);
             ui.window().set_fullscreen(on);
             ui.set_window_fullscreen(on);
         }
@@ -457,11 +581,24 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_home_open_release(|i| with_presenter(move |p| p.home_open_release(i as usize)));
     ui.on_request_home_cover(|kind, i| with_presenter(move |p| p.request_home_cover(kind, i as usize)));
     ui.on_play_favorites(|shuffle| with_presenter(move |p| p.play_favorites(shuffle)));
+    ui.on_request_queue_cover(|i| with_presenter(move |p| p.request_queue_cover(i as usize)));
+    ui.on_transfers_shown(|| with_presenter(|p| p.refresh_transfer_rows()));
     ui.on_request_favorite_cover(|i| with_presenter(move |p| p.request_favorite_cover(i as usize)));
-    ui.on_play_history_entry(|i| with_presenter(move |p| p.play_history_entry(i as usize)));
+    ui.on_play_history_entry(|i| with_presenter(move |p| p.play_history_row(i as usize)));
     ui.on_request_history_cover(|i| with_presenter(move |p| p.request_history_cover(i as usize)));
     ui.on_clear_history(|| with_presenter(|p| p.clear_history()));
     ui.on_remove_history_entry(|i| with_presenter(move |p| p.remove_history_entry(i)));
+    let history = ui.global::<HistoryFilter>();
+    history.on_opened(|| with_presenter(|p| p.history_opened()));
+    history.on_pick(|kind, i| with_presenter(move |p| p.history_pick(kind, i)));
+    history.on_text_edited(|| with_presenter(|p| p.history_text_edited()));
+    history.on_reset(|| with_presenter(|p| p.history_reset()));
+    history.on_shift_month(|by| with_presenter(move |p| p.history_shift_month(by)));
+    history.on_pick_day(|cell| with_presenter(move |p| p.history_pick_day(cell)));
+    let profile = ui.global::<ProfileInfo>();
+    profile.on_opened(|| with_presenter(|p| p.profile_opened()));
+    profile.on_play(|i| with_presenter(move |p| p.profile_play(i as usize)));
+    profile.on_request_cover(|kind, i| with_presenter(move |p| p.request_profile_cover(kind, i as usize)));
     ui.on_open_artist(|name| {
         let name = name.to_string();
         with_presenter(move |p| p.open_artist(name))
@@ -611,21 +748,10 @@ fn wire_callbacks(ui: &AppWindow) {
             .with(|cell| cell.try_borrow().ok().and_then(|p| (*p).as_ref().map(|p| p.rating_of(i64::from(id)))))
             .unwrap_or(-1)
     });
-    // Закрепление в сайдбаре: запросы из Slint — чистые, отвечают по текущему состоянию presenter.
+    // Закреплённые плейлисты: запросы из Slint — чистые, отвечают по текущему состоянию presenter.
     let pin = ui.global::<PinActions>();
-    pin.on_track_pinned(|id, _revision| pin_query(|p| p.is_track_pinned(i64::from(id))));
     pin.on_playlist_pinned(|id, _revision| pin_query(|p| p.is_playlist_pinned(i64::from(id))));
-    pin.on_album_pinned(|_revision| pin_query(|p| p.is_album_pinned()));
-    pin.on_toggle_track(|id| with_presenter(move |p| p.toggle_pin_track(i64::from(id))));
     pin.on_toggle_playlist(|id| with_presenter(move |p| p.toggle_pin_playlist(i64::from(id))));
-    pin.on_toggle_album(|| with_presenter(|p| p.toggle_pin_album()));
-    // меню альбома на плитке: индекс в списке альбомов фонотеки (albums)
-    pin.on_album_pinned_at(|i, _revision| pin_query(move |p| p.is_album_pinned_at(i as usize)));
-    pin.on_toggle_album_at(|i| with_presenter(move |p| p.toggle_pin_album_at(i as usize)));
-    ui.on_open_pinned(|i| with_presenter(move |p| p.open_pinned(i as usize)));
-    ui.on_unpin(|i| with_presenter(move |p| p.unpin(i as usize)));
-    ui.on_open_recent(|i| with_presenter(move |p| p.open_recent(i as usize)));
-    ui.on_sidebar_section_collapsed(|s, c| with_presenter(move |p| p.sidebar_section_collapsed(s, c)));
     // Текст песни: смещение, меню «⋯», «Свой текст» (состояние и подписи — в Rust)
     let lyrics = ui.global::<LyricsActions>();
     lyrics.on_offset_step(|ms| with_presenter(move |p| p.lyrics_offset_step(ms)));
@@ -636,11 +762,74 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_online_metadata_changed(|on| with_presenter(move |p| p.online_metadata_changed(on)));
     ui.on_refresh_metadata(|id| with_presenter(move |p| p.refresh_metadata(id)));
     // Позиция из таймера окна: подсвечивает строку текста песни (меняется только при смене строки).
-    ui.on_lyrics_position(|ms| with_presenter(move |p| p.lyrics_position(ms.max(0) as u64)));
+    ui.global::<LyricsActions>().on_width_changed(|w| with_presenter(move |p| p.lyrics_width_changed(w)));
+    ui.global::<LyricsActions>().on_tick(|| with_presenter(|p| p.lyrics_tick()));
+    ui.global::<LyricsActions>().on_seek_line(|i| with_presenter(move |p| p.lyrics_seek(i)));
+    // Шаг интерполяции позиции: настоящее время с прошлого тика таймера окна (250 мс по плану).
+    // Первый тик после паузы или свёрнутого окна (разрыв больше секунды) считаем обычным шагом.
+    let last_tick = std::cell::Cell::new(None::<std::time::Instant>);
+    ui.on_position_elapsed(move || {
+        let now = std::time::Instant::now();
+        let step = match last_tick.replace(Some(now)) {
+            Some(prev) => now.duration_since(prev).as_millis() as i32,
+            None => 250,
+        };
+        if step > 1000 { 250 } else { step }
+    });
     ui.on_theme_changed(|_| with_presenter(|p| p.theme_changed()));
     ui.on_reduce_motion_changed(|_| with_presenter(|p| p.reduce_motion_changed()));
+    ui.on_quick_menus_changed(|_| with_presenter(|p| p.quick_menus_changed()));
+    ui.on_quick_select_changed(|_| with_presenter(|p| p.quick_menus_changed()));
+    ui.on_quick_sheet_changed(|_| with_presenter(|p| p.quick_menus_changed()));
+    ui.on_quick_dots_changed(|_| with_presenter(|p| p.quick_menus_changed()));
+    let select = ui.global::<SelectMotion>();
+    let geometry = |w, h, panel_h, items: i32| select_motion::Geometry {
+        w,
+        h,
+        panel_h,
+        items: items.max(0) as usize,
+        gap: select_motion::GAP,
+        radius: select_motion::PANEL_RADIUS,
+    };
+    select.on_length(move |w, h, panel_h, items| select_motion::length(&geometry(w, h, panel_h, items)) * 1000.0);
+    select.on_rest(move |w, h, panel_h, items| select_motion::rest(&geometry(w, h, panel_h, items)) * 1000.0);
+    select.on_frame(move |ms, w, h, panel_h, items, up| {
+        let f = select_motion::frame(&geometry(w, h, panel_h, items), ms / 1000.0, up);
+        SelectFrame {
+            outline: f.outline.into(),
+            sag: f.sag,
+            near: f.panel_near,
+            far: f.panel_far,
+            width: f.panel_w,
+            radius: f.panel_r,
+            card: f.card,
+            open: f.open,
+            reveal: f.reveal,
+        }
+    });
+    // Окно «Настройки» в Liquid Glass вытекает из верхнего края окна тем же движением (поле — над краем)
+    let sheet = ui.global::<SheetMotion>();
+    let sheet_geometry =
+        |w, h, panel_h, gap| select_motion::Geometry { w, h, panel_h, items: 0, gap, radius: select_motion::SHEET_RADIUS };
+    sheet.on_length(move |w, h, panel_h, gap| select_motion::length(&sheet_geometry(w, h, panel_h, gap)) * 1000.0);
+    sheet.on_rest(move |w, h, panel_h, gap| select_motion::rest(&sheet_geometry(w, h, panel_h, gap)) * 1000.0);
+    sheet.on_frame(move |ms, w, h, panel_h, gap| {
+        let f = select_motion::frame(&sheet_geometry(w, h, panel_h, gap), ms / 1000.0, false);
+        SelectFrame {
+            outline: f.outline.into(),
+            sag: f.sag,
+            near: f.panel_near,
+            far: f.panel_far,
+            width: f.panel_w,
+            radius: f.panel_r,
+            card: f.card,
+            open: f.open,
+            reveal: f.reveal,
+        }
+    });
     ui.global::<Ambient>().on_zones_changed(|| with_presenter(|p| p.blur_zones_changed()));
     ui.on_discord_presence_changed(|on| with_presenter(move |p| p.discord_presence_changed(on)));
+    ui.on_playlist_add_top_changed(|on| with_presenter(move |p| p.playlist_add_top_changed(on)));
     ui.on_check_updates_changed(|on| with_presenter(move |p| p.check_updates_changed(on)));
     // ListenBrainz (1.5): токен уходит ядру, в интерфейсе не хранится
     ui.on_lb_connect(|token| {
@@ -663,6 +852,12 @@ fn wire_callbacks(ui: &AppWindow) {
         with_presenter(move |p| p.account_reset(email))
     });
     ui.on_acc_sign_out(|| with_presenter(|p| p.account_sign_out()));
+    let rooms = ui.global::<Rooms>();
+    rooms.on_create(|| send(UiCommand::Room(RoomCommand::Create)));
+    rooms.on_join(|code| send(UiCommand::Room(RoomCommand::Join { code: code.to_string() })));
+    rooms.on_leave(|| send(UiCommand::Room(RoomCommand::Leave)));
+    rooms.on_set_everyone(|on| send(UiCommand::Room(RoomCommand::SetEveryone { on })));
+    ui.on_devices_move(|id| send(UiCommand::MoveMusic { device: id.to_string() }));
     ui.on_acc_sync_now(|| with_presenter(|p| p.account_sync_now()));
     ui.on_acc_sign_in_with(|provider| with_presenter(move |p| p.account_sign_in_with(provider)));
     ui.on_acc_cancel_sign_in(|| with_presenter(|p| p.account_cancel_sign_in()));
@@ -692,6 +887,13 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_pick_speed(|i| with_presenter(move |p| p.pick_speed(i)));
     ui.on_pick_sleep(|i| with_presenter(move |p| p.pick_sleep(i)));
     ui.on_crossfade_changed(|s| with_presenter(move |p| p.crossfade_changed(s)));
+    let ui_weak_veil = ui.as_weak();
+    ui.on_ambient_veil_changed(move || {
+        if let Some(ui) = ui_weak_veil.upgrade() {
+            presenter::bake_ambient(&ui);
+        }
+    });
+    ui.on_resume_playback_changed(|on| with_presenter(move |p| p.resume_playback_changed(on)));
     ui.on_output_devices_requested(|| send(UiCommand::ListOutputDevices));
     ui.on_output_device_picked(|i| with_presenter(move |p| p.output_device_picked(i)));
     ui.on_svc_import_opened(|| with_presenter(|p| p.svc_import_opened()));
@@ -700,7 +902,6 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_svc_import_from_link(|l| with_presenter(move |p| p.svc_import_start(l.to_string())));
     // ---------- поиск, загрузки, ожидание
     ui.on_search_filter_changed(|f| with_presenter(move |p| p.search_filter_changed(f)));
-    frost::install(&ui);
     ui.global::<SearchHistory>().on_remove(|q| with_presenter(move |p| p.search_history_remove(&q)));
     ui.global::<SearchHistory>().on_clear(|| with_presenter(|p| p.search_history_clear()));
     ui.on_search_toggle_copies(|i| with_presenter(move |p| p.search_toggle_copies(i as usize)));
@@ -791,6 +992,8 @@ fn wire_callbacks(ui: &AppWindow) {
     ui.on_import_start(|| with_presenter(|p| p.import_start()));
     ui.on_import_cancel(|| with_presenter(|p| p.import_cancel()));
     ui.on_open_import_report(|id| with_presenter(move |p| p.open_import_report(id)));
+    ui.on_keep_preview_playlist(|| with_presenter(|p| p.keep_preview_playlist()));
+    ui.on_page_changed(|page| with_presenter(move |p| p.page_changed(page)));
     ui.on_report_tab_changed(|t| with_presenter(move |p| p.report_tab_changed(t)));
     ui.on_report_confirm(|id| with_presenter(move |p| p.report_confirm(id)));
     ui.on_report_reject(|id| with_presenter(move |p| p.report_reject(id)));

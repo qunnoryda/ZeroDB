@@ -2,6 +2,7 @@
 name = "cloud"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
 publish.workspace = true
 
@@ -12,6 +13,11 @@ publish.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
-log.workspace = true
 getrandom.workspace = true
 sha2 = "0.10"
+log.workspace = true
+# Realtime (устройства): WebSocket в одном потоке, который спит до данных или команды.
+tungstenite.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
+mio.workspace = true

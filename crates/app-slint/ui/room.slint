@@ -1,0 +1,217 @@
+// Комната «Слушать вместе» (ADR 0006): раздел панели «Устройства».
+// Состояние присылает presenter/room.rs через Rooms.
+
+import { Button, FormField, Icon, Toggle } from "base.slint";
+import { Icons } from "icons.slint";
+import { RoomMemberData } from "types.slint";
+import { Glassy, Palette, Type } from "theme.slint";
+
+export global Rooms {
+    // «ABCD-EFGH»; пусто — комнаты нет
+    in property <string> code;
+    in property <string> link;
+    in property <bool> online: false;
+    in property <bool> hosting: false;
+    in property <bool> everyone: true;
+    in property <[RoomMemberData]> members;
+    // что введено в поле кода. Свойство стоит здесь, а не в RoomPane: поле лежит внутри `if`, и закрытое
+    // свойство компонента, которое меняет только оно, до кнопки не доходило — «Войти» не загоралась
+    in-out property <string> typed;
+    callback create();
+    callback join(string);
+    callback leave();
+    callback set-everyone(bool);
+}
+
+export component RoomPane inherits Rectangle {
+    property <bool> inside: Rooms.code != "";
+    property <length> row-h: 28px;
+    property <length> list-h: Math.min(5, Rooms.members.length) * root.row-h;
+    property <length> everyone-h: Rooms.hosting ? 40px : 0px;
+    // подсказка: ждём связь, никого нет, управляет ведущий
+    property <string> note: !root.inside ? @tr("Друзья услышат то же самое в то же время. Нужен вход в ZeroDB у каждого.")
+        : !Rooms.online ? @tr("Подключаемся к комнате…")
+        : Rooms.members.length < 2 && Rooms.hosting ? @tr("Пришлите друзьям ссылку или код")
+        : !Rooms.hosting && !Rooms.everyone ? @tr("Музыкой управляет ведущий")
+        : "";
+    property <length> note-h: root.note == "" ? 0px : note-text.preferred-height + 8px;
+    height: 1px + 36px + root.note-h + (root.inside ? 44px + root.everyone-h + root.list-h + 4px : 88px) + 4px;
+
+    // прячется ссылка: копирует в буфер обмена сам TextInput
+    link-text := TextInput {
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        enabled: false;
+        text: Rooms.link;
+    }
+    property <bool> copied: false;
+    Timer {
+        interval: 2s;
+        running: root.copied;
+        triggered => { root.copied = false; }
+    }
+    // второе нажатие «Войти», пока комната открывается, ничего не меняет
+    function join() {
+        if (Rooms.typed != "") {
+            Rooms.join(Rooms.typed);
+        }
+    }
+
+    Rectangle {
+        x: 12px;
+        y: 0;
+        width: root.width - 24px;
+        height: 1px;
+        background: Glassy.track-rim;
+    }
+    Text {
+        x: 12px;
+        y: 1px;
+        width: root.width - 24px;
+        height: 36px;
+        text: root.inside ? @tr("Комната {}", Rooms.code) : @tr("Слушать вместе");
+        color: root.inside ? Palette.text : Palette.secondary;
+        font-size: root.inside ? Type.body : Type.cap;
+        font-weight: Type.semibold;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    note-text := Text {
+        x: 12px;
+        y: 37px;
+        width: root.width - 24px;
+        text: root.note;
+        color: Palette.secondary;
+        font-size: Type.cap;
+        wrap: word-wrap;
+    }
+
+    if !root.inside : Rectangle {
+        x: 12px;
+        y: 37px + root.note-h;
+        width: root.width - 24px;
+        height: 84px;
+        code-field := FormField {
+            x: 0;
+            y: 0;
+            width: parent.width - 112px;
+            placeholder: @tr("Код или ссылка");
+            text <=> Rooms.typed;
+            accepted => { root.join(); }
+        }
+        // пустое поле: кнопка вставляет скопированный код, а не стоит погасшей
+        Button {
+            in-menu: true;
+            x: parent.width - 104px;
+            y: 0;
+            width: 104px;
+            text: Rooms.typed == "" ? @tr("Вставить") : @tr("Войти");
+            clicked => {
+                if (Rooms.typed == "") {
+                    code-field.paste();
+                } else {
+                    root.join();
+                }
+            }
+        }
+        Button {
+            in-menu: true;
+            x: 0;
+            y: 44px;
+            width: parent.width;
+            kind: 0;
+            text: @tr("Создать комнату");
+            clicked => { Rooms.create(); }
+        }
+    }
+
+    if root.inside : Rectangle {
+        x: 12px;
+        y: 37px + root.note-h;
+        width: root.width - 24px;
+        height: 44px + root.everyone-h + root.list-h;
+        Button {
+            in-menu: true;
+            x: 0;
+            y: 0;
+            width: parent.width - 80px;
+            kind: 0;
+            text: root.copied ? @tr("Скопировано") : @tr("Копировать ссылку");
+            clicked => {
+                link-text.select-all();
+                link-text.copy();
+                root.copied = true;
+            }
+        }
+        Button {
+            in-menu: true;
+            x: parent.width - 72px;
+            y: 0;
+            width: 72px;
+            text: @tr("Уйти");
+            clicked => { Rooms.leave(); }
+        }
+        if Rooms.hosting : Text {
+            x: 0;
+            y: 44px;
+            width: parent.width - 52px;
+            height: 36px;
+            text: @tr("Гости управляют музыкой");
+            color: Palette.text;
+            font-size: Type.cap;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if Rooms.hosting : Toggle {
+            x: parent.width - self.width;
+            y: 50px;
+            label: @tr("Гости управляют музыкой");
+            checked: Rooms.everyone;
+            toggled(on) => { Rooms.set-everyone(on); }
+        }
+        Flickable {
+            x: 0;
+            y: 44px + root.everyone-h;
+            width: parent.width;
+            height: root.list-h;
+            content-height: Rooms.members.length * root.row-h;
+            for m[i] in Rooms.members : Rectangle {
+                x: 0;
+                y: i * root.row-h;
+                width: parent.width;
+                height: root.row-h;
+                accessible-role: text;
+                accessible-label: "\{m.name}, \{who.text}";
+                Icon {
+                    x: 0;
+                    y: 6px;
+                    size: 16px;
+                    width: self.size;
+                    height: self.size;
+                    source: Icons.user;
+                    colorize: m.host ? Palette.accent : Palette.secondary;
+                }
+                Text {
+                    x: 26px;
+                    width: parent.width - 26px - who.width - 8px;
+                    height: parent.height;
+                    text: m.name;
+                    color: Palette.text;
+                    font-size: Type.body;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                who := Text {
+                    x: parent.width - self.width;
+                    width: self.preferred-width;
+                    height: parent.height;
+                    text: m.host ? (m.this ? @tr("Вы ведёте") : @tr("Ведущий")) : m.this ? @tr("Вы") : "";
+                    color: Palette.secondary;
+                    font-size: Type.cap;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

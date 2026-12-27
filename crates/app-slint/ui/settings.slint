@@ -1,0 +1,2638 @@
+// Окно «Настройки».
+
+import { AccountAvatar } from "account.slint";
+import { Button, Chip, DirectScrollView, FormField, Glass, Icon, IconButton, Slider, Toggle, VSlider } from "base.slint";
+import { GlassSegmented } from "glass_controls.slint";
+import { Icons } from "icons.slint";
+import { MenuMorph, PopMenuBox, SelectLabel, SelectMenu, SelectMorph } from "popups.slint";
+import { Ambient, DotsMotion, Glassy, Layout, Motion, Palette, Type } from "theme.slint";
+import { AccountData, AdapterData, EqBandData } from "types.slint";
+
+// Группа настроек: карточка на стекле (Palette.glass-card, радиус radius-l). Строки внутри без своих рамок,
+// между ними тонкая линия (SettingsRow.divider). Высота — по содержимому.
+export component SettingsGroup inherits Rectangle {
+    background: Palette.glass-card;
+    border-radius: Layout.radius-l;
+    height: body.preferred-height;
+    body := VerticalLayout {
+        spacing: 0px;
+        @children
+    }
+}
+
+// Пояснение внутри группы: текст с полями 16 px по бокам, 12 px сверху и снизу.
+export component SettingsNote inherits VerticalLayout {
+    in property <string> text;
+    padding-left: Layout.space-md;
+    padding-right: Layout.space-md;
+    padding-top: Layout.space-sm;
+    padding-bottom: Layout.space-sm;
+    Text {
+        text: root.text;
+        color: Palette.secondary;
+        font-size: Type.cap;
+        wrap: word-wrap;
+    }
+}
+
+// Линия внутри группы с полями 16 px по бокам.
+export component SettingsDivider inherits HorizontalLayout {
+    padding-left: Layout.space-md;
+    padding-right: Layout.space-md;
+    Rectangle {
+        height: 1px;
+        background: Palette.hairline;
+    }
+}
+
+// Настройка «Обложка на фоне»: размытая обложка играющего трека за страницей, плотность и тон вуали над ней.
+// Состояние — Ambient, сохраняет Rust (blur.json).
+export component BackdropCard inherits Rectangle {
+    border-radius: Layout.radius-l;
+    background: Palette.glass-card;
+    VerticalLayout {
+        padding: Layout.space-md;
+        spacing: Layout.space-md;
+        HorizontalLayout {
+            spacing: Layout.space-lg;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+                Text {
+                    text: @tr("Обложка на фоне");
+                    color: Palette.text;
+                    font-size: Type.body;
+                    font-weight: Type.semibold;
+                }
+                Text {
+                    text: @tr("Размытая обложка играющего трека за страницей");
+                    color: Palette.secondary;
+                    font-size: Type.cap;
+                    wrap: word-wrap;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Toggle {
+                    label: @tr("Обложка на фоне");
+                    checked <=> Ambient.center;
+                    toggled => { Ambient.zones-changed(); }
+                }
+            }
+        }
+        if Ambient.center : HorizontalLayout {
+            spacing: Layout.space-xl;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                preferred-width: 1px;
+                spacing: 6px;
+                Text {
+                    text: @tr("Прозрачность");
+                    color: Palette.text;
+                    font-size: Type.body;
+                }
+                Slider {
+                    value: Ambient.clarity;
+                    moved-to(v) => { Ambient.clarity = v; }
+                    committed(v) => { Ambient.clarity = v; Ambient.zones-changed(); }
+                }
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        text: @tr("плотнее");
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                    }
+                    Text {
+                        text: @tr("прозрачнее");
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                preferred-width: 1px;
+                spacing: 6px;
+                Text {
+                    text: @tr("Тон");
+                    color: Palette.text;
+                    font-size: Type.body;
+                }
+                Slider {
+                    value: Ambient.tone;
+                    moved-to(v) => { Ambient.tone = v; }
+                    committed(v) => { Ambient.tone = v; Ambient.zones-changed(); }
+                }
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        text: @tr("темнее");
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                    }
+                    Text {
+                        text: @tr("светлее");
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    kind: 1;
+                    text: @tr("Сбросить");
+                    width: 112px;
+                    clicked => { Ambient.clarity = 0.5; Ambient.tone = 0.5; Ambient.zones-changed(); }
+                }
+            }
+        }
+    }
+}
+
+export component ThemeCard inherits Rectangle {
+    in property <string> label;
+    in property <int> value;
+    in property <int> current;
+    callback clicked();
+
+    width: 168px;
+    height: 124px;
+    border-radius: Layout.radius-l;
+    border-width: root.current == root.value ? 2px : 1px;
+    border-color: root.current == root.value ? Palette.accent : (area.has-hover ? Palette.outline : Palette.hairline);
+    // рамка выбранной темы плавно меняет цвет и толщину; наведение подсвечивает фон и рамку
+    animate border-color { duration: Motion.pop; easing: ease-out-quad; }
+    animate border-width { duration: Motion.pop; easing: ease-out-quad; }
+    animate background { duration: Motion.hover; easing: ease-out-quad; }
+    background: area.has-hover ? Palette.glass-card-hover : Palette.glass-card;
+    // карточки проявляются каскадом по порядку тем
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(root.value); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    VerticalLayout {
+        padding: Layout.space-xs;
+        spacing: Layout.space-xs;
+
+        // превью 84 (сплошные блоки без градиента). «Как в системе» — две половины, каждая со своими
+        // скруглёнными углами: общий светлый фон под тёмной половиной просвечивал сглаживанием по краям
+        Rectangle {
+            height: 84px;
+            border-radius: Layout.radius-s;
+            background: root.value == 0 ? transparent : root.value == 2 ? #1D1D1F : #F5F5F7;
+            if root.value == 0 : Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width / 2;
+                height: parent.height;
+                border-top-left-radius: Layout.radius-s;
+                border-bottom-left-radius: Layout.radius-s;
+                background: #F5F5F7;
+            }
+            if root.value == 0 : Rectangle {
+                x: parent.width / 2;
+                y: 0;
+                width: parent.width / 2;
+                height: parent.height;
+                border-top-right-radius: Layout.radius-s;
+                border-bottom-right-radius: Layout.radius-s;
+                background: #1D1D1F;
+            }
+            Rectangle {
+                x: 12px;
+                y: 12px;
+                width: root.value == 0 ? parent.width / 2 - 12px : parent.width - 24px;
+                height: parent.height - 24px;
+                border-top-left-radius: Layout.radius-s;
+                border-bottom-left-radius: Layout.radius-s;
+                border-top-right-radius: root.value == 0 ? 0px : Layout.radius-s;
+                border-bottom-right-radius: root.value == 0 ? 0px : Layout.radius-s;
+                background: root.value == 2 ? #272729 : #FFFFFF;
+            }
+            if root.value == 0 : Rectangle {
+                x: parent.width / 2;
+                y: 12px;
+                width: parent.width / 2 - 12px;
+                height: parent.height - 24px;
+                border-top-right-radius: Layout.radius-s;
+                border-bottom-right-radius: Layout.radius-s;
+                background: #272729;
+            }
+        }
+        Text {
+            text: root.label;
+            color: Palette.text;
+            font-size: Type.cap;
+            font-weight: Type.semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Строка группы: название и пояснение слева, справа — элементы (переключатель, кнопки, статус).
+// Поля 16 px по бокам; divider — линия под строкой (у последней строки группы — false).
+export component SettingsRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <bool> divider: true;
+    height: 64px;
+    // подсветка при наведении — внутри карточки, не до её скруглённых углов
+    Rectangle {
+        x: Layout.space-xs;
+        y: 2px;
+        width: parent.width - 2 * Layout.space-xs;
+        height: parent.height - 4px;
+        border-radius: Layout.radius-s;
+        background: area.pressed ? Palette.glass-pressed : (area.has-hover ? Palette.glass-hover : transparent);
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
+    }
+    // TouchArea первым — кнопки и переключатели поверх него получают клики
+    area := TouchArea { }
+    HorizontalLayout {
+        padding-left: Layout.space-md;
+        padding-right: Layout.space-md;
+        spacing: Layout.space-md;
+        alignment: stretch;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.title;
+                color: Palette.text;
+                font-size: Type.body;
+                font-weight: Type.semibold;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.description;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+        }
+        // правые элементы не тянутся: их ширина — по содержимому, прижаты к правому краю
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            HorizontalLayout {
+                spacing: Layout.space-xs;
+                @children
+            }
+        }
+    }
+    Rectangle {
+        x: Layout.space-md;
+        y: root.height - 1px;
+        width: root.width - 2 * Layout.space-md;
+        height: 1px;
+        background: Palette.hairline;
+        visible: root.divider;
+    }
+}
+
+// Статус источника: 0 — не настроен, 1 — выключен, 2 — работает, 3 — проверка, 4 — ошибка.
+// Ширина — по тексту (+20 px), не растягивается. Плашка только у ошибки; остальные состояния — тихий текст.
+export component SourceStatusChip inherits Rectangle {
+    in property <string> text;
+    in property <int> kind: 0;
+
+    height: 22px;
+    horizontal-stretch: 0;
+    min-width: label.preferred-width + 20px;
+    max-width: 260px;
+    border-radius: 11px;
+    background: root.kind == 4 ? Palette.selected : transparent;
+
+    label := Text {
+        x: 10px;
+        width: root.width - 20px;
+        height: root.height;
+        text: root.text;
+        color: root.kind == 2 ? Palette.success : (root.kind == 4 ? Palette.accent : Palette.secondary);
+        font-size: Type.cap;
+        font-weight: Type.semibold;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Окно-предупреждение поверх экрана: карточка по центру; подложка — сплошной `canvas` вокруг
+// (прозрачности нет). need-check — кнопка подтверждения активна только с галочкой.
+export component WarningDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> body;
+    in property <string> confirm-text;
+    in property <bool> need-check: false;
+    in property <string> check-text;
+    property <bool> checked: false;
+    callback confirmed();
+    callback cancelled();
+    // при появлении: подложка проявляется, окно выезжает снизу
+    property <bool> appeared: false;
+    // appeared — через кадр, а не в init: значение из init приходит без анимации, и окно
+    // попало бы в снимок окна для «стекла» уже видимым
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.appeared = true;
+        }
+    }
+
+    background: transparent;
+    opacity: root.appeared ? 1 : 0;
+    animate opacity { duration: Motion.enter; easing: ease-out-quad; }
+    // «матовое стекло»
+    Glass {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        tint: Palette.canvas;
+    }
+    TouchArea { }   // клики не проходят к экрану под окном
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Rectangle {
+        width: Math.min(root.width - Layout.space-lg * 2, 520px);
+        height: col.preferred-height;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2 + (root.appeared ? 0px : Motion.enter-offset);
+        animate y { duration: Motion.enter; easing: spring(0); }
+        background: transparent;
+        border-width: 1px;
+        border-color: Palette.hairline;
+        border-radius: Layout.radius-l;
+        // модальное окно: мягкая тень (правило 3)
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000026;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        // «матовое стекло»
+        Glass {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: Layout.radius-l - 1px;
+        }
+        col := VerticalLayout {
+            padding: Layout.space-lg;
+            spacing: Layout.space-md;
+            Text {
+                text: root.title;
+                color: Palette.text;
+                font-size: Type.h3;
+                font-weight: Type.semibold;
+                letter-spacing: Type.track-title;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.body;
+                color: Palette.text;
+                font-size: Type.body;
+                wrap: word-wrap;
+            }
+            if root.need-check : HorizontalLayout {
+                spacing: Layout.space-sm;
+                alignment: start;
+                VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        checked: root.checked;
+                        toggled(on) => { root.checked = on; }
+                    }
+                }
+                Text {
+                    text: root.check-text;
+                    color: Palette.text;
+                    font-size: Type.body;
+                    font-weight: Type.semibold;
+                    vertical-alignment: center;
+                }
+            }
+            HorizontalLayout {
+                spacing: Layout.space-xs;
+                alignment: end;
+                Button {
+                    text: @tr("Отмена");
+                    kind: 1;
+                    base: Palette.glass-card;
+                    width: 112px;
+                    clicked => { root.cancelled(); }
+                }
+                Button {
+                    text: root.confirm-text;
+                    kind: 0;
+                    enabled: !root.need-check || root.checked;
+                    width: 160px;
+                    clicked => { root.confirmed(); }
+                }
+            }
+        }
+    }
+}
+
+// Профиль перед входом: SoundCloud (протокол 1.3) и канал YouTube — публичный профиль, без cookies
+// и без риск-галочки. У YouTube есть запасной путь — вход через браузер (cookies), см. use-cookies.
+export component ScProfileDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> service: "soundcloud";
+    property <bool> youtube: root.service == "youtube";
+    property <string> profile;
+    callback confirmed(string);
+    callback cancelled();
+    callback use-cookies();
+    // при появлении: подложка проявляется, окно выезжает снизу
+    property <bool> appeared: false;
+    init => {
+        profile-input.focus();
+    }
+    // appeared — через кадр, а не в init: значение из init приходит без анимации, и окно
+    // попало бы в снимок окна для «стекла» уже видимым
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.appeared = true;
+        }
+    }
+
+    background: transparent;
+    opacity: root.appeared ? 1 : 0;
+    animate opacity { duration: Motion.enter; easing: ease-out-quad; }
+    // «матовое стекло»
+    Glass {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        tint: Palette.canvas;
+    }
+    TouchArea { }   // клики не проходят к экрану под окном
+    FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Rectangle {
+        width: Math.min(root.width - Layout.space-lg * 2, 520px);
+        height: col.preferred-height;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2 + (root.appeared ? 0px : Motion.enter-offset);
+        animate y { duration: Motion.enter; easing: spring(0); }
+        background: transparent;
+        border-width: 1px;
+        border-color: Palette.hairline;
+        border-radius: Layout.radius-l;
+        // модальное окно: мягкая тень (правило 3)
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #00000026;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        // «матовое стекло»
+        Glass {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: Layout.radius-l - 1px;
+        }
+        col := VerticalLayout {
+            padding: Layout.space-lg;
+            spacing: Layout.space-md;
+            Text {
+                text: root.title;
+                color: Palette.text;
+                font-size: Type.h3;
+                font-weight: Type.semibold;
+                letter-spacing: Type.track-title;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.youtube
+                    ? @tr("ZeroDB прочитает открытые плейлисты канала. Вход и пароль не нужны. «Понравившиеся» и закрытые плейлисты видны только при входе через браузер.")
+                    : @tr("ZeroDB прочитает открытые лайки и плейлисты профиля. Вход и пароль не нужны: адаптер не получает доступ к вашему аккаунту.");
+                color: Palette.text;
+                font-size: Type.body;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.youtube ? @tr("Канал YouTube (ссылка или @имя)") : @tr("Профиль SoundCloud (ссылка или имя)");
+                color: Palette.secondary;
+                font-size: Type.cap;
+            }
+            Rectangle {
+                height: 36px;
+                border-radius: self.height / 2;
+                border-width: 1px;
+                border-color: profile-input.has-focus ? Palette.accent : Palette.hairline;
+                background: Palette.canvas;
+                profile-input := TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text <=> root.profile;
+                    color: Palette.text;
+                    font-size: Type.body;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accessible-label: root.youtube ? @tr("Канал YouTube (ссылка или @имя)") : @tr("Профиль SoundCloud (ссылка или имя)");
+                    accepted => { if (root.profile != "") { root.confirmed(root.profile); } }
+                }
+                if root.profile == "" : Text {
+                    x: 10px;
+                    height: parent.height;
+                    text: root.youtube ? "youtube.com/@…" : "soundcloud.com/…";
+                    color: Palette.disabled-fg;
+                    font-size: Type.body;
+                    vertical-alignment: center;
+                }
+            }
+            HorizontalLayout {
+                spacing: Layout.space-xs;
+                alignment: stretch;
+                if root.youtube : Button {
+                    text: @tr("Через браузер…");
+                    kind: 2;
+                    base: Palette.glass-card;
+                    horizontal-stretch: 0;
+                    clicked => { root.use-cookies(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: @tr("Отмена");
+                    kind: 1;
+                    base: Palette.glass-card;
+                    width: 112px;
+                    clicked => { root.cancelled(); }
+                }
+                Button {
+                    text: @tr("Подключить");
+                    kind: 0;
+                    enabled: root.profile != "";
+                    width: 160px;
+                    clicked => { root.confirmed(root.profile); }
+                }
+            }
+        }
+    }
+}
+
+export component SectionTitle inherits Text {
+    color: Palette.text;
+    font-size: Type.h3;
+    font-weight: Type.semibold;
+    letter-spacing: Type.track-title;
+    vertical-alignment: center;
+    height: 32px;
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+}
+
+// Карточка «скорость анимации»: выбор режима слева, сцена с живым примером справа (содержимое сцены — дети).
+// Размер сцены — stage-w/stage-h: parent у этих детей — вся карточка, а не сцена.
+// Показ — при выборе режима и по play() со сцены, один раз за нажатие: playing → пауза → leaving → конец.
+export component SpeedCard inherits Rectangle {
+    in property <string> title;
+    in property <string> hint;
+    in property <bool> quick: false;
+    // сколько длится закрытие примера
+    in property <duration> leave-time;
+    // вот-вот начнётся закрытие (до leaving)
+    callback before-leave();
+    callback picked(bool);
+    out property <length> stage-w: 300px;
+    out property <length> stage-h: root.height - 2 * Layout.space-md;
+    height: 208px;
+    // та же карточка, что у групп настроек: стекло, радиус radius-l, поля 16 px
+    border-radius: Layout.radius-l;
+    background: Palette.glass-card;
+
+    out property <bool> playing: false;
+    out property <bool> leaving: false;
+    property <bool> again: false;
+    public function play() {
+        if (root.playing) {
+            // уже идёт показ: свернуть и начать заново, уже с новой скоростью
+            root.again = true;
+            root.leave();
+        } else {
+            root.playing = true;
+            hold.running = true;
+        }
+    }
+    function leave() {
+        if (!root.leaving) {
+            hold.running = false;
+            root.before-leave();
+            root.leaving = true;
+            end.running = true;
+        }
+    }
+    hold := Timer {
+        interval: 1400ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.leave();
+        }
+    }
+    end := Timer {
+        interval: root.leave-time + 80ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.playing = false;
+            root.leaving = false;
+            if (root.again) {
+                root.again = false;
+                next.running = true;
+            }
+        }
+    }
+    // пауза между показами, чтобы кнопка успела встать на место
+    next := Timer {
+        interval: 120ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.play();
+        }
+    }
+
+    HorizontalLayout {
+        padding: Layout.space-md;
+        spacing: Layout.space-md;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: Layout.space-sm;
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: root.title;
+                    color: Palette.text;
+                    font-size: Type.body;
+                    font-weight: Type.semibold;
+                }
+                Text {
+                    text: Motion.reduced ? @tr("Анимации выключены: включено «Уменьшить движение».")
+                        : root.hint;
+                    color: Palette.secondary;
+                    font-size: Type.cap;
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: Layout.space-xs;
+                GlassSegmented {
+                    width: 216px;
+                    items: [@tr("Обычная"), "Quick"];
+                    selected: root.quick ? 1 : 0;
+                    picked(i) => {
+                        root.picked(i == 1);
+                        root.play();
+                    }
+                }
+            }
+        }
+        Rectangle {
+            width: root.stage-w;
+            border-radius: Layout.radius-m;
+            border-width: 1px;
+            border-color: Palette.hairline;
+            background: Palette.canvas.with-alpha(0.55);
+            clip: true;
+            @children
+        }
+    }
+}
+
+// «Скорость анимации меню» (ChoiceMenu): на сцене тот же MenuMorph, что и в программе.
+export component MenuSpeedCard inherits Rectangle {
+    in property <bool> quick <=> card.quick;
+    callback picked <=> card.picked;
+    height: card.height;
+    card := SpeedCard {
+        title: @tr("Скорость анимации меню");
+        hint: @tr("Как быстро кнопка превращается в меню. Справа — пример.");
+        leave-time: Motion.morph-done;
+        demo := Rectangle {
+            width: 112px;
+            height: 36px;
+            x: (card.stage-w - self.width) / 2;
+            y: (card.stage-h - self.height) / 2 + morph.throw;
+            visible: !morph.away;
+            border-radius: self.height / 2;
+            border-width: 1px;
+            border-color: Palette.hairline;
+            background: demo-ta.has-hover ? Palette.glass-hover : Palette.surface;
+            animate background { duration: Motion.hover; easing: ease-out-quad; }
+            accessible-role: button;
+            accessible-label: @tr("Показать анимацию меню");
+            accessible-action-default => { card.play(); }
+            Text {
+                text: @tr("Показать");
+                color: Palette.text;
+                font-size: Type.body;
+            }
+            demo-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { card.play(); }
+            }
+        }
+        morph := MenuMorph {
+            width: card.stage-w;
+            height: card.stage-h;
+            items: [@tr("Играть"), @tr("В очередь"), @tr("В плейлист")];
+            menu-width: 168px;
+            anchor-x: (card.stage-w - demo.width) / 2;
+            anchor-y: (card.stage-h - demo.height) / 2;
+            anchor-w: demo.width;
+            anchor-h: demo.height;
+            shown: card.playing;
+            leaving: card.leaving;
+            interactive: false;
+        }
+    }
+}
+
+// «Скорость анимации меню выбора» (SelectMenu): отдельная настройка, на сцене тот же SelectMorph, что и в программе.
+export component SelectSpeedCard inherits Rectangle {
+    in property <bool> quick <=> card.quick;
+    callback picked <=> card.picked;
+    height: card.height;
+    card := SpeedCard {
+        title: @tr("Скорость анимации меню выбора");
+        hint: @tr("Как быстро список вытекает из поля: сейчас это выбор устройства вывода. Справа — пример.");
+        leave-time: morph.back;
+        before-leave => { morph.prepare-leave(); }
+        field := Rectangle {
+            width: 220px;
+            height: 36px;
+            x: (card.stage-w - self.width) / 2;
+            y: 10px;
+            visible: !card.playing;
+            border-radius: self.height / 2;
+            border-width: 1px;
+            border-color: Palette.hairline;
+            background: field-ta.has-hover ? Palette.hover.with-alpha(0.7) : Palette.surface.with-alpha(0.55);
+            accessible-role: button;
+            accessible-label: @tr("Показать анимацию меню выбора");
+            accessible-action-default => { card.play(); }
+            SelectLabel { text: @tr("Наушники"); }
+            field-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { card.play(); }
+            }
+        }
+        morph := SelectMorph {
+            width: card.stage-w;
+            height: card.stage-h;
+            items: [@tr("Наушники"), @tr("Колонки"), @tr("Телевизор")];
+            current: 0;
+            text: @tr("Наушники");
+            anchor-x: field.x;
+            anchor-y: field.y;
+            anchor-w: field.width;
+            anchor-h: field.height;
+            shown: card.playing;
+            leaving: card.leaving;
+            glass: false;
+            interactive: false;
+        }
+    }
+}
+
+// «Скорость анимации меню «…»» (Liquid Glass): на сцене тот же PopMenuBox, что и в программе (скорость — DotsMotion).
+export component DotsSpeedCard inherits Rectangle {
+    in property <bool> quick <=> card.quick;
+    callback picked <=> card.picked;
+    height: card.height;
+    // меню 3 пункта по 36 px, кнопка справа над ним
+    property <length> menu-w: 180px;
+    property <length> menu-h: 8px + 3 * 36px;
+    card := SpeedCard {
+        title: @tr("Скорость анимации меню «…»");
+        hint: @tr("Меню вырастает из кнопки «…» и пружинит на месте. Справа — пример.");
+        leave-time: DotsMotion.fold;
+        dots := Rectangle {
+            width: DotsMotion.pill;
+            height: DotsMotion.pill;
+            x: (card.stage-w + root.menu-w) / 2 - self.width;
+            y: (card.stage-h - root.menu-h) / 2;
+            visible: !card.playing;
+            border-radius: self.height / 2;
+            border-width: 1px;
+            border-color: Palette.hairline;
+            background: dots-ta.has-hover ? Palette.glass-hover : Palette.surface;
+            animate background { duration: Motion.hover; easing: ease-out-quad; }
+            accessible-role: button;
+            accessible-label: @tr("Показать анимацию меню «…»");
+            accessible-action-default => { card.play(); }
+            dots-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { card.play(); }
+            }
+        }
+        PopMenuBox {
+            x: dots.x + dots.width - root.menu-w;
+            y: dots.y;
+            width: root.menu-w;
+            height: root.menu-h;
+            visible: card.playing;
+            fold: true;
+            shown: card.playing && !card.leaving;
+            VerticalLayout {
+                padding: 4px;
+                for item in [@tr("Играть"), @tr("В очередь"), @tr("В плейлист")] : Rectangle {
+                    height: 36px;
+                    Text {
+                        x: 12px;
+                        text: item;
+                        color: Palette.text;
+                        font-size: Type.body;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        // значок поверх кнопки и меню: тает, когда меню растёт, и проступает, когда оно сворачивается
+        Icon {
+            x: dots.x + (dots.width - self.width) / 2;
+            y: dots.y + (dots.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            source: Icons.more-horizontal;
+            size: 18px;
+            colorize: Palette.text;
+            opacity: card.playing && !card.leaving ? 0 : 1;
+            animate opacity { duration: DotsMotion.fade; easing: ease-out-quad; }
+        }
+    }
+}
+
+// выбор устройства вывода: кнопка и меню (меню в отдельном компоненте — раздел «Звук» показывается через if)
+export component OutputDeviceButton inherits Rectangle {
+    in property <[string]> devices;
+    in property <int> index: 0;
+    callback requested();
+    callback picked(int);
+    width: 280px;
+    height: 36px;
+    // меню открыто и рисует поле само
+    property <bool> lifted: false;
+    accessible-role: combobox;
+    accessible-label: @tr("Устройство вывода");
+    accessible-value: root.devices[root.index];
+    Rectangle {
+        visible: !root.lifted;
+        border-radius: self.height / 2;
+        border-width: 1px;
+        border-color: Palette.hairline;
+        background: device-ta.has-hover ? Palette.hover.with-alpha(0.7) : Palette.surface.with-alpha(0.55);
+        SelectLabel { text: root.devices[root.index]; }
+    }
+    device-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.requested();
+            device-menu.show();
+        }
+    }
+    device-menu := SelectMenu {
+        host-x: root.absolute-position.x;
+        host-y: root.absolute-position.y;
+        anchor-x: root.absolute-position.x;
+        anchor-y: root.absolute-position.y;
+        anchor-w: root.width;
+        anchor-h: root.height;
+        items: root.devices;
+        current: root.index;
+        text: root.devices[root.index];
+        takes-field(on) => { root.lifted = on; }
+        picked(i) => { root.picked(i); }
+    }
+}
+
+// пункт меню разделов в окне «Настройки»: иконка и название
+export struct SettingsNav {
+    index: int,
+    icon: image,
+    title: string,
+    group: string,
+}
+
+export component SettingsNavLabel inherits Text {
+    color: Palette.text;
+    font-size: Type.body;
+    font-weight: Type.bold;
+    height: 24px;
+    vertical-alignment: bottom;
+    x: 12px;
+}
+
+export component SettingsNavItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> selected: false;
+    callback clicked();
+    height: 36px;
+    // выбранный пункт — пилюля (полный полукруг) с тонкой рамкой
+    border-radius: self.height / 2;
+    border-width: root.selected ? 1px : 0px;
+    border-color: Glassy.track-rim;
+    background: (root.selected ? Glassy.track-lit : (area.has-hover ? Glassy.track : transparent));
+    animate background { duration: Motion.hover; easing: ease-out-quad; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: Layout.space-sm;
+        padding-right: Layout.space-sm;
+        spacing: Layout.space-sm;
+        Icon {
+            source: root.icon;
+            size: 16px;
+            colorize: root.selected ? Palette.text : Palette.secondary;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: root.selected ? Palette.text : Palette.secondary;
+            font-size: Type.body;
+            font-weight: root.selected ? Type.semibold : Type.regular;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component SettingsScreen inherits Rectangle {
+    // открытый раздел (0 — Аккаунт … 8 — О программе)
+    in-out property <int> section: 0;
+    property <[SettingsNav]> nav-items: [
+        { index: 0, icon: Icons.user, title: @tr("Аккаунты"), group: "" },
+        { index: 1, icon: Icons.folder, title: @tr("Фонотека"), group: "" },
+        { index: 2, icon: Icons.palette, title: @tr("Оформление"), group: "" },
+        { index: 3, icon: Icons.volume-2, title: @tr("Звук"), group: "" },
+        { index: 4, icon: Icons.globe, title: @tr("Интернет"), group: @tr("Подключения") },
+        { index: 5, icon: Icons.server, title: @tr("Источники"), group: "" },
+        { index: 6, icon: Icons.plug, title: @tr("Адаптеры"), group: "" },
+        { index: 7, icon: Icons.hard-drive, title: @tr("Хранилище"), group: @tr("Данные") },
+    ];
+    pure function section-name(i: int) -> string {
+        i == 8 ? @tr("О программе") : (i < root.nav-items.length && i >= 0 ? root.nav-items[i].title : "")
+    }
+    // смена раздела: содержимое прячется на кадр и выезжает снизу с проявлением (как swap у NowPanel)
+    property <bool> sec-hidden: false;
+    changed section => {
+        settings-scroll.content-y = 0;
+        root.sec-hidden = true;
+        sec-timer.running = true;
+    }
+    sec-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.sec-hidden = false;
+        }
+    }
+    in property <[string]> roots;
+    in property <bool> scanning: false;
+    in property <string> scan-status;
+    in-out property <int> theme-mode: 0;
+    in-out property <int> language-index: 0;
+    callback language-changed(int);
+    in-out property <bool> reduce-motion: false;
+    in-out property <bool> quick-menus: false;
+    in-out property <int> frame-rate: 120;
+    callback frame-rate-changed(int);
+    in-out property <bool> frame-rate-match: false;
+    callback frame-rate-match-changed(bool);
+    in property <int> monitor-hz: 0;
+    in-out property <bool> render-gpu: false;
+    in property <bool> render-gpu-active: false;
+    in property <bool> render-gpu-failed: false;
+    callback render-gpu-changed(bool);
+    callback render-restart();
+    in-out property <bool> quick-select: false;
+    in-out property <bool> quick-sheet: true;
+    in-out property <bool> quick-dots: false;
+    // ReplayGain: 0 выкл, 1 по треку, 2 по альбому; преамп −12…+12 дБ
+    in-out property <int> replay-gain-mode: 1;
+    in-out property <float> replay-gain-preamp: 0;
+    in property <string> replay-gain-preamp-text;
+    // сетевые метаданные (обложки и тексты из интернета)
+    in-out property <bool> online-metadata: false;
+    callback add-folder();
+    callback remove-folder(string);
+    callback rescan();
+    // ----- Фонотека 1.4
+    in-out property <bool> watch-folders: true;
+    in property <string> backup-status;
+    callback watch-folders-changed(bool);
+    callback check-library();
+    callback backup-export();
+    callback backup-import();
+    callback theme-changed(int);
+    callback reduce-motion-changed(bool);
+    callback quick-menus-changed(bool);
+    callback quick-select-changed(bool);
+    callback quick-sheet-changed(bool);
+    callback quick-dots-changed(bool);
+    callback replay-gain-changed(int, float);
+    callback online-metadata-changed(bool);
+    // ----- Discord и обновления (1.5)
+    in property <string> app-version;
+    in property <bool> discord-available: false;
+    in-out property <bool> discord-presence: true;
+    in-out property <bool> check-updates: true;
+    in-out property <bool> playlist-add-top: false;
+    in property <string> update-version;
+    in property <bool> update-busy: false;
+    in property <float> update-progress: -1;
+    in property <string> update-status;
+    callback discord-presence-changed(bool);
+    callback check-updates-changed(bool);
+    callback playlist-add-top-changed(bool);
+    // ----- ListenBrainz (1.5): скробблинг
+    in property <string> lb-status-text;
+    in property <bool> lb-connected: false;
+    in property <bool> lb-enabled: true;
+    in property <bool> lb-busy: false;
+    callback lb-connect(string);
+    callback lb-enabled-changed(bool);
+    callback lb-disconnect();
+    // ----- Аккаунт ZeroDB: здесь строка профиля; вход, имя и аватарка — в окне «Аккаунт»
+    in property <string> acc-email;
+    in property <string> acc-display-name;
+    in property <string> acc-initial;
+    in property <image> acc-avatar;
+    in property <bool> acc-has-avatar: false;
+    callback open-account();
+    callback update-check();
+    callback update-install();
+    callback update-notes();
+    // кроссфейд, секунды (0 — выключен)
+    in-out property <int> crossfade-s: 0;
+    callback crossfade-changed(int);
+    in-out property <bool> resume-playback: true;
+    callback resume-playback-changed(bool);
+    // устройства вывода: первый пункт — «Системное по умолчанию»
+    in property <[string]> output-devices;
+    in property <int> output-device-index: 0;
+    callback output-devices-requested();
+    callback output-device-picked(int);
+    // ----- Эквалайзер: преамп и 10 полос −12…+12 дБ; пресет −1 — «Свой»
+    in property <bool> eq-enabled: false;
+    in property <int> eq-preset: 0;
+    in property <float> eq-preamp: 0;
+    in property <[EqBandData]> eq-bands;
+    in property <[string]> eq-presets;
+    callback eq-enabled-changed(bool);
+    callback eq-preset-selected(int);
+    // полоса (−1 — преамп) и новый уровень, дБ
+    callback eq-band-changed(int, float);
+    callback eq-reset();
+    // уровень, дБ, с шагом 0,5: «+3», «−1.5», «0»
+    pure function fmt-db(db: float) -> string {
+        let v = Math.round(db * 2) / 2;
+        v > 0 ? "+" + v : (v < 0 ? "−" + (-v) : "0")
+    }
+    // ----- Источники: статусы и форма Navidrome/OpenSubsonic (пароль — только в поле ввода)
+    in property <string> sub-status-text: @tr("Не настроен");
+    in property <int> sub-status-kind: 0;
+    in property <bool> sub-enabled: false;
+    in-out property <string> sub-name;
+    in-out property <string> sub-address;
+    in-out property <string> sub-login;
+    callback sub-save(string, string, string, string);
+    callback sub-test(string, string, string);
+    callback sub-remove();
+    callback sub-enabled-changed(bool);
+    // Jamendo: ключ клиента (поле не показывает сохранённый ключ)
+    in property <string> jam-status-text: @tr("Не настроен");
+    in property <int> jam-status-kind: 0;
+    in property <bool> jam-enabled: false;
+    in-out property <string> jam-client-id;
+    callback jam-save(string);
+    callback jam-enabled-changed(bool);
+    in property <string> ia-status-text: @tr("Выключен");
+    in property <int> ia-status-kind: 1;
+    in property <bool> ia-enabled: false;
+    callback ia-enabled-changed(bool);
+    in property <string> au-status-text: @tr("Выключен");
+    in property <int> au-status-kind: 1;
+    in property <bool> au-enabled: false;
+    callback au-enabled-changed(bool);
+    callback open-url(string);
+    // ----- Кеш: значения в МБ (CacheStats), лимит 0 — временный кеш отключён
+    in property <int> cache-used-mb: 0;
+    in property <int> cache-pinned-mb: 0;
+    in property <int> cache-limit-mb: 0;
+    in property <string> cache-path;
+    // подтверждение очистки временного кеша (первый клик показывает вопрос)
+    property <bool> clear-confirm: false;
+    property <float> ratio-pinned: root.cache-limit-mb <= 0 ? 0 : Math.min(1, root.cache-pinned-mb * 1.0 / root.cache-limit-mb);
+    property <float> ratio-temp: root.cache-limit-mb <= 0 ? 0 : Math.min(1 - root.ratio-pinned, root.cache-used-mb * 1.0 / root.cache-limit-mb);
+    callback cache-limit-changed(int);
+    callback clear-ephemeral-cache();
+    // Адаптеры и аккаунты
+    in property <[AdapterData]> adapters;
+    in property <[AccountData]> accounts;
+    callback adapter-install-requested();     // после предупреждения: выбрать файл
+    callback adapter-remove(string);
+    callback adapter-refresh(string);
+    callback account-connect(string, string); // adapter-id, service (после предупреждения о рисках)
+    callback account-connect-profile(string, string, string); // adapter-id, service, профиль SoundCloud (протокол 1.3)
+    callback account-cancel(string, string);
+    callback account-disconnect(string, string);
+    property <bool> install-warning-open: false;
+    property <bool> connect-warning-open: false;
+    property <bool> sc-profile-open: false;
+    property <bool> connect-risks-ok: false;
+    property <string> connect-adapter;
+    property <string> connect-service;
+    property <string> connect-title;
+
+    // фон — «матовое стекло» карточки окна (Glass в ModalOverlay): свой фон прозрачный
+    background: transparent;
+    // экран лежит в карточке окна со скруглением radius-l; скругляем свой фон и фон меню сами
+    border-radius: Layout.radius-l;
+    clip: true;
+
+    HorizontalLayout {
+        // ----- меню разделов
+        Rectangle {
+            width: 248px;
+            // меню разделов чуть светлее стекла содержимого
+            background: Palette.surface.with-alpha(0.45);
+            border-top-left-radius: Layout.radius-l;
+            border-bottom-left-radius: Layout.radius-l;
+            VerticalLayout {
+                padding: Layout.space-md;
+                padding-top: 20px;
+                spacing: 2px;
+                HorizontalLayout {
+                    padding-left: Layout.space-sm;
+                    Text {
+                        text: @tr("Настройки");
+                        color: Palette.text;
+                        font-size: Type.h3;
+                        font-weight: Type.semibold;
+                        letter-spacing: Type.track-title;
+                        height: 40px;
+                        vertical-alignment: top;
+                    }
+                }
+                for item[i] in root.nav-items : VerticalLayout {
+                    if item.group != "" : VerticalLayout {
+                        // отступ сверху от предыдущего пункта и снизу до первого пункта группы
+                        padding-top: 14px;
+                        padding-bottom: Layout.space-xs;
+                        SettingsNavLabel { text: item.group; }
+                    }
+                    SettingsNavItem {
+                        icon: item.icon;
+                        text: item.title;
+                        selected: root.section == item.index;
+                        clicked => { root.section = item.index; }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                SettingsNavItem {
+                    icon: Icons.info;
+                    text: @tr("О программе");
+                    selected: root.section == 8;
+                    clicked => { root.section = 8; }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Palette.hairline; }
+
+        // ----- содержимое выбранного раздела
+        VerticalLayout {
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                padding-left: Layout.space-xl;
+                padding-right: Layout.space-xl * 2;
+                padding-top: Layout.space-md;
+                spacing: Layout.space-md;
+                height: 64px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.section-name(root.section);
+                    color: Palette.text;
+                    font-size: Type.h2;
+                    font-weight: Type.semibold;
+                    letter-spacing: Type.track-title;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            settings-scroll := DirectScrollView {
+                changed content-y => { Motion.scroll-tick += 1; }
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                // высота содержимого берётся из предпочтительной высоты макета (авто-расчёт Flickable
+                // не учитывает for-циклы, а жёсткая высота растягивала текстовые блоки)
+                content-width: settings-scroll.width;
+                content-height: settings-body.preferred-height + 32px;
+
+                settings-body := VerticalLayout {
+                    x: Layout.space-xl;
+                    // y и прозрачность задаёт смена раздела (sec-hidden); сам блок не в раскладке — его можно сдвигать
+                    y: 8px + (root.sec-hidden ? Motion.rise-offset : 0px);
+                    animate y { duration: root.sec-hidden ? 0ms : Motion.slide; easing: spring(0); }
+                    opacity: root.sec-hidden ? 0 : 1;
+                    animate opacity { duration: root.sec-hidden ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    width: settings-scroll.width - Layout.space-xl * 2;
+                    height: self.preferred-height;
+                    spacing: Layout.space-xs;
+                    if root.section == 0 : VerticalLayout {
+                        // между группами — 24 px; заголовок раздела до карточки — 12 px
+                        spacing: Layout.space-lg;
+                        // ----- Аккаунт ZeroDB: строка профиля; вход, имя и аватарка — в окне «Аккаунт»
+                        SettingsGroup {
+                            HorizontalLayout {
+                                padding-left: Layout.space-md;
+                                padding-right: Layout.space-md;
+                                spacing: Layout.space-md;
+                                alignment: stretch;
+                                height: 64px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    AccountAvatar {
+                                        size: 40px;
+                                        initial: root.acc-initial;
+                                        avatar: root.acc-avatar;
+                                        has-avatar: root.acc-has-avatar;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: root.acc-email == "" ? @tr("Вход не выполнен") : (root.acc-display-name != "" ? root.acc-display-name : root.acc-email);
+                                        color: Palette.text;
+                                        font-size: Type.body;
+                                        font-weight: Type.semibold;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: root.acc-email == "" ? @tr("Войдите, чтобы плейлисты и избранное были на всех ваших устройствах.") : root.acc-email;
+                                        color: Palette.secondary;
+                                        font-size: Type.cap;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Button {
+                                        text: @tr("Открыть аккаунт");
+                                        kind: 1;
+                                        width: 176px;
+                                        clicked => { root.open-account(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ----- Аккаунты: вход хранит адаптер, ZeroDB данные входа не видит
+                        VerticalLayout {
+                            spacing: Layout.space-sm;
+                            SectionTitle { text: @tr("Аккаунты сервисов"); }
+                            SettingsGroup {
+                                SettingsNote {
+                                    text: root.accounts.length == 0
+                                        ? @tr("Здесь появятся аккаунты сервисов, когда вы установите адаптер, который умеет входить в аккаунт.")
+                                        : @tr("Вход выполняет и хранит адаптер — ZeroDB не видит ваш пароль и данные входа.");
+                                }
+                                for acc[i] in root.accounts : Rectangle {
+                                    height: acc.error != "" ? 72px : 64px;
+                                    HorizontalLayout {
+                                        padding-left: Layout.space-md;
+                                        padding-right: Layout.space-md;
+                                        spacing: Layout.space-md;
+                                        alignment: stretch;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 2px;
+                                            Text {
+                                                text: acc.title + (acc.state == 3 && acc.display-name != "" ? " — " + acc.display-name : "");
+                                                color: Palette.text;
+                                                font-size: Type.body;
+                                                font-weight: Type.semibold;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: acc.state == 2 ? @tr("Войдите в открывшемся окне браузера или адаптера. Ждём до 5 минут.") : acc.via;
+                                                color: Palette.secondary;
+                                                font-size: Type.cap;
+                                                overflow: elide;
+                                            }
+                                            if acc.error != "" : Text {
+                                                text: acc.error;
+                                                color: Palette.accent;
+                                                font-size: Type.cap;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 0;
+                                            alignment: center;
+                                            SourceStatusChip {
+                                                text: acc.status;
+                                                kind: acc.state == 3 ? 2 : (acc.state == 2 || acc.state == 0 ? 3 : (acc.state >= 4 ? 4 : 0));
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 0;
+                                            alignment: center;
+                                            Button {
+                                                text: acc.state == 3 ? @tr("Отключить") : (acc.state == 2 ? @tr("Отмена") : (acc.state == 4 ? @tr("Войти снова") : @tr("Подключить")));
+                                                kind: acc.state == 4 || acc.state == 5 ? 0 : 1;
+                                                enabled: acc.state != 0;
+                                                width: 136px;
+                                                clicked => {
+                                                    if (acc.state == 3) {
+                                                        root.account-disconnect(acc.adapter-id, acc.service);
+                                                    } else if (acc.state == 2) {
+                                                        root.account-cancel(acc.adapter-id, acc.service);
+                                                    } else if (acc.service == "soundcloud" || (acc.service == "youtube" && acc.state != 4)) {
+                                                        // SoundCloud и YouTube: публичный профиль, без предупреждения о cookies
+                                                        // (YouTube может перейти на вход через браузер из окна профиля)
+                                                        root.connect-adapter = acc.adapter-id;
+                                                        root.connect-service = acc.service;
+                                                        root.connect-title = acc.title;
+                                                        root.sc-profile-open = true;
+                                                    } else if (acc.state == 4) {
+                                                        // «Войти снова» — без повторного предупреждения
+                                                        root.account-connect(acc.adapter-id, acc.service);
+                                                    } else {
+                                                        root.connect-adapter = acc.adapter-id;
+                                                        root.connect-service = acc.service;
+                                                        root.connect-title = acc.title;
+                                                        root.connect-risks-ok = false;
+                                                        root.connect-warning-open = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if i < root.accounts.length - 1 : Rectangle {
+                                        x: Layout.space-md;
+                                        y: parent.height - 1px;
+                                        width: parent.width - 2 * Layout.space-md;
+                                        height: 1px;
+                                        background: Palette.hairline;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.section == 1 : VerticalLayout {
+                        spacing: Layout.space-lg;
+                        // ----- Папки
+                        VerticalLayout {
+                            spacing: Layout.space-sm;
+                            SectionTitle { text: @tr("Папки"); }
+                            SettingsGroup {
+                                SettingsNote { text: @tr("Папки, в которых приложение ищет музыку."); }
+                                for folder[i] in root.roots : Rectangle {
+                                    height: 48px;
+                                    HorizontalLayout {
+                                        padding-left: Layout.space-md;
+                                        padding-right: Layout.space-xs;
+                                        padding-top: 6px;
+                                        padding-bottom: 6px;
+                                        spacing: Layout.space-xs;
+                                        alignment: stretch;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Icon {
+                                                source: Icons.folder;
+                                                size: 16px;
+                                            }
+                                        }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: folder;
+                                            color: Palette.text;
+                                            font-size: Type.body;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        IconButton {
+                                            size: 28px;
+                                            icon-size: 16px;
+                                            icon: Icons.x;
+                                            label: @tr("Удалить папку");
+                                            base: transparent;
+                                            clicked => { root.remove-folder(folder); }
+                                        }
+                                    }
+                                    Rectangle {
+                                        x: Layout.space-md;
+                                        y: parent.height - 1px;
+                                        width: parent.width - 2 * Layout.space-md;
+                                        height: 1px;
+                                        background: Palette.hairline;
+                                    }
+                                }
+                                if root.roots.length == 0 : SettingsNote { text: @tr("Папки не добавлены."); }
+                                HorizontalLayout {
+                                    padding: Layout.space-md;
+                                    spacing: Layout.space-xs;
+                                    alignment: start;
+                                    Button {
+                                        text: @tr("Добавить папку");
+                                        kind: 0;
+                                        has-icon: true;
+                                        icon: Icons.folder-plus;
+                                        width: 216px;
+                                        clicked => { root.add-folder(); }
+                                    }
+                                    Button {
+                                        text: @tr("Пересканировать");
+                                        kind: 1;
+                                        has-icon: true;
+                                        icon: Icons.refresh;
+                                        width: 216px;
+                                        enabled: !root.scanning;
+                                        clicked => { root.rescan(); }
+                                    }
+                                }
+                                if root.scan-status != "" : SettingsNote { text: root.scan-status; }
+                                SettingsDivider { }
+                                SettingsRow {
+                                    title: @tr("Следить за папками");
+                                    description: @tr("Новые и удалённые файлы попадают в фонотеку сами, без пересканирования");
+                                    Toggle {
+                                        checked <=> root.watch-folders;
+                                        toggled(on) => { root.watch-folders-changed(on); }
+                                    }
+                                }
+                                SettingsRow {
+                                    title: @tr("Проверка фонотеки");
+                                    description: @tr("Дубликаты песен и файлы, которые не удалось прочитать");
+                                    divider: false;
+                                    Button {
+                                        text: @tr("Проверить");
+                                        kind: 1;
+                                        clicked => { root.check-library(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ----- Плейлисты
+                        VerticalLayout {
+                            spacing: Layout.space-sm;
+                            SectionTitle { text: @tr("Плейлисты"); }
+                            SettingsGroup {
+                                SettingsRow {
+                                    title: @tr("Добавлять треки в начало плейлиста");
+                                    description: root.playlist-add-top
+                                        ? @tr("Новые треки встают первыми")
+                                        : @tr("Новые треки встают в конец, как обычно");
+                                    divider: false;
+                                    Toggle {
+                                        checked <=> root.playlist-add-top;
+                                        toggled(on) => { root.playlist-add-top-changed(on); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ----- Резервная копия
+                        VerticalLayout {
+                            spacing: Layout.space-sm;
+                            SectionTitle { text: @tr("Резервная копия"); }
+                            SettingsGroup {
+                                SettingsRow {
+                                    title: @tr("Избранное, плейлисты, история, оценки и настройки");
+                                    description: root.backup-status != "" ? root.backup-status
+                                        : @tr("Одним файлом. При восстановлении данные дополняются, ничего не стирается");
+                                    divider: false;
+                                    Button {
+                                        text: @tr("Сохранить…");
+                                        kind: 1;
+                                        clicked => { root.backup-export(); }
+                                    }
+                                    Button {
+                                        text: @tr("Восстановить…");
+                                        kind: 1;
+                                        clicked => { root.backup-import(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.section == 2 : VerticalLayout {
+                        spacing: Layout.space-lg;
+                        // ----- Тема: плитки-карточки
+                        VerticalLayout {
+                            spacing: Layout.space-sm;
+                            SectionTitle { text: @tr("Тема"); }
+                            HorizontalLayout {
+                                spacing: Layout.space-md;
+                                alignment: start;
+                                ThemeCard {
+                                    label: @tr("Светлая");
+                                    value: 1;
+                                    current: root.theme-mode;
+                                    clicked => {
+                                        root.theme-mode = 1;
+                                        root.theme-changed(1);
+                                    }
+                                }
+                                ThemeCard {
+                                    label: @tr("Тёмная");
+                                    value: 2;
+                                    current: root.theme-mode;
+                                    clicked => {
+                                        root.theme-mode = 2;
+                                        root.theme-changed(2);
+                                    }
+                                }
+                                ThemeCard {
+                                    label: @tr("Как в системе");
+                                    value: 0;
+                                    current: root.theme-mode;
+                                    clicked => {
+                                        root.theme-mode = 0;
+                                        root.theme-changed(0);
+                                    }
+                                }
+                            }
+                        }
+
+                        // ----- Язык
+                        VerticalLayout {
+                            spacing: Layout.space-sm;
+                            SectionTitle { text: @tr("Язык"); }
+                            SettingsGroup {
+                                SettingsRow {
+                                    title: @tr("Язык интерфейса");
+                                    description: @tr("Language");
+                                    divider: false;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            spacing: Layout.space-xs;
+                                            alignment: end;
+                                            GlassSegmented {
+                                                width: 330px;
+                                                items: [@tr("Как в системе"), @tr("Русский"), "English"];
+                                                selected: root.language-index;
+                                                picked(i) => { root.language-index = i; root.language-changed(i); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ----- Анимации: группа с переключателями и карточки скорости (те же фон и поля)
+                        VerticalLayout {
+                            spacing: Layout.space-sm;
+                            SectionTitle { text: @tr("Анимации"); }
+                            SettingsGroup {
+                                SettingsRow {
+                                    title: @tr("Уменьшить движение");
+                                    description: @tr("Отключает анимации панелей и наведения.");
+                                    Toggle {
+                                        checked <=> root.reduce-motion;
+                                        toggled(on) => { root.reduce-motion-changed(on); }
+                                    }
+                                }
+                                // Liquid Glass: скорость окна «Настройки»
+                                SettingsRow {
+                                    title: @tr("Скорость появления настроек");
+                                    description: @tr("Окно настроек вытекает из верхнего края окна.");
+                                    divider: false;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            alignment: end;
+                                            GlassSegmented {
+                                                width: 220px;
+                                                items: [@tr("Обычная"), "Quick"];
+                                                selected: root.quick-sheet ? 1 : 0;
+                                                picked(i) => {
+                                                    root.quick-sheet = i == 1;
+                                                    root.quick-sheet-changed(i == 1);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            MenuSpeedCard {
+                                quick: root.quick-menus;
+                                picked(q) => {
+                                    root.quick-menus = q;
+                                    root.quick-menus-changed(q);
+                                }
+                            }
+                            SelectSpeedCard {
+                                quick: root.quick-select;
+                                picked(q) => {
+                                    root.quick-select = q;
+                                    root.quick-select-changed(q);
+                                }
+                            }
+                            DotsSpeedCard {
+                                quick: root.quick-dots;
+                                picked(q) => {
+                                    root.quick-dots = q;
+                                    root.quick-dots-changed(q);
+                                }
+                            }
+                        }
+
+                        // ----- Размытие (заголовок — внутри карточки)
+                        BackdropCard { }
+
+                        // ----- Производительность
+                        VerticalLayout {
+                            spacing: Layout.space-sm;
+                            SectionTitle { text: @tr("Производительность"); }
+                            SettingsGroup {
+                                SettingsRow {
+                                    title: @tr("Отрисовка");
+                                    description: root.render-gpu-failed && !root.render-gpu
+                                        ? @tr("Видеокарта не запустилась — окно рисует процессор.")
+                                        : (root.render-gpu != root.render-gpu-active
+                                            ? @tr("Применится после перезапуска.")
+                                            : @tr("Видеокарта — ровная частота кадров на любом размере окна, но больше памяти."));
+                                    HorizontalLayout {
+                                        spacing: Layout.space-xs;
+                                        alignment: end;
+                                        if root.render-gpu != root.render-gpu-active : Button {
+                                            text: @tr("Перезапустить");
+                                            clicked => { root.render-restart(); }
+                                        }
+                                        GlassSegmented {
+                                            width: 240px;
+                                            items: [@tr("Процессор"), @tr("Видеокарта")];
+                                            selected: root.render-gpu ? 1 : 0;
+                                            picked(i) => {
+                                                root.render-gpu = i == 1;
+                                                root.render-gpu-changed(root.render-gpu);
+                                            }
+                                        }
+                                    }
+                                }
+                                SettingsRow {
+                                    title: @tr("Частота кадров как у основного монитора");
+                                    description: root.monitor-hz > 0
+                                        ? @tr("Берётся частота из настроек Windows: сейчас {} Гц. Плавнее, но нагрузка выше.", root.monitor-hz)
+                                        : @tr("Берётся частота из настроек Windows. Плавнее, но нагрузка выше.");
+                                    Toggle {
+                                        checked <=> root.frame-rate-match;
+                                        toggled(on) => { root.frame-rate-match-changed(on); }
+                                    }
+                                }
+                                SettingsRow {
+                                    title: @tr("Частота кадров анимаций");
+                                    description: @tr("Предел от 30 до 240 кадров/с. Меньше — ровнее и легче для процессора; выше частоты монитора не поднимается.");
+                                    divider: false;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            spacing: Layout.space-sm;
+                                            alignment: end;
+                                            Slider {
+                                                width: 200px;
+                                                label: @tr("Частота кадров анимаций");
+                                                // при «как у монитора» ползунок не действует
+                                                enabled: !root.frame-rate-match;
+                                                value: (root.frame-rate - 30) / 210;
+                                                // шаг 10 кадров/с: значение сразу видно справа и применяется сразу
+                                                moved-to(v) => {
+                                                    root.frame-rate = 30 + Math.round(v * 21) * 10;
+                                                }
+                                                committed(v) => {
+                                                    root.frame-rate = 30 + Math.round(v * 21) * 10;
+                                                    root.frame-rate-changed(root.frame-rate);
+                                                }
+                                            }
+                                            Text {
+                                                width: 112px;
+                                                text: @tr("{} кадров/с", root.frame-rate-match && root.monitor-hz > 0 ? root.monitor-hz : root.frame-rate);
+                                                color: Palette.text;
+                                                font-size: Type.body;
+                                                horizontal-alignment: right;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.section == 3 : VerticalLayout {
+                        spacing: Layout.space-lg;
+                        // ----- Звук и кеш
+                        SettingsGroup {
+                            SettingsRow {
+                                title: "ReplayGain";
+                                description: @tr("Выравнивание громкости по тегам");
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: Layout.space-xs;
+                                        alignment: end;
+                                        GlassSegmented {
+                                            width: 300px;
+                                            items: [@tr("Выкл"), @tr("По треку"), @tr("По альбому")];
+                                            selected: root.replay-gain-mode;
+                                            picked(i) => {
+                                                root.replay-gain-mode = i;
+                                                root.replay-gain-changed(i, root.replay-gain-preamp);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            SettingsRow {
+                                title: @tr("Предусилитель");
+                                description: @tr("Поправка к уровню из тега, от −12 до +12 дБ");
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: Layout.space-sm;
+                                        alignment: end;
+                                        Slider {
+                                            width: 200px;
+                                            enabled: root.replay-gain-mode != 0;
+                                            value: (root.replay-gain-preamp + 12) / 24;
+                                            committed(v) => {
+                                                // шаг 0,5 дБ
+                                                root.replay-gain-preamp = Math.round((v * 24 - 12) * 2) / 2;
+                                                root.replay-gain-changed(root.replay-gain-mode, root.replay-gain-preamp);
+                                            }
+                                        }
+                                        Text {
+                                            width: 72px;
+                                            text: root.replay-gain-preamp-text;
+                                            color: root.replay-gain-mode == 0 ? Palette.secondary : Palette.text;
+                                            font-size: Type.body;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                            SettingsRow {
+                                title: @tr("Устройство вывода");
+                                description: @tr("Куда идёт звук; если устройство отключат, играет системное");
+                                VerticalLayout {
+                                    alignment: center;
+                                    OutputDeviceButton {
+                                        devices: root.output-devices;
+                                        index: root.output-device-index;
+                                        requested => { root.output-devices-requested(); }
+                                        picked(i) => { root.output-device-picked(i); }
+                                    }
+                                }
+                            }
+                            SettingsRow {
+                                title: @tr("Кроссфейд");
+                                description: @tr("Плавный переход между треками (кроме треков одного альбома)");
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: Layout.space-sm;
+                                        alignment: end;
+                                        Slider {
+                                            width: 200px;
+                                            value: root.crossfade-s / 12;
+                                            committed(v) => {
+                                                root.crossfade-s = Math.round(v * 12);
+                                                root.crossfade-changed(root.crossfade-s);
+                                            }
+                                        }
+                                        Text {
+                                            width: 72px;
+                                            text: root.crossfade-s == 0 ? @tr("Выкл") : @tr("{} с", root.crossfade-s);
+                                            color: root.crossfade-s == 0 ? Palette.secondary : Palette.text;
+                                            font-size: Type.body;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                            SettingsRow {
+                                title: @tr("Продолжать с места остановки");
+                                description: @tr("Трек, который не дослушали, начнётся там, где его остановили");
+                                divider: false;
+                                Toggle {
+                                    label: @tr("Продолжать с места остановки");
+                                    checked: root.resume-playback;
+                                    toggled(on) => {
+                                        root.resume-playback = on;
+                                        root.resume-playback-changed(on);
+                                    }
+                                }
+                            }
+                        }
+
+                        // ----- Эквалайзер: переключатель, пресеты и полосы
+                        VerticalLayout {
+                            spacing: Layout.space-sm;
+                            SettingsGroup {
+                                SettingsRow {
+                                    title: @tr("Эквалайзер");
+                                    description: root.eq-preset < 0 ? @tr("10 полос, свои настройки") : @tr("10 полос, пресет «{}»", root.eq-presets[root.eq-preset]);
+                                    divider: false;
+                                    Toggle {
+                                        checked: root.eq-enabled;
+                                        toggled(on) => { root.eq-enabled-changed(on); }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: Layout.space-xs;
+                                alignment: start;
+                                for name[i] in root.eq-presets: Chip {
+                                    text: name;
+                                    width: name.character-count * 7.5px + 32px;
+                                    selected: root.eq-preset == i;
+                                    clicked => { root.eq-preset-selected(i); }
+                                }
+                            }
+                            Rectangle {
+                                height: 188px;
+                                border-radius: Layout.radius-l;
+                                // та же карточка, что у групп настроек
+                                background: Palette.glass-card;
+                                HorizontalLayout {
+                                    padding: Layout.space-md;
+                                    spacing: 0px;
+                                    alignment: start;
+                                    // шкала
+                                    VerticalLayout {
+                                        width: 48px;
+                                        padding-top: 18px;
+                                        padding-bottom: 18px;
+                                        Text { height: 16px; text: "+12"; color: Palette.secondary; font-size: Type.cap; horizontal-alignment: right; vertical-alignment: center; }
+                                        Rectangle { vertical-stretch: 1; }
+                                        Text { height: 16px; text: @tr("0 дБ"); color: Palette.secondary; font-size: Type.cap; horizontal-alignment: right; vertical-alignment: center; }
+                                        Rectangle { vertical-stretch: 1; }
+                                        Text { height: 16px; text: "−12"; color: Palette.secondary; font-size: Type.cap; horizontal-alignment: right; vertical-alignment: center; }
+                                    }
+                                    Rectangle { width: Layout.space-xs; }
+                                    // преамп
+                                    VerticalLayout {
+                                        width: 56px;
+                                        spacing: 4px;
+                                        Text {
+                                            height: 16px;
+                                            text: root.fmt-db(pre.shown * 24 - 12);
+                                            color: root.eq-enabled ? Palette.text : Palette.secondary;
+                                            font-size: Type.cap;
+                                            font-weight: Type.semibold;
+                                            horizontal-alignment: center;
+                                        }
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            pre := VSlider {
+                                                label: @tr("Преамп");
+                                                enabled: root.eq-enabled;
+                                                value: (root.eq-preamp + 12) / 24;
+                                                committed(v) => { root.eq-band-changed(-1, Math.round((v * 24 - 12) * 2) / 2); }
+                                            }
+                                        }
+                                        Text { height: 16px; text: @tr("Преамп"); color: Palette.secondary; font-size: Type.cap; horizontal-alignment: center; }
+                                    }
+                                    Rectangle {
+                                        width: 17px;
+                                        Rectangle { x: 8px; width: 1px; background: Palette.hairline; }
+                                    }
+                                    for band[i] in root.eq-bands: VerticalLayout {
+                                        width: 48px;
+                                        spacing: 4px;
+                                        Text {
+                                            height: 16px;
+                                            text: root.fmt-db(s.shown * 24 - 12);
+                                            color: root.eq-enabled ? Palette.text : Palette.secondary;
+                                            font-size: Type.cap;
+                                            font-weight: Type.semibold;
+                                            horizontal-alignment: center;
+                                        }
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            s := VSlider {
+                                                label: @tr("{} Гц", band.label);
+                                                enabled: root.eq-enabled;
+                                                value: (band.db + 12) / 24;
+                                                committed(v) => { root.eq-band-changed(i, Math.round((v * 24 - 12) * 2) / 2); }
+                                            }
+                                        }
+                                        Text { height: 16px; text: band.label; color: Palette.secondary; font-size: Type.cap; horizontal-alignment: center; }
+                                    }
+                                    Rectangle { width: 16px; }
+                                    VerticalLayout {
+                                        alignment: end;
+                                        Button {
+                                            text: @tr("Сбросить");
+                                            kind: 2;
+                                            base: transparent;
+                                            width: 104px;
+                                            enabled: root.eq-enabled;
+                                            clicked => { root.eq-reset(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.section == 4 : VerticalLayout {
+                        spacing: Layout.space-lg;
+                        // ----- Интернет
+                        SettingsGroup {
+                            SettingsRow {
+                                title: @tr("Загружать обложки и тексты из интернета");
+                                description: @tr("Названия треков отправляются в MusicBrainz, Cover Art Archive, Deezer, iTunes и LRCLIB");
+                                divider: root.discord-available;
+                                Toggle {
+                                    checked <=> root.online-metadata;
+                                    toggled(on) => { root.online-metadata-changed(on); }
+                                }
+                            }
+                            if root.discord-available : SettingsRow {
+                                title: @tr("Показывать в Discord, что играет");
+                                description: @tr("Статус «Слушает»: название трека и исполнитель. Работает, если Discord запущен на этом компьютере");
+                                divider: false;
+                                Toggle {
+                                    checked <=> root.discord-presence;
+                                    toggled(on) => { root.discord-presence-changed(on); }
+                                }
+                            }
+                        }
+
+                        // ----- ListenBrainz (скробблинг, 1.5)
+                        VerticalLayout {
+                            spacing: Layout.space-sm;
+                            SectionTitle { text: "ListenBrainz"; }
+                            SettingsGroup {
+                                SettingsNote {
+                                    text: @tr("Скробблинг: прослушанные треки отправляются в ваш профиль ListenBrainz. Токен — на listenbrainz.org/settings");
+                                }
+                                HorizontalLayout {
+                                    padding: Layout.space-md;
+                                    spacing: Layout.space-xs;
+                                    alignment: stretch;
+                                    lb-token := FormField {
+                                        horizontal-stretch: 1;
+                                        secret: true;
+                                        placeholder: @tr("Токен ListenBrainz (не показывается)");
+                                    }
+                                    Button {
+                                        text: @tr("Подключить");
+                                        kind: 0;
+                                        width: 128px;
+                                        enabled: !root.lb-busy;
+                                        clicked => {
+                                            root.lb-connect(lb-token.text);
+                                            // токен не остаётся в интерфейсе
+                                            lb-token.text = "";
+                                        }
+                                    }
+                                }
+                                SettingsDivider { }
+                                HorizontalLayout {
+                                    padding: Layout.space-md;
+                                    spacing: Layout.space-xs;
+                                    alignment: stretch;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.lb-status-text;
+                                        color: root.lb-connected ? Palette.text : Palette.secondary;
+                                        font-size: Type.body;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: @tr("Отправлять прослушивания");
+                                        color: Palette.secondary;
+                                        font-size: Type.cap;
+                                        vertical-alignment: center;
+                                    }
+                                    Toggle {
+                                        checked: root.lb-enabled;
+                                        enabled: root.lb-connected;
+                                        toggled(on) => { root.lb-enabled-changed(on); }
+                                    }
+                                    Button {
+                                        text: @tr("Отключить");
+                                        kind: 2;
+                                        width: 128px;
+                                        enabled: root.lb-connected;
+                                        clicked => { root.lb-disconnect(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.section == 5 : VerticalLayout {
+                        spacing: Layout.space-lg;
+                        // ----- Источники
+                        Text {
+                            text: @tr("Сетевые библиотеки подключаются здесь. Пароли хранятся в Диспетчере учётных данных Windows, а не в базе.");
+                            color: Palette.secondary;
+                            font-size: Type.cap;
+                            wrap: word-wrap;
+                        }
+
+                        // Navidrome / OpenSubsonic: строка статуса и форма сервера
+                        SettingsGroup {
+                            SettingsRow {
+                                title: "Navidrome / OpenSubsonic";
+                                SourceStatusChip { text: root.sub-status-text; kind: root.sub-status-kind; }
+                                Toggle {
+                                    checked: root.sub-enabled;
+                                    enabled: root.sub-status-kind != 0;
+                                    toggled(on) => { root.sub-enabled-changed(on); }
+                                }
+                            }
+                            VerticalLayout {
+                                padding: Layout.space-md;
+                                spacing: Layout.space-xs;
+                                HorizontalLayout {
+                                    spacing: Layout.space-xs;
+                                    alignment: stretch;
+                                    FormField {
+                                        horizontal-stretch: 2;
+                                        text <=> root.sub-name;
+                                        placeholder: @tr("Название");
+                                    }
+                                    FormField {
+                                        horizontal-stretch: 4;
+                                        text <=> root.sub-address;
+                                        placeholder: @tr("Адрес: https://music.example.org");
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: Layout.space-xs;
+                                    alignment: stretch;
+                                    FormField {
+                                        horizontal-stretch: 2;
+                                        text <=> root.sub-login;
+                                        placeholder: @tr("Логин");
+                                    }
+                                    sub-password := FormField {
+                                        horizontal-stretch: 2;
+                                        secret: true;
+                                        placeholder: @tr("Пароль (не показывается)");
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: Layout.space-xs;
+                                    alignment: start;
+                                    Button {
+                                        text: @tr("Проверить");
+                                        kind: 1;
+                                        width: 128px;
+                                        clicked => { root.sub-test(root.sub-address, root.sub-login, sub-password.text); }
+                                    }
+                                    Button {
+                                        text: @tr("Сохранить");
+                                        kind: 0;
+                                        width: 128px;
+                                        clicked => {
+                                            root.sub-save(root.sub-name, root.sub-address, root.sub-login, sub-password.text);
+                                            // пароль не остаётся в интерфейсе после сохранения
+                                            sub-password.text = "";
+                                        }
+                                    }
+                                    Button {
+                                        text: @tr("Удалить");
+                                        kind: 1;
+                                        width: 128px;
+                                        clicked => { root.sub-remove(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Jamendo: ключ клиента и переключатель
+                        SettingsGroup {
+                            HorizontalLayout {
+                                padding-left: Layout.space-md;
+                                padding-right: Layout.space-md;
+                                padding-top: Layout.space-sm;
+                                padding-bottom: Layout.space-sm;
+                                spacing: Layout.space-md;
+                                alignment: stretch;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: "Jamendo";
+                                        color: Palette.text;
+                                        font-size: Type.body;
+                                        font-weight: Type.semibold;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: @tr("Получить ключ: developer.jamendo.com");
+                                        color: Palette.accent;
+                                        font-size: Type.cap;
+                                        vertical-alignment: center;
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open-url("https://developer.jamendo.com"); }
+                                        }
+                                    }
+                                }
+                                SourceStatusChip { text: root.jam-status-text; kind: root.jam-status-kind; }
+                                Toggle {
+                                    checked: root.jam-enabled;
+                                    enabled: root.jam-status-kind != 0;
+                                    toggled(on) => { root.jam-enabled-changed(on); }
+                                }
+                            }
+                            SettingsDivider { }
+                            VerticalLayout {
+                                padding: Layout.space-md;
+                                HorizontalLayout {
+                                    spacing: Layout.space-xs;
+                                    alignment: stretch;
+                                    FormField {
+                                        horizontal-stretch: 1;
+                                        text <=> root.jam-client-id;
+                                        secret: true;
+                                        placeholder: @tr("Client ID (пусто — отключено)");
+                                    }
+                                    Button {
+                                        text: @tr("Сохранить");
+                                        kind: 1;
+                                        width: 128px;
+                                        clicked => { root.jam-save(root.jam-client-id); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Internet Archive и Audius: только переключатели и пометка о лицензиях
+                        SettingsGroup {
+                            SettingsRow {
+                                title: "Internet Archive";
+                                description: @tr("Скачивание только для треков с открытой лицензией");
+                                SourceStatusChip { text: root.ia-status-text; kind: root.ia-status-kind; }
+                                Toggle {
+                                    checked: root.ia-enabled;
+                                    toggled(on) => { root.ia-enabled-changed(on); }
+                                }
+                            }
+                            SettingsRow {
+                                title: "Audius";
+                                description: @tr("Скачивание только для треков с открытой лицензией");
+                                divider: false;
+                                SourceStatusChip { text: root.au-status-text; kind: root.au-status-kind; }
+                                Toggle {
+                                    checked: root.au-enabled;
+                                    toggled(on) => { root.au-enabled-changed(on); }
+                                }
+                            }
+                        }
+                    }
+                    if root.section == 6 : VerticalLayout {
+                        spacing: Layout.space-lg;
+                        // ----- Адаптеры: сторонние программы пользователя
+                        VerticalLayout {
+                            spacing: Layout.space-sm;
+                            SectionTitle { text: @tr("Адаптеры"); }
+                            SettingsGroup {
+                                SettingsNote {
+                                    text: @tr("Сторонние программы, через которые можно искать и слушать музыку из других сервисов (например, YouTube, SoundCloud или Deezer). Адаптер вы ставите сами — ZeroDB их не поставляет.");
+                                }
+                                for a[i] in root.adapters : Rectangle {
+                                    height: 64px;
+                                    HorizontalLayout {
+                                        padding-left: Layout.space-md;
+                                        padding-right: Layout.space-md;
+                                        spacing: Layout.space-md;
+                                        alignment: stretch;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 2px;
+                                            Text {
+                                                text: a.name + (a.services != "" ? " · " + a.services : "");
+                                                color: Palette.text;
+                                                font-size: Type.body;
+                                                font-weight: Type.semibold;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: a.path;
+                                                color: Palette.secondary;
+                                                font-size: Type.cap;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 0;
+                                            alignment: center;
+                                            SourceStatusChip { text: a.status; kind: a.status-kind; }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 0;
+                                            alignment: center;
+                                            Button {
+                                                text: @tr("Проверить");
+                                                kind: 2;
+                                                base: transparent;
+                                                width: 128px;
+                                                clicked => { root.adapter-refresh(a.id); }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 0;
+                                            alignment: center;
+                                            Button {
+                                                text: @tr("Удалить");
+                                                kind: 2;
+                                                base: transparent;
+                                                width: 96px;
+                                                clicked => { root.adapter-remove(a.id); }
+                                            }
+                                        }
+                                    }
+                                    Rectangle {
+                                        x: Layout.space-md;
+                                        y: parent.height - 1px;
+                                        width: parent.width - 2 * Layout.space-md;
+                                        height: 1px;
+                                        background: Palette.hairline;
+                                        visible: i < root.adapters.length - 1;
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Button {
+                                text: @tr("Установить адаптер…");
+                                kind: 0;
+                                has-icon: true;
+                                icon: Icons.folder-plus;
+                                width: 252px;
+                                clicked => { root.install-warning-open = true; }
+                            }
+                        }
+                    }
+                    if root.section == 7 : VerticalLayout {
+                        spacing: Layout.space-lg;
+                        // ----- Кеш: заполнение и настройки
+                        SettingsGroup {
+                            VerticalLayout {
+                                padding: Layout.space-md;
+                                spacing: Layout.space-sm;
+                                Text {
+                                    height: 20px;
+                                    text: @tr("Временный: {} МБ · закреплено офлайн: {} МБ · лимит: {} ГБ", root.cache-used-mb, root.cache-pinned-mb, root.cache-limit-mb / 1024);
+                                    color: Palette.secondary;
+                                    font-size: Type.cap;
+                                    vertical-alignment: center;
+                                }
+                                // индикатор заполнения: закреплённое (accent) и временное (outline) относительно лимита
+                                Rectangle {
+                                    height: 10px;
+                                    border-radius: 5px;
+                                    background: Palette.pressed;
+                                    clip: true;
+                                    Rectangle {
+                                        x: 0;
+                                        width: parent.width * root.ratio-pinned;
+                                        height: parent.height;
+                                        background: Palette.accent;
+                                    }
+                                    Rectangle {
+                                        x: parent.width * root.ratio-pinned;
+                                        width: parent.width * root.ratio-temp;
+                                        height: parent.height;
+                                        background: Palette.outline;
+                                    }
+                                }
+                            }
+                            SettingsDivider { }
+                            SettingsRow {
+                                title: @tr("Лимит временного кеша");
+                                description: @tr("Старые временные файлы удаляются, закреплённые остаются");
+                                HorizontalLayout {
+                                    spacing: Layout.space-xs;
+                                    alignment: end;
+                                    GlassSegmented {
+                                        width: 340px;
+                                        items: ["0", @tr("1 ГБ"), @tr("2 ГБ"), @tr("5 ГБ"), @tr("10 ГБ")];
+                                        // индекс сегмента по лимиту в МБ: 0, 1, 2, 5, 10 ГБ (по умолчанию — самый маленький, если лимит нестандартный)
+                                        selected: root.cache-limit-mb == 0 ? 0
+                                            : root.cache-limit-mb == 1024 ? 1
+                                            : root.cache-limit-mb == 2048 ? 2
+                                            : root.cache-limit-mb == 5120 ? 3
+                                            : root.cache-limit-mb == 10240 ? 4 : 0;
+                                        picked(i) => {
+                                            root.cache-limit-changed(i == 0 ? 0 : i == 1 ? 1 : i == 2 ? 2 : i == 3 ? 5 : 10);
+                                        }
+                                    }
+                                }
+                            }
+                            SettingsRow {
+                                title: @tr("Путь к кешу");
+                                description: @tr("Папка аудиокеша внутри данных приложения");
+                                Text {
+                                    width: 360px;
+                                    text: root.cache-path;
+                                    color: Palette.secondary;
+                                    font-size: Type.cap;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: right;
+                                    overflow: elide;
+                                }
+                            }
+                            SettingsRow {
+                                title: @tr("Сохранено офлайн");
+                                description: @tr("Копии, закреплённые вручную; их не удаляет очистка кеша");
+                                Text {
+                                    text: @tr("{} МБ", root.cache-pinned-mb);
+                                    color: Palette.text;
+                                    font-size: Type.body;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            SettingsRow {
+                                title: @tr("Очистить временный кеш");
+                                description: root.clear-confirm ? @tr("Удалить временные файлы? Закреплённые копии останутся.") : @tr("Освобождает место, файлы скачаются заново при необходимости");
+                                divider: false;
+                                HorizontalLayout {
+                                    spacing: Layout.space-xs;
+                                    alignment: end;
+                                    if !root.clear-confirm : Button {
+                                        text: @tr("Очистить временный кеш");
+                                        kind: 1;
+                                        width: 250px;
+                                        clicked => { root.clear-confirm = true; }
+                                    }
+                                    if root.clear-confirm : Button {
+                                        text: @tr("Отмена");
+                                        kind: 1;
+                                        width: 112px;
+                                        clicked => { root.clear-confirm = false; }
+                                    }
+                                    if root.clear-confirm : Button {
+                                        text: @tr("Удалить");
+                                        kind: 0;
+                                        width: 112px;
+                                        clicked => {
+                                            root.clear-confirm = false;
+                                            root.clear-ephemeral-cache();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.section == 8 : VerticalLayout {
+                        spacing: Layout.space-lg;
+                        // ----- О программе
+                        SettingsGroup {
+                            HorizontalLayout {
+                                padding: Layout.space-md;
+                                spacing: Layout.space-md;
+                                alignment: start;
+                                Image {
+                                    source: @image-url("../assets/app-icon/icon-256.png");
+                                    width: 64px;
+                                    height: 64px;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: "ZeroDB";
+                                        color: Palette.text;
+                                        font-size: Type.h2;
+                                        font-weight: Type.semibold;
+                                    }
+                                    Text {
+                                        text: @tr("Версия {}", root.app-version);
+                                        color: Palette.secondary;
+                                        font-size: Type.body;
+                                    }
+                                    Text {
+                                        text: @tr("Музыкальный плеер для Windows");
+                                        color: Palette.secondary;
+                                        font-size: Type.cap;
+                                    }
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: Layout.space-sm;
+                            SectionTitle { text: @tr("Обновления"); }
+                            SettingsGroup {
+                                SettingsRow {
+                                    title: @tr("Проверять обновления при запуске");
+                                    description: @tr("Раз за запуск ZeroDB спрашивает GitHub, вышла ли новая версия");
+                                    Toggle {
+                                        checked <=> root.check-updates;
+                                        toggled(on) => { root.check-updates-changed(on); }
+                                    }
+                                }
+                                SettingsRow {
+                                    title: "ZeroDB " + root.app-version;
+                                    description: root.update-progress >= 0
+                                        ? @tr("Загрузка версии {} · {}%", root.update-version, Math.round(root.update-progress * 100))
+                                        : (root.update-status != "" ? root.update-status : @tr("Установленная версия"));
+                                    divider: false;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            spacing: Layout.space-xs;
+                                            alignment: end;
+                                            if root.update-version != "" : Button {
+                                                text: @tr("Что нового");
+                                                kind: 2;
+                                                width: 144px;
+                                                clicked => { root.update-notes(); }
+                                            }
+                                            Button {
+                                                text: root.update-version != "" ? @tr("Обновить до {}", root.update-version) : @tr("Проверить обновления");
+                                                kind: root.update-version != "" ? 0 : 1;
+                                                enabled: !root.update-busy;
+                                                width: 192px;
+                                                clicked => {
+                                                    if root.update-version != "" {
+                                                        root.update-install();
+                                                    } else {
+                                                        root.update-check();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: Layout.space-sm;
+                            SectionTitle { text: @tr("Ссылки"); }
+                            SettingsGroup {
+                                SettingsRow {
+                                    title: @tr("Исходный код");
+                                    description: "github.com/qunnoryda/ZeroDB";
+                                    Button {
+                                        text: @tr("Открыть");
+                                        kind: 1;
+                                        width: 128px;
+                                        clicked => { root.open-url("https://github.com/qunnoryda/ZeroDB"); }
+                                    }
+                                }
+                                SettingsRow {
+                                    title: @tr("История изменений");
+                                    description: @tr("Что менялось в каждой версии");
+                                    Button {
+                                        text: @tr("Открыть");
+                                        kind: 1;
+                                        width: 128px;
+                                        clicked => { root.open-url("https://github.com/qunnoryda/ZeroDB/blob/main/CHANGELOG.md"); }
+                                    }
+                                }
+                                SettingsRow {
+                                    title: @tr("Сообщить о проблеме");
+                                    description: @tr("Ошибки и пожелания — в задачах на GitHub");
+                                    Button {
+                                        text: @tr("Открыть");
+                                        kind: 1;
+                                        width: 128px;
+                                        clicked => { root.open-url("https://github.com/qunnoryda/ZeroDB/issues"); }
+                                    }
+                                }
+                                SettingsRow {
+                                    title: @tr("Политика конфиденциальности");
+                                    description: @tr("Какие данные хранятся и как их удалить");
+                                    Button {
+                                        text: @tr("Открыть");
+                                        kind: 1;
+                                        width: 128px;
+                                        clicked => { root.open-url("https://github.com/qunnoryda/ZeroDB/blob/main/PRIVACY.md"); }
+                                    }
+                                }
+                                SettingsRow {
+                                    title: @tr("Условия использования");
+                                    description: @tr("Лицензия GPL-3.0 и правила облака ZeroDB");
+                                    divider: false;
+                                    Button {
+                                        text: @tr("Открыть");
+                                        kind: 1;
+                                        width: 128px;
+                                        clicked => { root.open-url("https://github.com/qunnoryda/ZeroDB/blob/main/TERMS.md"); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ----- Предупреждение при установке адаптера
+    if root.install-warning-open : WarningDialog {
+        width: root.width;
+        height: root.height;
+        title: @tr("Установить сторонний адаптер?");
+        body: @tr("Адаптер — стороннее ПО. Он получает доступ к сети и файлам от вашего имени; соблюдение условий сервиса — ваша ответственность.\n\nZeroDB ограничивает адаптеру память и завершает его при выходе, но не изолирует от ваших файлов и сети. Ставьте только адаптеры, которым доверяете.");
+        confirm-text: @tr("Выбрать файл…");
+        need-check: false;
+        cancelled => { root.install-warning-open = false; }
+        confirmed => {
+            root.install-warning-open = false;
+            root.adapter-install-requested();
+        }
+    }
+
+    // ----- Предупреждение перед входом в аккаунт через адаптер
+    if root.connect-warning-open : WarningDialog {
+        width: root.width;
+        height: root.height;
+        title: @tr("Подключить {} через адаптер?", root.connect-title);
+        body: @tr("Скачивание и прослушивание через сторонний адаптер нарушает условия {}. Сервис может заблокировать аккаунт.\n\nЛучше подключить отдельный аккаунт, а не основной. Вход выполняет и хранит адаптер — ZeroDB не видит данные входа.", root.connect-title);
+        confirm-text: @tr("Подключить");
+        need-check: true;
+        check-text: @tr("Понимаю риски");
+        cancelled => { root.connect-warning-open = false; }
+        confirmed => {
+            root.connect-warning-open = false;
+            root.account-connect(root.connect-adapter, root.connect-service);
+        }
+    }
+
+    // ----- Профиль SoundCloud (протокол 1.3)
+    if root.sc-profile-open : ScProfileDialog {
+        width: root.width;
+        height: root.height;
+        title: @tr("Подключить {}", root.connect-title);
+        service: root.connect-service;
+        cancelled => { root.sc-profile-open = false; }
+        use-cookies => {
+            root.sc-profile-open = false;
+            root.connect-risks-ok = false;
+            root.connect-warning-open = true;
+        }
+        confirmed(profile) => {
+            root.sc-profile-open = false;
+            root.account-connect-profile(root.connect-adapter, root.connect-service, profile);
+        }
+    }
+}

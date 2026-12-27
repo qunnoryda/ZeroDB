@@ -14,7 +14,9 @@ ZeroDB — настольный музыкальный плеер для Windows
 
 - **данные входа:** адрес почты и идентификатор пользователя. Пароль хранится только в виде хеша на стороне сервиса входа. При входе через Google или GitHub сервис передаёт ZeroDB вашу почту, имя и ссылку на фото профиля — других данных из вашего аккаунта Google или GitHub программа не запрашивает;
 - **профиль:** имя, которое вы задали, и аватарка (уменьшенная до 256×256 картинка), если вы её поставили;
-- **коллекция для синхронизации между вашими устройствами:** плейлисты и их состав, избранное, история прослушиваний, сохранённые альбомы, часть настроек (тема, эквалайзер, скорость, кроссфейд и т. п.), а также названия треков, исполнителей и альбомов, на которые эти списки ссылаются.
+- **коллекция для синхронизации между вашими устройствами:** плейлисты и их состав, избранное, история прослушиваний, сохранённые альбомы, часть настроек (тема, эквалайзер, скорость, кроссфейд и т. п.), миксы дня, настройки, ближайшие и последние сыгранные треки «Моей волны», реакции на треки волны и радио (дослушан, пропущен, лайк, «Не нравится», сколько прослушано), а также названия треков, исполнителей и альбомов, на которые эти списки ссылаются;
+- **устройства:** название компьютера или телефона, тип системы и время последнего подключения — чтобы показывать список ваших устройств в сети. Видите его только вы.
+- **комната «Слушать вместе»**, пока вы в ней: ваше имя в ZeroDB (не почта), что играет и следующие треки. Видят это только участники комнаты; на сервере ничего не сохраняется. Если включён статус Discord, участники могут отправлять приглашения в комнату через Discord; для этого Discord получает код комнаты.
 
 Сами музыкальные файлы, пути к папкам и содержимое вашего компьютера в облако не отправляются никогда.
 
@@ -26,7 +28,7 @@ ZeroDB — настольный музыкальный плеер для Windows
 
 ### Удаление данных
 
-- **Выйти из аккаунта** можно в окне «Аккаунт» или в меню внизу сайдбара: вход и аватарка удаляются с этого компьютера, коллекция на компьютере остаётся.
+- **Выйти из аккаунта** можно на странице «Профиль»: вход и аватарка удаляются с этого компьютера, коллекция на компьютере остаётся.
 - **Удалить аккаунт и все данные в облаке** можно по запросу: откройте [issue на GitHub](https://github.com/qunnoryda/ZeroDB/issues) с заголовком «Удалить аккаунт». Почту в тексте issue не пишите — мы свяжемся, чтобы подтвердить, что аккаунт ваш. После удаления аккаунта из облака удаляются профиль, аватарка и вся синхронизированная коллекция.
 
 ## Сетевые сервисы, которые использует программа
@@ -57,7 +59,9 @@ If you sign in (with email and password, Google, or GitHub), the ZeroDB cloud st
 
 - **sign-in data:** your email address and user ID. Passwords are stored only as a hash by the sign-in service. When you sign in with Google or GitHub, the provider shares your email, name and profile picture URL with ZeroDB; the app requests no other data from your Google or GitHub account;
 - **profile:** the display name you set and your avatar (a picture resized to 256×256), if you set one;
-- **your collection, synced between your devices:** playlists and their contents, favorites, listening history, saved albums, some settings (theme, equalizer, speed, crossfade, etc.), and the titles of tracks, artists and albums these lists refer to.
+- **your collection, synced between your devices:** playlists and their contents, favorites, listening history, saved albums, some settings (theme, equalizer, speed, crossfade, etc.), the mixes of the day, the settings and next tracks of My wave, reactions to wave and radio tracks (finished, skipped, liked, disliked), and the titles of tracks, artists and albums these lists refer to;
+- **devices:** the name of your computer or phone, its system type and the time it last connected, used to show the list of your devices that are online. Only you can see it.
+- **a “Listen together” room**, while you are in it: your ZeroDB name (not your email), what is playing and the next tracks. Only people in the room see this, and the server keeps none of it. If Discord status is on, people in the room can send invites through Discord; for that, Discord receives the room code.
 
 Your music files, folder paths and anything else on your computer are never uploaded.
 
@@ -69,7 +73,7 @@ The ZeroDB cloud runs on [Supabase](https://supabase.com). Data is protected by 
 
 ### Deleting your data
 
-- **Sign out** in the Account window or the menu at the bottom of the sidebar: the sign-in and avatar are removed from that computer; your local collection stays.
+- **Sign out** on the Profile page: the sign-in and avatar are removed from that computer; your local collection stays.
 - **Delete your account and all cloud data** on request: open a [GitHub issue](https://github.com/qunnoryda/ZeroDB/issues) titled "Delete account". Do not put your email in the issue — we will contact you to confirm the account is yours. Deleting an account removes the profile, avatar and the entire synced collection from the cloud.
 
 ## Online services used by the app

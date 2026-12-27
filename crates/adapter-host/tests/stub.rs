@@ -68,7 +68,7 @@ fn capabilities_lists_two_services() {
 fn search_youtube_returns_three_tracks() {
     let dir = TempDir::new();
     let tracks = adapter(&dir, &[])
-        .search("youtube", "daft punk", 25)
+        .search("youtube", "daft punk", 25, None)
         .unwrap();
     assert_eq!(tracks.len(), 3);
     assert_eq!(tracks[0].title, "daft punk 1");
@@ -80,7 +80,7 @@ fn search_youtube_returns_three_tracks() {
 fn search_soundcloud_without_login_needs_login() {
     let dir = TempDir::new();
     let err = adapter(&dir, &[])
-        .search("soundcloud", "x", 10)
+        .search("soundcloud", "x", 10, None)
         .unwrap_err();
     assert!(err.needs_login(), "ожидался needs_login, получено {err:?}");
 }
@@ -96,7 +96,7 @@ fn connect_then_search_then_disconnect() {
     assert!(st.connected);
     assert_eq!(st.display_name.as_deref(), Some("stub_user"));
 
-    assert!(a.search("soundcloud", "x", 10).is_ok());
+    assert!(a.search("soundcloud", "x", 10, None).is_ok());
 
     a.account_disconnect("soundcloud").unwrap();
     assert!(!a.account_status("soundcloud").unwrap().connected);
@@ -107,12 +107,12 @@ fn resolve_track_and_unknown_id() {
     let dir = TempDir::new();
     let a = adapter(&dir, &[]);
 
-    let r = a.resolve("youtube", "t1").unwrap();
+    let r = a.resolve("youtube", "t1", false, None).unwrap();
     assert!(r.url.starts_with("http://127.0.0.1:9/t1"), "url: {}", r.url);
     assert_eq!(r.ext, "mp3");
     assert_eq!(r.headers.get("X-Stub").map(String::as_str), Some("1"));
 
-    let err = a.resolve("youtube", "zzz").unwrap_err();
+    let err = a.resolve("youtube", "zzz", false, None).unwrap_err();
     assert!(
         matches!(err, AdapterError::Rpc { code: -32002, .. }),
         "получено {err:?}"
@@ -209,15 +209,38 @@ fn command_for_python_script() {
     let path = Path::new("C:/tools/a.py");
     let cmd = command_for(path);
     assert_eq!(cmd.get_program(), "python");
-    assert_eq!(args_of(&cmd), ["C:/tools/a.py"]);
+    let args = args_of(&cmd);
+    assert_eq!(args.len(), 1);
+    assert_eq!(Path::new(&args[0]), path);
+}
+
+#[test]
+fn command_for_relative_path_becomes_absolute() {
+    let path = Path::new("adapters/demo.py");
+    let cmd = command_for(path);
+    assert_eq!(cmd.get_program(), "python");
+    let args = args_of(&cmd);
+    assert_eq!(args.len(), 1);
+    let arg = PathBuf::from(&args[0]);
+    assert!(arg.is_absolute(), "путь должен быть абсолютным: {arg:?}");
+    assert_eq!(arg, std::path::absolute(path).unwrap());
+    assert_eq!(cmd.get_current_dir(), arg.parent());
 }
 
 #[test]
 fn command_for_cmd_file_is_case_insensitive() {
     let path = Path::new("C:/tools/A.CMD");
     let cmd = command_for(path);
-    assert_eq!(cmd.get_program(), "cmd");
-    assert_eq!(args_of(&cmd), ["/C", "C:/tools/A.CMD"]);
+    assert_eq!(Path::new(cmd.get_program()), path);
+    assert!(args_of(&cmd).is_empty());
+}
+
+#[test]
+fn command_for_cmd_with_special_chars_runs_directly() {
+    let path = Path::new("C:/tools/a&b^c.cmd");
+    let cmd = command_for(path);
+    assert_eq!(Path::new(cmd.get_program()), path);
+    assert!(args_of(&cmd).is_empty());
 }
 
 #[test]
@@ -225,23 +248,20 @@ fn command_for_powershell_script() {
     let path = Path::new("C:/tools/a.ps1");
     let cmd = command_for(path);
     assert_eq!(cmd.get_program(), "powershell");
+    let args = args_of(&cmd);
     assert_eq!(
-        args_of(&cmd),
-        [
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            "C:/tools/a.ps1"
-        ]
+        &args[..4],
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
     );
+    assert_eq!(args.len(), 5);
+    assert_eq!(Path::new(&args[4]), path);
 }
 
 #[test]
 fn command_for_exe_runs_directly() {
     let path = Path::new("C:/tools/a.exe");
     let cmd = command_for(path);
-    assert_eq!(cmd.get_program(), path.as_os_str());
+    assert_eq!(Path::new(cmd.get_program()), path);
     assert!(args_of(&cmd).is_empty());
 }
 
@@ -290,15 +310,25 @@ fn unsupported_method_does_not_open_breaker() {
 }
 
 #[test]
+fn missing_tracks_do_not_open_breaker() {
+    let a = Adapter::with_breaker(stub_path(), 2, Duration::from_secs(60));
+    for _ in 0..3 {
+        let err = a.resolve("youtube", "zzz", false, None).unwrap_err();
+        assert!(err.is_not_found(), "получено {err:?}");
+    }
+    assert!(a.capabilities().is_ok(), "предохранитель не должен открыться");
+}
+
+#[test]
 fn playlist_by_collection_id_and_by_url() {
     let dir = TempDir::new();
     let a = adapter(&dir, &[]);
-    let p = a.playlist("youtube", "LL").unwrap();
+    let p = a.playlist("youtube", "LL", None).unwrap();
     assert_eq!(p.tracks.len(), 3);
     assert_eq!(p.tracks[0].id, "t1");
     assert!(!p.title.is_empty());
     let p = a
-        .playlist("soundcloud", "https://soundcloud.com/someone/sets/mix")
+        .playlist("soundcloud", "https://soundcloud.com/someone/sets/mix", None)
         .unwrap();
     assert_eq!(p.tracks.len(), 3);
 }
@@ -306,9 +336,41 @@ fn playlist_by_collection_id_and_by_url() {
 #[test]
 fn playlist_bad_reference_is_invalid_params() {
     let dir = TempDir::new();
-    let err = adapter(&dir, &[]).playlist("youtube", "bad").unwrap_err();
+    let err = adapter(&dir, &[]).playlist("youtube", "bad", None).unwrap_err();
     assert!(
         matches!(err, AdapterError::Rpc { code: -32602, .. }),
         "получено {err:?}"
     );
+}
+
+#[test]
+fn refused_requests_do_not_open_breaker() {
+    let a = Adapter::with_breaker(stub_path(), 2, Duration::from_secs(60));
+    for _ in 0..3 {
+        let err = a.resolve("youtube", "refused", false, None).unwrap_err();
+        assert!(matches!(err, AdapterError::Rpc { code: -32003, .. }), "получено {err:?}");
+        let err = a.playlist("youtube", "bad", None).unwrap_err();
+        assert!(matches!(err, AdapterError::Rpc { code: -32602, .. }), "получено {err:?}");
+    }
+    assert!(a.capabilities().is_ok(), "предохранитель не должен открыться");
+}
+
+#[test]
+fn resolve_is_cancelled_by_flag_and_by_close() {
+    let envs = vec![("ADAPTER_STUB_RESOLVE_SLEEP_MS".to_owned(), "20000".to_owned())];
+    let a = Adapter::with_env(stub_path(), envs);
+    for by_close in [false, true] {
+        let cancel = AtomicBool::new(false);
+        let start = Instant::now();
+        let err = thread::scope(|s| {
+            s.spawn(|| {
+                thread::sleep(Duration::from_millis(300));
+                if by_close { a.close() } else { cancel.store(true, Ordering::SeqCst) }
+            });
+            a.resolve("youtube", "t1", false, Some(&cancel)).unwrap_err()
+        });
+        assert_eq!(err, AdapterError::Cancelled);
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+    assert_eq!(a.capabilities().unwrap_err(), AdapterError::Cancelled, "закрытый адаптер не запускается");
 }

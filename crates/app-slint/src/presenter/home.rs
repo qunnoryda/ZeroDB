@@ -1,4 +1,4 @@
-//! Экран «Главная»: недавние плейлисты, исполнители, лайкнутые и недавние песни.
+//! Экран «Главная»: приветствие, недавние плейлисты, исполнители, лайкнутые и недавние песни.
 //!
 //! Новых данных от ядра нет: всё собирается из избранного, истории, исполнителей и списка
 //! плейлистов, которые презентер и так получает. Модели «Главной» — отдельные, со своими
@@ -6,16 +6,17 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Duration;
 
-use chrono::{Datelike, Local};
+use chrono::{Datelike, Local, Timelike};
 use core_model::i18n::{tr, trf, trn};
 use core_model::*;
-use slint::{Image, Model, ModelRc, VecModel};
+use slint::{Image, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use super::stats::fmt_listened;
 use super::{Presenter, TILE_COVER_PX, artist_counts};
 use crate::artwork::Target;
-use crate::{AppWindow, ArtistData, HomeSummaryData, PlaylistTileData, TrackRowData};
+use crate::{AppWindow, ArtistData, HomeSummaryData, PlaylistTileData, TrackRowData, with_presenter};
 
 /// Плиток песен в свёрнутом разделе.
 const COLLAPSED_SONGS: usize = 12;
@@ -24,7 +25,7 @@ const EXPANDED_PAGE: usize = 100;
 /// Исполнителей в ряду.
 const HOME_ARTISTS: usize = 20;
 /// Основной исполнитель из строки трека: «A, B», «A feat. B» → «A».
-fn primary_artist(display: &str) -> &str {
+pub(super) fn primary_artist(display: &str) -> &str {
     let s = display.trim();
     let lower = s.to_lowercase();
     let mut cut = s.len();
@@ -41,7 +42,7 @@ fn primary_artist(display: &str) -> &str {
 }
 
 /// Название месяца в именительном падеже (подпись итогов), индекс 0 — январь.
-fn month_nominative(m0: usize) -> String {
+pub(super) fn month_nominative(m0: usize) -> String {
     match m0 {
         0 => tr("Январь"),
         1 => tr("Февраль"),
@@ -59,7 +60,7 @@ fn month_nominative(m0: usize) -> String {
 }
 
 /// Сокращение месяца в родительном падеже (дата релиза), индекс 0 — январь.
-fn month_short_genitive(m0: usize) -> String {
+pub(super) fn month_short_genitive(m0: usize) -> String {
     match m0 {
         0 => tr("янв."),
         1 => tr("февр."),
@@ -76,6 +77,43 @@ fn month_short_genitive(m0: usize) -> String {
     }
 }
 
+/// Не реже этого приветствие сверяется с часами: их могли перевести, а компьютер — усыпить.
+const GREETING_RECHECK: Duration = Duration::from_secs(30 * 60);
+
+/// Имя для приветствия: первое слово («Иван Петров» → «Иван»). Почта именем не считается.
+fn first_name(display: &str) -> &str {
+    if display.contains('@') { "" } else { display.split_whitespace().next().unwrap_or("") }
+}
+
+fn hello(part: DayPart) -> String {
+    match part {
+        DayPart::Morning => tr("Доброе утро"),
+        DayPart::Day => tr("Добрый день"),
+        DayPart::Evening => tr("Добрый вечер"),
+        DayPart::Night => tr("Доброй ночи"),
+    }
+}
+
+/// «Доброе утро» или «Доброе утро, Иван».
+fn greeting(part: DayPart, name: &str) -> String {
+    let hello = hello(part);
+    if name.is_empty() { hello } else { format!("{hello}, {name}") }
+}
+
+/// Приветствие на экране: с именем — две строки («Доброе утро,» и имя), без него — одна.
+fn show_greeting(ui: &AppWindow, part: DayPart, name: &str) {
+    ui.set_home_greeting(greeting(part, name).into());
+    ui.set_home_hello(if name.is_empty() { hello(part) } else { format!("{},", hello(part)) }.into());
+    ui.set_home_user_name(name.into());
+}
+
+/// Сколько ждать до следующего времени суток (`secs` — секунды от полуночи); с запасом в секунду.
+fn until_next_part(secs: u32) -> Duration {
+    let part = DayPart::from_hour(secs / 3600);
+    let hours = (1..=24).find(|h| DayPart::from_hour(secs / 3600 + h) != part).unwrap_or(24);
+    Duration::from_secs(u64::from((secs / 3600 + hours) * 3600 - secs + 1))
+}
+
 /// Состояние «Главной». Раскрытие разделов живёт в пределах сеанса.
 pub(super) struct HomeState {
     liked_open: bool,
@@ -88,13 +126,15 @@ pub(super) struct HomeState {
     playlists: Rc<VecModel<PlaylistTileData>>,
     /// Имена и обложки исполнителей ряда.
     artist_names: Vec<String>,
-    artist_covers: Vec<Option<CoverKey>>,
+    pub(super) artist_covers: Vec<Option<CoverKey>>,
     artists: Rc<VecModel<ArtistData>>,
     /// Показанные лайкнутые = `favorites[..n]` (индексы совпадают с избранным).
     liked: Rc<VecModel<TrackRowData>>,
     /// Показанные недавние: индексы в `history` (свёрнуто — без повторов, раскрыто — как есть).
     recent_index: Vec<usize>,
     recent: Rc<VecModel<TrackRowData>>,
+    /// Прошлая «играющая» строка в `recent` (для точечного обновления флага `playing`).
+    recent_playing: Option<usize>,
     /// «Новые релизы» (2.0): альбомы по позициям плиток, их обложки и модель плиток.
     release_albums: Vec<OnlineAlbum>,
     release_covers: Vec<Option<CoverKey>>,
@@ -103,6 +143,9 @@ pub(super) struct HomeState {
     forgotten_ids: Vec<RecordingId>,
     forgotten_covers: Vec<Option<CoverKey>>,
     forgotten: Rc<VecModel<TrackRowData>>,
+    /// Время суток в приветствии и таймер до следующей его смены.
+    day_part: DayPart,
+    greeting_timer: Timer,
     /// Выборка «давно не слушали» уже запрошена в этом сеансе (перевыбор — при новом запуске).
     forgotten_requested: bool,
 }
@@ -123,14 +166,18 @@ impl HomeState {
             liked: Rc::new(VecModel::default()),
             recent_index: Vec::new(),
             recent: Rc::new(VecModel::default()),
+            recent_playing: None,
             release_albums: Vec::new(),
             release_covers: Vec::new(),
             releases: Rc::new(VecModel::default()),
             forgotten_ids: Vec::new(),
             forgotten_covers: Vec::new(),
             forgotten: Rc::new(VecModel::default()),
+            day_part: DayPart::from_hour(Local::now().hour()),
+            greeting_timer: Timer::default(),
             forgotten_requested: false,
         };
+        show_greeting(ui, state.day_part, "");
         ui.set_home_playlists(ModelRc::from(state.playlists.clone()));
         ui.set_home_artists(ModelRc::from(state.artists.clone()));
         ui.set_home_liked(ModelRc::from(state.liked.clone()));
@@ -149,7 +196,7 @@ impl HomeState {
 impl Presenter {
     // ================================================================= сборка разделов
 
-    /// «Недавние плейлисты»: те же плейлисты, что в блоке «Недавние» сайдбара, до 12.
+    /// «Недавние плейлисты»: последние открытые и новые, до 12.
     pub(super) fn set_home_playlists(&mut self, rows: Vec<(PlaylistId, String, String, Option<CoverKey>)>) {
         let same = self.home.playlist_ids.len() == rows.len()
             && rows.iter().enumerate().all(|(i, (id, name, meta, cover))| {
@@ -254,6 +301,7 @@ impl Presenter {
             .collect();
         self.home.artist_names = names;
         self.home.artist_covers = covers;
+        self.rebuild_wave_covers(&data);
         self.home.artists.set_vec(data);
     }
 
@@ -284,10 +332,25 @@ impl Presenter {
                 .collect()
         };
         self.artwork.forget_targets(|t| matches!(t, Target::HomeRecent(_)));
-        let data: Vec<TrackRowData> = index.iter().map(|i| self.track_row(&self.history[*i].track)).collect();
+        let mut first_playing = None;
+        let data: Vec<TrackRowData> = index
+            .iter()
+            .enumerate()
+            .map(|(pos, &i)| {
+                let mut d = self.track_row(&self.history[i].track);
+                if d.playing {
+                    if first_playing.is_none() {
+                        first_playing = Some(pos);
+                    } else {
+                        d.playing = false;
+                    }
+                }
+                d
+            })
+            .collect();
         self.home.recent_index = index;
         self.home.recent.set_vec(data);
-        self.refresh_home_recent_playing();
+        self.home.recent_playing = first_playing;
         if let Some(ui) = self.ui() {
             ui.set_home_recent_total(self.history.len() as i32);
             ui.set_home_recent_open(self.home.recent_open);
@@ -295,18 +358,34 @@ impl Presenter {
     }
 
     /// «Играет» в недавних — только у самой свежей записи текущей песни (как на экране «История»).
-    pub(super) fn refresh_home_recent_playing(&self) {
-        let active = self.active_recording.map(|r| r.0 as i32);
-        let m = &self.home.recent;
-        let first = (0..m.row_count()).find(|i| m.row_data(*i).is_some_and(|d| Some(d.recording_id) == active));
-        for i in 0..m.row_count() {
-            let mut d = m.row_data(i).unwrap();
-            let playing = Some(i) == first;
-            if d.playing != playing {
-                d.playing = playing;
-                m.set_row_data(i, d);
-            }
+    pub(super) fn refresh_home_recent_playing(&mut self) {
+        let active = self.active_recording;
+        let first = active.and_then(|rec| {
+            self.home
+                .recent_index
+                .iter()
+                .position(|&h| self.history.get(h).is_some_and(|e| e.track.recording_id == rec))
+        });
+        let prev = self.home.recent_playing;
+        if prev == first {
+            return;
         }
+        let m = &self.home.recent;
+        if let Some(i) = prev
+            && let Some(mut d) = m.row_data(i)
+            && d.playing
+        {
+            d.playing = false;
+            m.set_row_data(i, d);
+        }
+        if let Some(i) = first
+            && let Some(mut d) = m.row_data(i)
+            && !d.playing
+        {
+            d.playing = true;
+            m.set_row_data(i, d);
+        }
+        self.home.recent_playing = first;
     }
 
     // ================================================================= действия
@@ -359,11 +438,36 @@ impl Presenter {
     /// Экран открыт: итоги и новые релизы запрашиваются заново (релизы — из кеша ядра);
     /// «давно не слушали» выбирается один раз за сеанс.
     pub fn home_opened(&mut self) {
+        self.refresh_greeting();
         if !self.home.forgotten_requested {
             self.home.forgotten_requested = true;
             self.core.send(UiCommand::Home(HomeCommand::LoadForgotten));
         }
         self.core.send(UiCommand::Home(HomeCommand::Open { tz_offset_min: local_offset_min() }));
+    }
+
+    /// Приветствие по местному времени и имени из аккаунта; следующая проверка — на границе времени суток.
+    /// Ответ — время суток сменилось.
+    pub(super) fn refresh_greeting(&mut self) -> bool {
+        let Some(ui) = self.ui() else { return false };
+        let now = Local::now().time();
+        let part = DayPart::from_hour(now.hour());
+        let name = if ui.get_acc_email().is_empty() { String::new() } else { ui.get_acc_display_name().to_string() };
+        show_greeting(&ui, part, first_name(&name));
+        let changed = std::mem::replace(&mut self.home.day_part, part) != part;
+        let wait = until_next_part(now.num_seconds_from_midnight()).min(GREETING_RECHECK);
+        self.home.greeting_timer.start(TimerMode::SingleShot, wait, || with_presenter(|p| p.greeting_tick()));
+        changed
+    }
+
+    /// Часы дошли до другого времени суток: приветствие и, если открыта «Главная», её данные —
+    /// микс «Утренний / Дневной / …» ядро пришлёт заново. На других экранах это сделает `home_opened`.
+    pub(super) fn greeting_tick(&mut self) {
+        // проверка идёт не реже раза в полчаса — заодно «Профиль» узнаёт о новом дне
+        self.refresh_profile();
+        if self.refresh_greeting() && self.ui().is_some_and(|ui| ui.get_page() == 13) {
+            self.home_opened();
+        }
     }
 
     /// «Давно не слушали»: играет очередь из всех строк раздела, с выбранной.
@@ -395,6 +499,8 @@ impl Presenter {
             }
             HomeEvent::Forgotten { rows } => self.apply_home_forgotten(&rows),
             HomeEvent::Releases { items } => self.apply_home_releases(items),
+            HomeEvent::Mixes { items } => self.apply_mixes(items),
+            HomeEvent::MixOpened { mix, tracks } => self.apply_mix_opened(ui, mix, tracks),
         }
     }
 
@@ -433,6 +539,11 @@ impl Presenter {
 
     /// kind: 0 — плейлист, 1 — исполнитель, 2 — лайкнутая, 3 — недавняя.
     pub fn request_home_cover(&mut self, kind: i32, index: usize) {
+        let Some(ui) = self.ui() else { return };
+        if ui.get_page() != 13 {
+            self.hidden_cover_asks = true;
+            return;
+        }
         let (target, model_has) = match kind {
             0 => (Target::HomePlaylist(index), self.home.playlists.row_data(index).map(|d| d.has_cover)),
             1 => (Target::HomeArtist(index), self.home.artists.row_data(index).map(|d| d.has_cover)),
@@ -559,6 +670,27 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn greeting_by_hour_and_name() {
+        let at = |hour, name| greeting(DayPart::from_hour(hour), first_name(name));
+        assert_eq!(at(5, "Иван"), "Доброе утро, Иван");
+        assert_eq!(at(11, ""), "Доброе утро");
+        assert_eq!(at(12, "Иван Петров"), "Добрый день, Иван");
+        assert_eq!(at(18, "  qunnoryda "), "Добрый вечер, qunnoryda");
+        assert_eq!(at(23, "me@example.com"), "Доброй ночи");
+        assert_eq!(at(4, "   "), "Доброй ночи");
+    }
+
+    #[test]
+    fn greeting_waits_for_the_next_part_of_day() {
+        let hms = |h: u32, m: u32, s: u32| h * 3600 + m * 60 + s;
+        assert_eq!(until_next_part(hms(11, 59, 59)), Duration::from_secs(2));
+        assert_eq!(until_next_part(hms(12, 0, 0)), Duration::from_secs(6 * 3600 + 1));
+        // через полночь
+        assert_eq!(until_next_part(hms(23, 30, 0)), Duration::from_secs(5 * 3600 + 1800 + 1));
+        assert_eq!(until_next_part(hms(0, 0, 0)), Duration::from_secs(5 * 3600 + 1));
+    }
 
     #[test]
     fn release_dates_relative_then_absolute() {

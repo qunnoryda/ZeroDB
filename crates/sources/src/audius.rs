@@ -164,6 +164,7 @@ impl Audius {
             ext: "mp3".into(),
             expected_size: None,
             supports_range: false,
+            layout: Default::default(),
         })
     }
 }
@@ -302,7 +303,9 @@ pub(crate) fn audius_license(license: Option<&str>, ddex: Option<&str>) -> (Lice
         name: Some(name),
         attribution: None,
     };
-    if up == "CC" || up.starts_with("CC ") || up.starts_with("CC-") {
+    // «CC - All Rights Reserved» начинается с «CC», но это не открытая лицензия.
+    let reserved = up.contains("ALL RIGHTS RESERVED");
+    if !reserved && (up == "CC" || up.starts_with("CC ") || up.starts_with("CC-")) {
         return (plain(raw), true);
     }
     if up.starts_with("PUBLIC DOMAIN") {
@@ -442,6 +445,12 @@ mod tests {
         let (l, open) = audius_license(Some("Public Domain"), None);
         assert!(open);
         assert_eq!(l.name.as_deref(), Some("Public Domain"));
+
+        // Раньше «CC - All Rights Reserved» считалось открытым (префикс «CC »).
+        let (_, open) = audius_license(Some("CC - All Rights Reserved"), None);
+        assert!(!open);
+        let (_, open) = audius_license(Some("cc-by-sa"), None);
+        assert!(open);
     }
 
     #[test]

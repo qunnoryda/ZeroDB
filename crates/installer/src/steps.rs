@@ -54,8 +54,16 @@ fn replace_file(dest: &Path, bytes: &[u8], what: &str) -> Result<(), StepError> 
     })
 }
 
-fn set_shortcut(dir: Option<std::path::PathBuf>, want: bool, exe: &Path, workdir: &Path) -> Result<(), StepError> {
-    let Some(d) = dir else { return Ok(()) };
+/// Ярлык в папке `dir`: создаёт или, если он не нужен, убирает. Без `integrate` (`/no-integration`) чужой ярлык
+/// не трогает: он ведёт на обычную установку, а не на эту.
+fn set_shortcut(
+    dir: Option<std::path::PathBuf>,
+    want: bool,
+    integrate: bool,
+    exe: &Path,
+    workdir: &Path,
+) -> Result<(), StepError> {
+    let Some(d) = dir.filter(|_| want || integrate) else { return Ok(()) };
     let _ = std::fs::remove_file(d.join(OLD_SHORTCUT_NAME));
     let lnk = d.join(SHORTCUT_NAME);
     if want {
@@ -109,8 +117,8 @@ pub fn install(
     }
 
     progress(0.20, "Ярлыки…");
-    set_shortcut(win::desktop_dir(), opts.desktop_shortcut, &exe, dir)?;
-    set_shortcut(win::start_menu_dir(), opts.start_shortcut, &exe, dir)?;
+    set_shortcut(win::desktop_dir(), opts.desktop_shortcut, opts.register, &exe, dir)?;
+    set_shortcut(win::start_menu_dir(), opts.start_shortcut, opts.register, &exe, dir)?;
 
     let mut note = String::new();
     if opts.adapters {
@@ -135,7 +143,7 @@ pub fn install(
 }
 
 /// Обновление поверх установленного (`/update`): ярлыки остаются там, где были, адаптер
-/// обновляется, только если он уже стоит (yt-dlp и deno не перекачиваются).
+/// обновляется, только если он уже стоит (deno не перекачивается, yt-dlp — только прежний однофайловый).
 pub fn update(dir: &Path, payloads: &Payloads, version: &str) -> Result<(), StepError> {
     let has_shortcut = |d: Option<std::path::PathBuf>| {
         d.is_some_and(|d| d.join(SHORTCUT_NAME).exists() || d.join(OLD_SHORTCUT_NAME).exists())
@@ -152,6 +160,11 @@ pub fn update(dir: &Path, payloads: &Payloads, version: &str) -> Result<(), Step
     if adapter.exists() && !payloads.adapter.is_empty() {
         let bytes = unpack(payloads.adapter, "адаптер")?;
         replace_file(&adapter, &bytes, "адаптер")?;
+        // Прежние установки: однофайловый yt-dlp меняем на распакованный, он запускается на секунду быстрее.
+        // Без сети остаётся старый.
+        if adapter_dir(dir).join(YTDLP_EXE).exists() {
+            let _ = download::fetch_ytdlp(&adapter_dir(dir), &|_| {});
+        }
     }
     Ok(())
 }
@@ -221,4 +234,25 @@ pub fn uninstall(
     }
     progress(1.0, "Готово");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_shortcuts_survive_without_integration() {
+        let dir = std::env::temp_dir().join(format!("zerodb-shortcut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let links = [dir.join(SHORTCUT_NAME), dir.join(OLD_SHORTCUT_NAME)];
+        links.iter().for_each(|l| std::fs::write(l, "x").unwrap());
+        let exe = dir.join(EXE_NAME);
+
+        set_shortcut(Some(dir.clone()), false, false, &exe, &dir).unwrap();
+        assert!(links.iter().all(|l| l.exists()), "/no-integration");
+        // снятая галочка в мастере — ярлык убрать
+        set_shortcut(Some(dir.clone()), false, true, &exe, &dir).unwrap();
+        assert!(!links.iter().any(|l| l.exists()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

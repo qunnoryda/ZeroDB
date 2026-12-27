@@ -1,0 +1,638 @@
+// Экран «Исполнитель».
+
+
+// ---------- 9: Исполнитель: подложка 232 с круглым аватаром 184, альбомы (сетка плиток) и треки (таблица)
+// Прокрутка — одна ScrollView. Высота содержимого и смещение каждого раздела считаются из количества
+// элементов, а не из раскладки: строки и плитки создаются только в видимой области (±2 ряда).
+import { BlurBackdrop, Button, Cover, DirectScrollView, PageBg } from "base.slint";
+import { Icons } from "icons.slint";
+import { AlbumMenu, TrackMenu, TrackTableHead } from "menus.slint";
+import { AlbumTile, TrackRow } from "rows.slint";
+import { Dock, Fonts, Layout, Motion, Palette, TrackCols, Type } from "theme.slint";
+import { AlbumData, TrackRowData } from "types.slint";
+export component ArtistScreen inherits PageBg {
+    // фон экрана рисует контейнер центра (PageBg steady)
+    solid: false;
+    in property <string> artist-name;
+    in property <string> artist-meta;
+    in property <image> artist-cover;
+    in property <bool> artist-has-cover: false;
+    in property <color> artist-band: #E9D1C9;
+    in property <image> artist-backdrop;
+    in property <bool> artist-has-backdrop: false;
+    in property <[AlbumData]> artist-albums;
+    in property <[TrackRowData]> artist-tracks;
+    // страница, куда вернуться кнопкой «назад»
+    in property <int> back-page: 8;
+    in property <bool> online-metadata: false;
+    // данные из сети (Deezer): 0 нет, 1 загрузка, 2 готово, 3 ошибка
+    in property <int> online-state: 0;
+    in property <string> online-text;
+    in property <bool> online-playable: false;
+    in property <[TrackRowData]> online-top;
+    in property <[AlbumData]> online-latest;
+    in property <[AlbumData]> online-lp;
+    callback play-online-top(int);
+    // «Радио» на странице исполнителя (локальной или онлайн): имя исполнителя
+    callback start-radio-artist(string);
+    callback request-online-top-cover(int);
+    callback request-online-release-cover(int, int);
+    callback open-online-release(int, int);
+    callback navigate(int);
+    callback play-artist(bool);
+    callback play-artist-track(int);
+    callback toggle-favorite(int);
+    callback play-next-track(int);
+    callback enqueue-track(int);
+    callback playlist-picker-requested(int, length, length);
+    callback refresh-metadata(int);
+    callback request-artist-album-cover(int);
+    callback request-artist-track-cover(int);
+    callback open-artist-album(int);
+    // индекс в albums (фонотека) для каждого artist-albums[i]; -1 — альбома нет в фонотеке
+    in property <[int]> artist-album-lib;
+    // меню альбома (ПКМ по плитке): индекс в albums; true у play = перемешать, у queue = следующим
+    callback album-play(int, bool);
+    callback album-queue(int, bool);
+
+    clip: true;
+
+    property <int> mode: TrackCols.mode-for(root.width);
+    property <int> menu-id: -1;
+    property <length> menu-x;
+    property <length> menu-y;
+    // меню альбома: плитка на странице (для «Открыть») и её индекс в albums (для остального)
+    property <int> album-menu-tile: -1;
+    property <int> album-menu-lib: -1;
+    property <length> album-menu-x;
+    property <length> album-menu-y;
+
+    // сетка альбомов: как на экране «Альбомы» — плитка не уже 192, промежуток Layout.gutter, поля Layout.page-pad
+    property <length> tile-min: 192px;
+    property <int> cols: Math.max(1, Math.floor((root.width - Layout.page-pad * 2 + Layout.gutter) / (root.tile-min + Layout.gutter)));
+    property <length> tile-w: (root.width - Layout.page-pad * 2 - Layout.gutter * (root.cols - 1)) / root.cols;
+    property <length> pitch-x: root.tile-w + Layout.gutter;
+    property <length> pitch-y: root.tile-w + 54px + Layout.gutter;
+    property <int> album-rows: Math.floor((root.artist-albums.length + root.cols - 1) / root.cols);
+    property <length> albums-h: root.album-rows * root.pitch-y;
+    property <length> albums-section-h: root.artist-albums.length > 0 ? 48px + root.albums-h + 16px : 0px;
+    // онлайн-разделы
+    property <bool> online-ready: root.online-state == 2;
+    property <length> status-h: root.online-state == 1 || root.online-state == 3 ? 40px : 0px;
+    property <length> top-h: root.online-top.length > 0
+        ? 48px + (root.online-playable ? 0px : 28px) + root.online-top.length * Layout.row-h + 8px : 0px;
+    property <length> latest-h: root.online-latest.length > 0 ? 48px + root.pitch-y + 16px : 0px;
+    property <int> lp-rows: Math.floor((root.online-lp.length + root.cols - 1) / root.cols);
+    property <length> lp-h: root.online-lp.length > 0 ? 48px + root.lp-rows * root.pitch-y + 16px : 0px;
+    // заголовок «Треки»: без своих треков и с данными из сети не нужен
+    property <length> tracks-title-h: root.artist-tracks.length > 0 || !root.online-ready ? 48px : 0px;
+    property <bool> can-play: root.artist-tracks.length > 0 || (root.online-top.length > 0 && root.online-playable);
+    // смещения разделов от начала содержимого (сверху вниз); пустой раздел высоты не занимает
+    property <length> y-hero: Layout.toolbar-h;
+    property <length> y-status: root.y-hero + 232px;
+    property <length> y-top: root.y-status + root.status-h;
+    property <length> y-latest: root.y-top + root.top-h;
+    property <length> y-lp: root.y-latest + root.latest-h;
+    property <length> y-albums: root.y-lp + root.lp-h;
+    property <length> y-tracks-title: root.y-albums + root.albums-section-h;
+    property <length> y-head: root.y-tracks-title + root.tracks-title-h;
+    property <length> y-tracks: root.y-head + (root.artist-tracks.length > 0 ? Layout.table-head-h : 0px);
+    // + Dock.inset в конце: последняя строка поднимается над плеером
+    property <length> content-h: root.y-tracks + root.artist-tracks.length * Layout.row-h + 24px + Dock.inset;
+    // видимая часть прокрутки в координатах содержимого (content-y отрицательный)
+    property <length> view-top: -sv.content-y;
+    property <length> view-bottom: -sv.content-y + sv.visible-height;
+
+    function open-menu(id: int, x: length, y: length) {
+        root.menu-id = id;
+        root.menu-x = x - root.absolute-position.x;
+        root.menu-y = y - root.absolute-position.y;
+        ctx-menu.show();
+    }
+
+    function open-album-menu(tile: int, lib: int, x: length, y: length) {
+        root.album-menu-tile = tile;
+        root.album-menu-lib = lib;
+        root.album-menu-x = x - root.absolute-position.x;
+        root.album-menu-y = y - root.absolute-position.y;
+        album-menu.show();
+    }
+
+    function album-lib(i: int) -> int {
+        return i < root.artist-album-lib.length ? root.artist-album-lib[i] : -1;
+    }
+
+    ctx-menu := TrackMenu {
+        x: root.menu-x;
+        y: root.menu-y;
+        track-id: root.menu-id;
+        play-next => { root.play-next-track(root.menu-id); }
+        enqueue => { root.enqueue-track(root.menu-id); }
+        playlist-item: true;
+        playlist-requested => {
+            root.playlist-picker-requested(root.menu-id, root.absolute-position.x + root.menu-x, root.absolute-position.y + root.menu-y);
+        }
+        online-metadata: root.online-metadata;
+        refresh-metadata => { root.refresh-metadata(root.menu-id); }
+    }
+
+    album-menu := AlbumMenu {
+        x: root.album-menu-x;
+        y: root.album-menu-y;
+        album-index: root.album-menu-lib;
+        open-requested => { root.open-artist-album(root.album-menu-tile); }
+        play-requested(s) => { root.album-play(root.album-menu-lib, s); }
+        queue-requested(n) => { root.album-queue(root.album-menu-lib, n); }
+    }
+
+    sv := DirectScrollView {
+        changed content-y => { Motion.scroll-tick += 1; }
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        horizontal-scrollbar-policy: always-off;
+        content-width: root.width;
+        content-height: root.content-h;
+
+        // содержимое: каждый раздел стоит на своём y (из известных высот), ничего не стоит в потоке раскладки
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.content-h;
+
+            // назад 52
+            PageBg {
+                x: 0;
+                y: 0;
+                width: root.width;
+                height: Layout.toolbar-h;
+                HorizontalLayout {
+                    // шеврон на линии поля страницы (32 px): у ghost-кнопки внутренний отступ 16
+                    padding-left: Layout.page-pad - Layout.space-md;
+                    padding-top: (Layout.toolbar-h - Layout.control-h) / 2;
+                    padding-bottom: (Layout.toolbar-h - Layout.control-h) / 2;
+                    alignment: stretch;
+                    Button {
+                        text: root.back-page == 0 ? @tr("Треки")
+                            : root.back-page == 1 ? @tr("Альбомы")
+                            : root.back-page == 2 ? @tr("Альбом")
+                            : root.back-page == 3 ? @tr("Поиск")
+                            : root.back-page == 6 ? @tr("Избранное")
+                            : root.back-page == 7 ? @tr("История")
+                            : root.back-page == 8 ? @tr("Исполнители")
+                            : @tr("Назад");
+                        horizontal-stretch: 0;
+                        kind: 2;
+                        base: transparent;
+                        has-icon: true;
+                        icon: Icons.chevron-left;
+                        clicked => { root.navigate(root.back-page); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+
+            // подложка 232: круглый аватар 184, «ИСПОЛНИТЕЛЬ», имя, счётчики, кнопки
+            Rectangle {
+                x: 0;
+                y: root.y-hero;
+                width: root.width;
+                height: 232px;
+                background: root.artist-band;
+                animate background { duration: Motion.slide; easing: ease-out-quad; }
+                // размытая обложка во всю шапку и вуаль цвета подложки поверх (текст читается, маски углов
+                // обложки почти совпадают с фоном)
+                clip: true;
+                BlurBackdrop {
+                    x: -24px;
+                    y: -24px;
+                    width: parent.width + 48px;
+                    height: parent.height + 48px;
+                    source: root.artist-backdrop;
+                    shown: root.artist-has-backdrop;
+                }
+                Rectangle {
+                    background: root.artist-band;
+                    opacity: root.artist-has-backdrop ? 0.5 : 1;
+                    animate opacity { duration: Motion.backdrop; easing: ease-out-quad; }
+                }
+                HorizontalLayout {
+                    padding-left: Layout.page-pad;
+                    padding-right: Layout.page-pad;
+                    padding-top: Layout.space-lg;
+                    padding-bottom: Layout.space-lg;
+                    spacing: Layout.space-lg;
+                    alignment: start;
+                    // круглый аватар 184: квадратная обложка и маска углов цветом подложки
+                    Rectangle {
+                        min-width: 184px;
+                        max-width: 184px;
+                        min-height: 184px;
+                        max-height: 184px;
+                        // аватар выезжает слева и проявляется (вместе с маской, чтобы углы совпадали)
+                        av := Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                            x: Motion.entering ? -Motion.slide-offset : 0px;
+                            opacity: Motion.entering ? 0 : 1;
+                            animate x { duration: Motion.entering ? 0ms : Motion.enter; easing: spring(0); }
+                            animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                            Cover {
+                                x: 0;
+                                y: 0;
+                                width: parent.width;
+                                height: parent.height;
+                                source: root.artist-cover;
+                                has-image: root.artist-has-cover;
+                                // картинка уже круглая (углы прозрачные в пикселях, artwork::rounded):
+                                // маска цветом полосы на размытом фоне шапки давала тёмную рамку
+                                radius: parent.width / 2;
+                                icon-size: 56px;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: end;
+                        spacing: 6px;
+                        Text {
+                            text: @tr("ИСПОЛНИТЕЛЬ");
+                            opacity: Motion.entering ? 0 : 1;
+                            animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                            color: Palette.secondary;
+                            font-size: Type.cap;
+                            font-weight: Type.semibold;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.artist-name;
+                            opacity: Motion.entering ? 0 : 1;
+                            animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                            font-family: Fonts.meta;
+                            color: Palette.text;
+                            font-size: Type.h1;
+                            font-weight: Type.semibold;
+                            letter-spacing: Type.track-display;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.artist-meta;
+                            opacity: Motion.entering ? 0 : 1;
+                            animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(3); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                            color: Palette.secondary;
+                            font-size: Type.cap;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Rectangle { height: Layout.space-xs; }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: Layout.space-xs;
+                            Button {
+                                text: @tr("Играть");
+                                kind: 0;
+                                has-icon: true;
+                                icon: Icons.play;
+                                width: 120px;
+                                enabled: root.can-play;
+                                opacity: Motion.entering ? 0 : 1;
+                                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                                clicked => { root.play-artist(false); }
+                            }
+                            Button {
+                                text: @tr("Перемешать");
+                                kind: 1;
+                                has-icon: true;
+                                icon: Icons.shuffle;
+                                width: 172px;
+                                enabled: root.can-play;
+                                opacity: Motion.entering ? 0 : 1;
+                                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(5); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                                clicked => { root.play-artist(true); }
+                            }
+                            Button {
+                                text: @tr("Радио");
+                                kind: 1;
+                                width: 120px;
+                                enabled: root.artist-name != "";
+                                opacity: Motion.entering ? 0 : 1;
+                                animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(6); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                                clicked => { root.start-radio-artist(root.artist-name); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // данные из сети: загрузка или ошибка
+            if root.status-h > 0 : Rectangle {
+                x: 0;
+                y: root.y-status;
+                width: root.width;
+                height: root.status-h;
+                Text {
+                    x: Layout.page-pad;
+                    width: root.width - Layout.page-pad * 2;
+                    height: parent.height;
+                    text: root.online-state == 1 ? @tr("Загружаем данные из сети…") : root.online-text;
+                    opacity: Motion.entering ? 0 : 1;
+                    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(5); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    color: Palette.secondary;
+                    font-size: Type.cap;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // популярные треки (Deezer)
+            if root.online-top.length > 0 : Rectangle {
+                x: 0;
+                y: root.y-top;
+                width: root.width;
+                height: root.top-h;
+                // раздел выезжает снизу (section 1), одним блоком
+                pop-box := Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    y: Motion.entering ? Motion.rise-offset : 0px;
+                    opacity: Motion.entering ? 0 : 1;
+                    animate y { delay: Motion.entering ? 0ms : Motion.section(1); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
+                    animate opacity { delay: Motion.entering ? 0ms : Motion.section(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    Text {
+                        x: Layout.page-pad;
+                        y: 0;
+                        width: root.width - Layout.page-pad * 2;
+                        height: 48px;
+                        text: @tr("Популярное");
+                        color: Palette.text;
+                        font-size: Type.h3;
+                        font-weight: Type.semibold;
+                        letter-spacing: Type.track-title;
+                        vertical-alignment: center;
+                    }
+                    if !root.online-playable : Text {
+                        x: Layout.page-pad;
+                        y: 44px;
+                        width: root.width - Layout.page-pad * 2;
+                        height: 24px;
+                        text: @tr("Чтобы слушать, установите адаптер yt-dlp (галочка «YouTube и SoundCloud» в установщике).");
+                        color: Palette.secondary;
+                        font-size: Type.cap;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    for track[i] in root.online-top : top-cell := Rectangle {
+                        x: 0;
+                        y: 48px + (root.online-playable ? 0px : 28px) + i * Layout.row-h;
+                        width: root.width;
+                        height: Layout.row-h;
+                        if root.y-top + top-cell.y + top-cell.height >= root.view-top - 2 * Layout.row-h
+                            && root.y-top + top-cell.y <= root.view-bottom + 2 * Layout.row-h : TrackRow {
+                            width: parent.width;
+                            mode: root.mode;
+                            index: i;
+                            recording-id: track.recording-id;
+                            title: track.title;
+                            artist: track.artist;
+                            album: track.album;
+                            duration: track.duration;
+                            cover: track.cover;
+                            has-cover: track.has-cover;
+                            favorite: track.favorite;
+                            playing: track.playing;
+                            source: track.source;
+                            want-cover: !track.has-cover;
+                            base: transparent;
+                            play => {
+                                if (root.online-playable) {
+                                    root.play-online-top(i);
+                                }
+                            }
+                            favorite-clicked(id) => { root.toggle-favorite(id); }
+                            menu-requested(id, x, y) => { root.open-menu(id, x, y); }
+                            cover-requested(idx) => { root.request-online-top-cover(idx); }
+                        }
+                    }
+                }
+            }
+
+            // последние релизы (один ряд плиток)
+            if root.online-latest.length > 0 : Rectangle {
+                x: 0;
+                y: root.y-latest;
+                width: root.width;
+                height: root.latest-h;
+                // раздел выезжает снизу (section 2), одним блоком
+                latest-box := Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    y: Motion.entering ? Motion.rise-offset : 0px;
+                    opacity: Motion.entering ? 0 : 1;
+                    animate y { delay: Motion.entering ? 0ms : Motion.section(2); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
+                    animate opacity { delay: Motion.entering ? 0ms : Motion.section(2); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    Text {
+                        x: Layout.page-pad;
+                        y: 0;
+                        width: root.width - Layout.page-pad * 2;
+                        height: 48px;
+                        text: @tr("Последние релизы");
+                        color: Palette.text;
+                        font-size: Type.h3;
+                        font-weight: Type.semibold;
+                        letter-spacing: Type.track-title;
+                        vertical-alignment: center;
+                    }
+                    for album[i] in root.online-latest : latest-cell := Rectangle {
+                        x: Layout.page-pad + i * root.pitch-x;
+                        y: 48px + 16px;
+                        width: root.tile-w;
+                        height: root.tile-w + 54px;
+                        if i < root.cols
+                            && root.y-latest + latest-cell.y + latest-cell.height >= root.view-top - 2 * root.pitch-y
+                            && root.y-latest + latest-cell.y <= root.view-bottom + 2 * root.pitch-y : AlbumTile {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            enter-index: i + 7;
+                            index: i;
+                            title: album.title;
+                            artist: album.artist;
+                            cover: album.cover;
+                            has-cover: album.has-cover;
+                            want-cover: true;
+                            clicked => { root.open-online-release(0, i); }
+                            cover-requested(idx) => { root.request-online-release-cover(0, idx); }
+                        }
+                    }
+                }
+            }
+
+            // альбомы из сети
+            if root.online-lp.length > 0 : Rectangle {
+                x: 0;
+                y: root.y-lp;
+                width: root.width;
+                height: root.lp-h;
+                // раздел выезжает снизу (section 3), одним блоком
+                lp-box := Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    y: Motion.entering ? Motion.rise-offset : 0px;
+                    opacity: Motion.entering ? 0 : 1;
+                    animate y { delay: Motion.entering ? 0ms : Motion.section(3); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
+                    animate opacity { delay: Motion.entering ? 0ms : Motion.section(3); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    Text {
+                        x: Layout.page-pad;
+                        y: 0;
+                        width: root.width - Layout.page-pad * 2;
+                        height: 48px;
+                        text: @tr("Альбомы");
+                        color: Palette.text;
+                        font-size: Type.h3;
+                        font-weight: Type.semibold;
+                        letter-spacing: Type.track-title;
+                        vertical-alignment: center;
+                    }
+                    for album[i] in root.online-lp : lp-cell := Rectangle {
+                        x: Layout.page-pad + Math.mod(i, root.cols) * root.pitch-x;
+                        y: 48px + 16px + Math.floor(i / root.cols) * root.pitch-y;
+                        width: root.tile-w;
+                        height: root.tile-w + 54px;
+                        if root.y-lp + lp-cell.y + lp-cell.height >= root.view-top - 2 * root.pitch-y
+                            && root.y-lp + lp-cell.y <= root.view-bottom + 2 * root.pitch-y : AlbumTile {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            enter-index: i + 8;
+                            index: i;
+                            title: album.title;
+                            artist: album.artist;
+                            cover: album.cover;
+                            has-cover: album.has-cover;
+                            want-cover: true;
+                            clicked => { root.open-online-release(1, i); }
+                            cover-requested(idx) => { root.request-online-release-cover(1, idx); }
+                        }
+                    }
+                }
+            }
+
+            // альбомы: та же плитка, что на экране «Альбомы»
+            if root.artist-albums.length > 0 : Rectangle {
+                x: 0;
+                y: root.y-albums;
+                width: root.width;
+                height: root.albums-section-h;
+                // раздел выезжает снизу (section 4), одним блоком
+                local-box := Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    y: Motion.entering ? Motion.rise-offset : 0px;
+                    opacity: Motion.entering ? 0 : 1;
+                    animate y { delay: Motion.entering ? 0ms : Motion.section(4); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
+                    animate opacity { delay: Motion.entering ? 0ms : Motion.section(4); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: root.width;
+                        height: 48px;
+                        Text {
+                            x: Layout.page-pad;
+                            width: root.width - Layout.page-pad * 2;
+                            height: 48px;
+                            text: root.online-ready ? @tr("Альбомы в фонотеке") : @tr("Альбомы");
+                            color: Palette.text;
+                            font-size: Type.h3;
+                            font-weight: Type.semibold;
+                            letter-spacing: Type.track-title;
+                            vertical-alignment: center;
+                        }
+                    }
+                    for album[i] in root.artist-albums : local-cell := Rectangle {
+                        x: Layout.page-pad + Math.mod(i, root.cols) * root.pitch-x;
+                        y: 48px + 16px + Math.floor(i / root.cols) * root.pitch-y;
+                        width: root.tile-w;
+                        height: root.tile-w + 54px;
+                        if root.y-albums + local-cell.y + local-cell.height >= root.view-top - 2 * root.pitch-y
+                            && root.y-albums + local-cell.y <= root.view-bottom + 2 * root.pitch-y : AlbumTile {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            enter-index: i + 9;
+                            index: i;
+                            title: album.title;
+                            artist: root.artist-name;
+                            cover: album.cover;
+                            has-cover: album.has-cover;
+                            want-cover: true;
+                            has-menu: true;
+                            clicked => { root.open-artist-album(i); }
+                            cover-requested(idx) => { root.request-artist-album-cover(idx); }
+                            menu-requested(x, y) => { root.open-album-menu(i, root.album-lib(i), x, y); }
+                        }
+                    }
+                }
+            }
+
+            // треки: та же таблица, что у «Избранное»; очередь = треки исполнителя с выбранной строки
+            if root.tracks-title-h > 0 : PageBg {
+                x: 0;
+                y: root.y-tracks-title;
+                width: root.width;
+                height: root.tracks-title-h;
+                Text {
+                    x: Layout.page-pad;
+                    width: root.width - Layout.page-pad * 2;
+                    height: 48px;
+                    text: root.online-ready ? @tr("Треки в фонотеке") : @tr("Треки");
+                    opacity: Motion.entering ? 0 : 1;
+                    animate opacity { delay: Motion.entering ? 0ms : Motion.stagger(10); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+                    color: Palette.text;
+                    font-size: Type.h3;
+                    font-weight: Type.semibold;
+                    letter-spacing: Type.track-title;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.artist-tracks.length > 0 : TrackTableHead {
+                x: 0;
+                y: root.y-head;
+                width: root.width;
+                mode: root.mode;
+            }
+
+            for track[i] in root.artist-tracks : track-cell := Rectangle {
+                x: 0;
+                y: root.y-tracks + i * Layout.row-h;
+                width: root.width;
+                height: Layout.row-h;
+                if track-cell.y + track-cell.height >= root.view-top - 2 * Layout.row-h
+                    && track-cell.y <= root.view-bottom + 2 * Layout.row-h : TrackRow {
+                    width: parent.width;
+                    mode: root.mode;
+                    index: i;
+                    recording-id: track.recording-id;
+                    title: track.title;
+                    artist: track.artist;
+                    album: track.album;
+                    duration: track.duration;
+                    cover: track.cover;
+                    has-cover: track.has-cover;
+                    favorite: track.favorite;
+                    rating: track.rating;
+                    playing: track.playing;
+                    want-cover: true;
+                    base: transparent;
+                    play => { root.play-artist-track(i); }
+                    favorite-clicked(id) => { root.toggle-favorite(id); }
+                    menu-requested(id, x, y) => { root.open-menu(id, x, y); }
+                    cover-requested(idx) => { root.request-artist-track-cover(idx); }
+                }
+            }
+        }
+    }
+}

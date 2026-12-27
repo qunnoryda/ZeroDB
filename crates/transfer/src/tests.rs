@@ -334,6 +334,7 @@ fn request(rec: RecordingId, cand: CandidateId) -> EnqueueRequest {
             url: format!("https://example.test/stream/{}", cand.0),
             headers: vec![("X-Test".into(), "1".into())],
             range_start: 0,
+            layout: Default::default(),
         },
         ext: "mp3".into(),
         tier: CacheTier::Ephemeral,
@@ -405,6 +406,13 @@ fn audio_verifier_accepts_real_wav() {
     let duration = info.duration_ms.expect("длительность известна");
     assert!((2900..=3100).contains(&duration), "длительность {duration}");
     assert!(!info.codec.is_empty());
+}
+
+#[test]
+fn frames_to_ms_guards_zero_rate_and_overflow() {
+    assert_eq!(crate::verify::frames_to_ms(48_000, 48_000), Some(1000));
+    assert_eq!(crate::verify::frames_to_ms(1, 0), None);
+    assert_eq!(crate::verify::frames_to_ms(u64::MAX, 44_100), None);
 }
 
 #[test]
@@ -527,6 +535,25 @@ fn cancel_removes_part() {
 }
 
 #[test]
+fn enqueue_after_cancel_starts_new_download() {
+    let body = junk_bytes(256 * 1024);
+    let fetcher = Arc::new(FakeFetcher::new(body).slow(1024, Duration::from_millis(2)));
+    let (h, cands) = Harness::new(fetcher, Arc::new(AcceptVerifier), 1, |_| {}, None);
+    let (rec, cand) = cands[0];
+
+    let first = h.manager.enqueue(request(rec, cand)).unwrap();
+    wait_for(&h.events, |i| i.transfer_id == first && i.phase == TransferPhase::Downloading && i.received_bytes > 0);
+    h.manager.cancel(first).unwrap();
+    // Фаза ещё Downloading, но отмена выставлена: повторный запрос не должен вернуть эту загрузку.
+    let second = h.manager.enqueue(request(rec, cand)).unwrap();
+    assert_ne!(second, first, "отменённая загрузка не переиспользуется");
+
+    wait_phase(&h.events, second, TransferPhase::Ready);
+    assert!(h.final_path(cand, "mp3").exists(), "новая загрузка доведена до конца");
+    assert!(!h.part_path(cand, "mp3").exists());
+}
+
+#[test]
 fn cancel_of_queued_transfer_is_immediate() {
     let fetcher = Arc::new(FakeFetcher::new(junk_bytes(256 * 1024)).slow(1024, Duration::from_millis(5)));
     let (h, cands) = Harness::new(fetcher.clone(), Arc::new(AcceptVerifier), 3, |c| c.max_parallel = 1, None);
@@ -541,6 +568,33 @@ fn cancel_of_queued_transfer_is_immediate() {
     assert_eq!(fetcher.opens.load(Ordering::SeqCst), 1, "отменённая в очереди загрузка не стартует");
     h.manager.cancel(first).unwrap();
     wait_phase(&h.events, first, TransferPhase::Cancelled);
+}
+
+/// Проверка, которая падает паникой (как может случиться с кривым файлом в декодере).
+struct PanickingVerifier;
+
+impl Verifier for PanickingVerifier {
+    fn verify(&self, _path: &Path, _ext: &str) -> Result<VerifyInfo, VerifyError> {
+        panic!("тест: паника декодера");
+    }
+}
+
+#[test]
+fn verifier_panic_fails_transfer_and_frees_slot() {
+    let fetcher = Arc::new(FakeFetcher::new(junk_bytes(16 * 1024)));
+    let (h, cands) = Harness::new(fetcher, Arc::new(PanickingVerifier), 2, |c| c.max_parallel = 1, None);
+    let (rec0, cand0) = cands[0];
+    let (rec1, cand1) = cands[1];
+
+    // Один слот: если паника оставит его занятым, второй трек не стартует и тест упрётся в таймаут.
+    let first = h.manager.enqueue(request(rec0, cand0)).unwrap();
+    let item = wait_phase(&h.events, first, TransferPhase::Failed);
+    assert_eq!(item.reason_code, ReasonCode::CorruptedAudio);
+    assert!(!h.part_path(cand0, "mp3").exists(), "после паники .part удалён");
+
+    let second = h.manager.enqueue(request(rec1, cand1)).unwrap();
+    assert_ne!(first, second, "повторная заявка создаёт новую загрузку, а не возвращает мёртвую");
+    wait_phase(&h.events, second, TransferPhase::Failed);
 }
 
 #[test]
@@ -578,6 +632,22 @@ fn dedupe_returns_existing_transfer_and_ready_file() {
     let c = h.manager.enqueue(request(rec, cand)).unwrap();
     assert_eq!(a, c, "готовый кандидат не скачивается заново");
     assert_eq!(fetcher.opens.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn file_cached_before_restart_is_ready_without_download() {
+    // Файл лежит в кеше с прошлого запуска: индекс и диск уже согласованы.
+    let fetcher = Arc::new(FakeFetcher::new(junk_bytes(4096)));
+    let (h, cands) = Harness::new(fetcher.clone(), Arc::new(AcceptVerifier), 1, |_| {}, None);
+    let (rec, cand) = cands[0];
+    publish_direct(&h.index, &h.cache, cand, CacheTier::Ephemeral, 4096);
+
+    let id = h.manager.enqueue(request(rec, cand)).unwrap();
+    let item = h.manager.snapshot().into_iter().find(|i| i.transfer_id == id).unwrap();
+    assert_eq!(item.phase, TransferPhase::Ready, "кешированный файл не качается заново");
+    assert!(!matches!(item.phase, TransferPhase::Queued | TransferPhase::Downloading | TransferPhase::Verifying));
+    assert_eq!(fetcher.opens.load(Ordering::SeqCst), 0);
+    assert!(h.manager.path_for(cand).is_some());
 }
 
 #[test]
@@ -769,6 +839,39 @@ fn reconcile_removes_size_mismatch() {
     assert_eq!(report.orphan_files_removed, 1);
     assert_eq!(report.rows_removed, 1);
     assert!(h.index.get(c).unwrap().is_none());
+}
+
+#[test]
+fn reconcile_keeps_file_of_active_download() {
+    // Повторная заявка поверх кешированного файла: пока она идёт, сверка не должна удалять файл кандидата.
+    let (gate_tx, gate_rx) = channel::<bool>();
+    let fetcher = Arc::new(GatedFetcher::new(wav_bytes(3000), 4096, gate_rx));
+    let (h, cands) = Harness::new(fetcher, Arc::new(AcceptVerifier), 1, |_| {}, None);
+    let (rec, cand) = cands[0];
+
+    let id = h.manager.enqueue(request(rec, cand)).unwrap();
+    wait_phase(&h.events, id, TransferPhase::Downloading);
+    publish_direct(&h.index, &h.cache, cand, CacheTier::Ephemeral, 50);
+
+    h.manager.reconcile().unwrap();
+    assert!(h.final_path(cand, "mp3").exists(), "файл идущей загрузки не удаляется");
+    assert!(h.index.get(cand).unwrap().is_some(), "строка кеша сохраняется");
+    drop(gate_tx); // обрываем загрузку, чтобы её поток завершился
+}
+
+#[test]
+fn ready_records_are_bounded_by_history() {
+    // Много уже кешированных треков: записи `ready` не копятся в памяти бесконечно (история — 64).
+    let (h, cands) = Harness::new(Arc::new(FakeFetcher::new(Vec::new())), Arc::new(AcceptVerifier), 80, |_| {}, None);
+    for (rec, cand) in cands.iter().copied() {
+        publish_direct(&h.index, &h.cache, cand, CacheTier::Ephemeral, 50);
+        h.manager.enqueue(request(rec, cand)).unwrap();
+    }
+    assert!(h.manager.snapshot().len() <= 64, "записей {}", h.manager.snapshot().len());
+    // Вытесненная из истории готовая запись не ломает повторную заявку: файл всё равно считается готовым.
+    let (rec, cand) = cands[0];
+    let again = h.manager.enqueue(request(rec, cand)).unwrap();
+    assert_eq!(h.manager.snapshot().iter().find(|i| i.transfer_id == again).unwrap().phase, TransferPhase::Ready);
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! Сканирование папок идёт в отдельном потоке и присылает треки пачками.
 
 use core_model::i18n::{tr, trf};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,22 +33,35 @@ use crate::sources_cfg::{ConfigSourceBuilder, CredentialStore, KeyringStore, Sou
 use transfer::{DbCacheIndex, TransferEvent};
 use crate::replaygain::{parse_preamp_db, replay_gain_factor, sanitize_preamp_db};
 use crate::account::{AccountMsg, AccountRuntime};
+use crate::devices::{DevicesMsg, DevicesRuntime};
 use crate::sync::{SyncMsg, SyncRuntime};
 use crate::scrobble::{ScrobbleMsg, ScrobbleRuntime};
 
 mod library;
 mod lyrics;
+use lyrics::KV_LYRICS_WORDS;
 mod online;
 mod playlists;
+mod advice;
+mod guides;
 mod radio;
+mod reactions;
+mod shared;
+mod song_radio;
 mod smart;
 mod stats;
+mod devices;
+mod handoff;
+mod rooms;
 mod home;
+mod mixes;
+mod wave;
 mod substitute;
 mod sync;
 use library::LibraryState;
 use online::OnlineMsg;
 use radio::{RadioMsg, RadioState};
+pub use mixes::MixCatalog;
 use playlists::{ImportMsg, PlaylistState};
 
 /// Порт плеера: ядро не знает о конкретном аудиодвижке (его подключает app).
@@ -120,6 +133,19 @@ fn sanitize_speed(speed: f32) -> f32 {
     if speed.is_finite() { speed.clamp(SPEED_MIN, SPEED_MAX) } else { 1.0 }
 }
 
+/// Громкость в пределах 0…1. Нечисловое значение (NaN, бесконечность) — прежняя громкость:
+/// иначе NaN уйдёт в вывод звука и сохранится в базе.
+fn sanitize_volume(volume: f32, previous: f32) -> f32 {
+    if volume.is_finite() { volume.clamp(0.0, 1.0) } else { previous }
+}
+
+/// Прослушано не меньше 90 % трека. Защита от переполнения: длительность из тегов или
+/// плеера может быть абсурдной, отрицательное прослушивание приводится к нулю.
+fn listened_most_of(listened_ms: i64, duration_ms: u64) -> bool {
+    let listened = listened_ms.max(0) as u64;
+    listened.saturating_mul(10) >= duration_ms.saturating_mul(9)
+}
+
 /// Можно ли перематывать трек, который ещё скачивается.
 ///
 /// Правило: назад — всегда, потому что отыгранная часть уже на диске. Вперёд — только в пределах
@@ -147,8 +173,7 @@ fn live_seek_ok(
 /// Сколько ссылок для «Скачать всё» запрашивается у источников одновременно.
 const BULK_RESOLVE_THREADS: usize = 2;
 
-/// Сколько байт должно быть скачано, чтобы начать воспроизведение до конца загрузки.
-pub const LIVE_START_BYTES: u64 = 256 * 1024;
+pub use core_model::live::LIVE_START_BYTES;
 
 /// Трек, который играет из ещё скачиваемого файла.
 struct LivePlay {
@@ -197,9 +222,10 @@ pub struct CoreConfig {
 enum Msg {
     Ui(UiCommand),
     Player(PlayerEvent),
-    ScanBatch { root: String, tracks: Vec<ScannedTrack> },
-    ScanRootDone { root: String, seen: HashSet<String>, scanned: u32 },
-    ScanFinished { failed_roots: Vec<(String, String)>, broken: Vec<(String, String)> },
+    /// `epoch` — поколение сканирования (`scan_gen`): события отменённого или перезапущенного скана отбрасываются.
+    ScanBatch { epoch: u64, root: String, tracks: Vec<ScannedTrack> },
+    ScanRootDone { epoch: u64, root: String, seen: HashSet<String>, scanned: u32 },
+    ScanFinished { epoch: u64, failed_roots: Vec<(String, String)>, broken: Vec<(String, String)> },
     /// Изменились файлы в папках фонотеки (наблюдатель `notify`).
     FsChanged,
     /// Результат выделенного потока обогащения.
@@ -226,15 +252,116 @@ enum Msg {
     Scrobble(ScrobbleMsg),
     /// Ответ рабочих потоков аккаунта ZeroDB (`account.rs`).
     Account(AccountMsg),
+    /// Событие канала устройств (`devices.rs`).
+    Devices(DevicesMsg),
+    /// Скачана обложка трека с другого устройства.
+    RemoteCover { url: String, key: Option<CoverKey> },
+    /// Найдена (или нет) замена треку переносимой очереди.
+    HandoffCopy(handoff::CopyMsg),
+    /// Событие канала комнаты (`rooms.rs`).
+    Room(rooms::RoomMsg),
     /// Ответ рабочих потоков синхронизации коллекции (`sync.rs`).
     Sync(SyncMsg),
     /// Найдена (или нет) копия для записи «только метаданные» с другого устройства.
     CopyFound(sync::CopyMsg),
     /// Ответ рабочего потока радио (`service/radio.rs`).
     Radio(RadioMsg),
+    /// Ответ рабочего потока «Моей волны» (`service/wave.rs`).
+    Wave(wave::WaveMsg),
     /// Поиск замены для загрузки из источника «только слушать» (`service/substitute.rs`).
     Substitute(substitute::SubstituteMsg),
 }
+
+/// Лёгкий тег сообщения: хранится до `match` без аллокаций и `Debug`-форматирования событий плеера.
+#[derive(Clone, Copy)]
+enum MsgKind {
+    Static(&'static str),
+    Ui { buf: [u8; 48], len: u8 },
+}
+
+impl std::fmt::Display for MsgKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MsgKind::Static(s) => f.write_str(s),
+            MsgKind::Ui { buf, len } => {
+                let name = std::str::from_utf8(&buf[..usize::from(*len)]).unwrap_or("?");
+                write!(f, "команда {name}")
+            }
+        }
+    }
+}
+
+impl Msg {
+    /// Лёгкий тег сообщения для лога о долгой обработке.
+    fn kind_tag(&self) -> MsgKind {
+        match self {
+            Msg::Ui(cmd) => variant_name_tag(cmd),
+            Msg::Player(e) => MsgKind::Static(match e {
+                PlayerEvent::Playing { .. } => "плеер Playing",
+                PlayerEvent::Paused { .. } => "плеер Paused",
+                PlayerEvent::Position { .. } => "плеер Position",
+                PlayerEvent::EndOfTrack { .. } => "плеер EndOfTrack",
+                PlayerEvent::TrackChanged { .. } => "плеер TrackChanged",
+                PlayerEvent::Error { .. } => "плеер Error",
+            }),
+            Msg::ScanBatch { .. } | Msg::ScanRootDone { .. } | Msg::ScanFinished { .. } => {
+                MsgKind::Static("сканирование")
+            }
+            Msg::FsChanged => MsgKind::Static("изменения файлов"),
+            Msg::Enrich(_) => MsgKind::Static("обложки и тексты"),
+            Msg::Transfer(_) => MsgKind::Static("загрузки"),
+            Msg::CacheReconciled => MsgKind::Static("сверка кеша"),
+            Msg::Remote(_) => MsgKind::Static("поиск в источниках"),
+            Msg::SourceTest(_) => MsgKind::Static("проверка источника"),
+            Msg::Import(_) => MsgKind::Static("импорт"),
+            Msg::Adapter(_) => MsgKind::Static("адаптер"),
+            Msg::Resolved { .. } => MsgKind::Static("ссылка источника"),
+            Msg::Online(_) => MsgKind::Static("онлайн-данные"),
+            Msg::Home(_) => MsgKind::Static("главная"),
+            Msg::Scrobble(_) => MsgKind::Static("скробблинг"),
+            Msg::Account(_) => MsgKind::Static("аккаунт"),
+            Msg::Devices(_) | Msg::RemoteCover { .. } | Msg::HandoffCopy(_) => MsgKind::Static("устройства"),
+            Msg::Room(_) => MsgKind::Static("комната"),
+            Msg::Sync(_) => MsgKind::Static("синхронизация"),
+            Msg::CopyFound(_) => MsgKind::Static("копия записи"),
+            Msg::Radio(_) => MsgKind::Static("радио"),
+            Msg::Wave(_) => MsgKind::Static("волна"),
+            Msg::Substitute(_) => MsgKind::Static("замена загрузки"),
+        }
+    }
+}
+
+/// Имя варианта из `Debug` в буфер на стеке без полей и аллокаций: запись обрывается на первом
+/// символе после имени, поэтому большие команды не форматируются целиком.
+fn variant_name_tag(value: &impl std::fmt::Debug) -> MsgKind {
+    struct Buf {
+        buf: [u8; 48],
+        len: usize,
+    }
+    impl std::fmt::Write for Buf {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            for b in s.bytes() {
+                if !(b.is_ascii_alphanumeric() || b == b'_') {
+                    return Err(std::fmt::Error);
+                }
+                if self.len < self.buf.len() {
+                    self.buf[self.len] = b;
+                    self.len += 1;
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut name = Buf { buf: [0; 48], len: 0 };
+    let _ = std::fmt::Write::write_fmt(&mut name, format_args!("{value:?}"));
+    MsgKind::Ui { buf: name.buf, len: name.len as u8 }
+}
+
+/// Расхождение позиции интерфейса со звуком, после которого позиция отправляется сразу, мс.
+const POSITION_RESYNC_MS: u64 = 1_000;
+
+/// Обработка сообщения дольше этого попадает в лог.
+const SLOW_HANDLE: Duration = Duration::from_millis(500);
 
 /// Зачем запрашивали ссылку у источника.
 #[derive(Clone, Copy, Debug)]
@@ -245,6 +372,8 @@ enum ResolvePurpose {
     Prefetch { recording_id: RecordingId },
     /// Явная загрузка с закреплением офлайн («Скачать всё» в плейлисте).
     Download { recording_id: RecordingId },
+    /// Загрузка одного трека по кнопке «Скачать»; закреплять ли — в `single_downloads`.
+    Single { recording_id: RecordingId },
 }
 
 /// Воспроизведение, ждущее ответа источника (ссылки ещё нет, загрузка не поставлена).
@@ -253,6 +382,11 @@ struct Resolving {
     entry_id: QueueEntryId,
     candidate: CandidateId,
     generation: u64,
+    prev_status: PlaybackStatus,
+    /// Своего запроса нет: ждём ответа уже идущей фоновой подкачки этого же кандидата.
+    /// Адаптер SoundCloud качает файл сам, и два запроса одного трека мешали друг другу
+    /// (`Unable to rename file`).
+    via_prefetch: bool,
 }
 
 /// Ручка для UI и адаптера плеера.
@@ -314,6 +448,8 @@ pub struct SourcesOptions {
     pub search_timeout: Duration,
     /// Сервер синхронизации; `None` — облако ZeroDB (тесты подставляют сервер в памяти).
     pub sync_api: Option<Arc<dyn cloud::SyncApi>>,
+    /// Каталог похожих исполнителей для миксов «Главной»; `None` — Deezer (тесты подставляют свой).
+    pub mix_catalog: Option<Arc<dyn MixCatalog>>,
 }
 
 impl SourcesOptions {
@@ -324,6 +460,7 @@ impl SourcesOptions {
             builder: Arc::new(ConfigSourceBuilder),
             search_timeout: SEARCH_TIMEOUT,
             sync_api: None,
+            mix_catalog: None,
         }
     }
 }
@@ -394,8 +531,12 @@ fn start_downloads(
 
 const SCAN_BATCH: usize = 256;
 const PAGE_LIMIT_MAX: u32 = 20_000;
+/// Тик ядра в простое: проверка папок, отправка прослушиваний, продление входа, синхронизация.
+const IDLE_TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+/// Команда или состояние для другого устройства ждут долей секунды.
+const HURRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 /// Не чаще этого интервала присылаем списки фонотеки заново после определения названий.
-const LIST_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+const LIST_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(4);
 /// Сколько последних прослушиваний присылает ядро в экран «История» (после записи и очистки).
 pub const HISTORY_LIMIT: u32 = 500;
 
@@ -420,6 +561,15 @@ struct Core {
     speed: f32,
     /// Кроссфейд, мс (`playback.crossfade_ms`).
     crossfade_ms: u32,
+    /// Продолжать треки с места остановки (`playback.resume`).
+    resume_playback: bool,
+    /// Когда последний раз записывали место остановки во время игры, мс.
+    resume_saved_at_ms: u64,
+    /// Активный трек доигран до конца: его место остановки уже забыто и больше не пишется.
+    resume_done: bool,
+    /// Вхождение, которое «Играть» продолжает с места остановки (активный трек, открываемый
+    /// кнопкой «Играть» после остановки или запуска программы). Любой другой запуск трека — с начала.
+    resume_entry: Option<QueueEntryId>,
     /// Выбранное устройство вывода (`playback.output_device`).
     output_device: Option<String>,
     sleep_timer: Option<SleepPlan>,
@@ -432,12 +582,18 @@ struct Core {
     error_reason: Option<ReasonCode>,
     minimized: bool,
     scan_cancel: Option<Arc<AtomicBool>>,
+    /// Номер текущего сканирования: события прежних (отменённых) сканирований не применяются.
+    scan_gen: u64,
     scan_totals: (u32, u32, u32, u32),
     /// Время начала прослушивания активного трека (для истории).
     /// Текущее прослушивание для истории (`record_history`).
     listen: Option<ListenSession>,
     /// Вхождение, подготовленное плеером (и множитель его ReplayGain).
     preloaded: Option<(QueueEntryId, f32)>,
+    /// Трек только что открыт: следующий готовим после события плеера «играет». `preload` ждёт
+    /// ответа движка (открыть файл, раскодировать начало) — на медленном диске это секунды,
+    /// и всё это время ядро не видело бы, что звук уже идёт.
+    preload_after_start: bool,
     /// `seq` трека, который ядро считает текущим: последний `open` или перешедший по `TrackChanged`.
     /// События плеера с другим `seq` устарели и отбрасываются.
     track_seq: Option<u64>,
@@ -466,12 +622,19 @@ struct Core {
     pending: Option<PendingPlay>,
     /// Воспроизведение, ждущее ссылки от источника (до `pending`).
     resolving: Option<Resolving>,
+    /// Кандидаты, у которых идёт запрос фоновой подкачки следующего трека (`spawn_resolve`).
+    prefetch_resolving: HashSet<CandidateId>,
     resolve_gen: u64,
     /// Поток, который по очереди спрашивает ссылки для явных загрузок (адаптер может отвечать
     /// минутами — ядро не ждёт). Создаётся при первой такой загрузке.
     bulk_resolver: Option<Sender<(CandidateId, ResolvePurpose, crate::remote_search::ResolveJob)>>,
     /// Кандидаты, отправленные в `bulk_resolver` и ещё не получившие ответ.
-    bulk_pending: HashSet<CandidateId>,
+    /// Значение — флаг отмены запроса.
+    bulk_pending: HashMap<CandidateId, Arc<AtomicBool>>,
+    /// Отмена запроса ссылки для `resolving` (своего, не подкачки).
+    play_cancel: Option<Arc<AtomicBool>>,
+    /// Загрузки по кнопке «Скачать», ждущие ссылку источника; значение — закрепить офлайн.
+    single_downloads: HashMap<CandidateId, bool>,
     /// Копии «только слушать», для которых сейчас ищется замена в других источниках.
     substituting: HashSet<CandidateId>,
     /// Пользователь нажал паузу, пока трек готовился: открыть его на паузе.
@@ -497,14 +660,35 @@ struct Core {
     scrobble: ScrobbleRuntime,
     /// Аккаунт ZeroDB (облако Supabase).
     account: AccountRuntime,
+    /// Устройства аккаунта в сети.
+    devices: DevicesRuntime,
+    /// Трек активного чужого устройства, найденный у себя.
+    elsewhere: devices::RemoteView,
+    /// Перенос музыки с другого устройства сюда или отсюда.
+    handoff: handoff::Handoffs,
+    /// Комната «Слушать вместе».
+    room: Option<rooms::Room>,
+    room_gen: u64,
+    /// Комнату открывают, а сессия ещё продлевается: код, ведущий ли, до каких пор ждать.
+    room_wait: Option<(String, bool, std::time::Instant)>,
     /// Синхронизация коллекции через аккаунт ZeroDB.
     sync: SyncRuntime,
     /// Поиск копий для записей «только метаданные», пришедших синхронизацией.
     copy_search: sync::CopySearch,
     /// Радио 2.0: сессия бесконечной очереди (service/radio.rs).
     radio: RadioState,
+    /// Память о реакциях на треки радио и волны (service/reactions.rs).
+    reactions: reactions::Reactions,
+    /// Радио песен YouTube Music: кеш ответов и предел запросов (service/song_radio.rs).
+    song_radios: Arc<song_radio::SongRadios>,
+    /// «Моя волна» (service/wave.rs).
+    wave: wave::WaveRuntime,
     /// «Главная» 2.0: состояние загрузки новых релизов (service/home.rs).
     home: home::HomeRuntime,
+    /// Миксы «Главной» (service/mixes.rs).
+    mixes: mixes::MixRuntime,
+    /// Каталог похожих исполнителей для миксов; `None` — Deezer.
+    mix_catalog: Option<Arc<dyn MixCatalog>>,
 }
 
 impl Core {
@@ -545,7 +729,7 @@ impl Core {
         );
         remote.set_sources(sources.active.iter().cloned().chain(adapters.active()).collect());
         remote.set_covers_dir(&covers_dir);
-        let queue = match db.load_queue() {
+        let mut queue = match db.load_queue() {
             Ok((items, active)) => Queue::restore(
                 items
                     .into_iter()
@@ -558,12 +742,15 @@ impl Core {
                 Queue::new()
             }
         };
+        if let Some(mode) = db.get_setting("playback.repeat").ok().flatten().and_then(|v| RepeatMode::from_setting(&v)) {
+            queue.set_repeat(mode);
+        }
         let volume = db
             .get_setting("playback.volume")
             .ok()
             .flatten()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.8f32);
+            .and_then(|v| v.parse::<f32>().ok())
+            .map_or(0.8f32, |v| sanitize_volume(v, 0.8));
         // Неизвестные или испорченные значения откатываются к умолчаниям.
         let setting = |key: &str| db.get_setting(key).ok().flatten();
         let replay_gain_mode = setting("playback.rg_mode")
@@ -574,13 +761,27 @@ impl Core {
         let ui_prefs = UiPrefs {
             theme: setting("ui.theme").and_then(|v| ThemeMode::from_setting(&v)).unwrap_or_default(),
             reduce_motion: setting("ui.reduce_motion").and_then(|v| parse_flag(&v)).unwrap_or(false),
+            quick_menus: setting("ui.quick_menus").and_then(|v| parse_flag(&v)).unwrap_or(false),
+            quick_select: setting("ui.quick_select").and_then(|v| parse_flag(&v)).unwrap_or(false),
+            quick_sheet: setting("ui.quick_sheet").and_then(|v| parse_flag(&v)).unwrap_or(true),
+            quick_dots: setting("ui.quick_dots").and_then(|v| parse_flag(&v)).unwrap_or(false),
             discord_presence: setting("ui.discord").and_then(|v| parse_flag(&v)).unwrap_or(true),
             check_updates: setting("ui.check_updates").and_then(|v| parse_flag(&v)).unwrap_or(true),
+            playlist_add_top: setting("ui.playlist_add_top").and_then(|v| parse_flag(&v)).unwrap_or(false),
         };
+        // Тексты, найденные до появления разметки по словам, один раз запрашиваются заново — каждый, когда
+        // его песня заиграет. Свои тексты не трогаем.
+        if setting(KV_LYRICS_WORDS).is_none() {
+            match db.lyrics_expire(SOURCE_MANUAL).and_then(|()| db.set_setting(KV_LYRICS_WORDS, "1")) {
+                Ok(()) => {}
+                Err(e) => log::warn!("тексты не отмечены для обновления: {e}"),
+            }
+        }
         let online_metadata = setting("metadata.online").and_then(|v| parse_flag(&v)).unwrap_or(true);
         let speed = setting("playback.speed").and_then(|v| v.parse::<f32>().ok()).map(sanitize_speed).unwrap_or(1.0);
         let crossfade_ms =
             setting("playback.crossfade_ms").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0).min(CROSSFADE_MAX_MS);
+        let resume_playback = setting("playback.resume").and_then(|v| parse_flag(&v)).unwrap_or(true);
         let output_device = setting("playback.output_device").filter(|v| !v.is_empty());
         let scrobble_tx = self_tx.clone();
         let scrobble = ScrobbleRuntime::new(
@@ -598,6 +799,14 @@ impl Core {
                 let _ = account_tx.send(Msg::Account(msg));
             }),
             covers_dir.ancestors().nth(2).unwrap_or(covers_dir.as_path()).to_path_buf(),
+        );
+        let devices_tx = self_tx.clone();
+        let devices = DevicesRuntime::new(
+            cloud::Config::from_env(),
+            account.device_id().to_owned(),
+            Arc::new(move |msg: DevicesMsg| {
+                let _ = devices_tx.send(Msg::Devices(msg));
+            }),
         );
         let sync_tx = self_tx.clone();
         let sync = SyncRuntime::new(
@@ -624,6 +833,10 @@ impl Core {
             volume,
             speed,
             crossfade_ms,
+            resume_playback,
+            resume_saved_at_ms: 0,
+            resume_done: false,
+            resume_entry: None,
             output_device,
             sleep_timer: None,
             sleep_fading: false,
@@ -635,9 +848,11 @@ impl Core {
             error_reason: None,
             minimized: false,
             scan_cancel: None,
+            scan_gen: 0,
             scan_totals: (0, 0, 0, 0),
             listen: None,
             preloaded: None,
+            preload_after_start: false,
             track_seq: None,
             pending_preloads: VecDeque::new(),
             online_metadata,
@@ -653,9 +868,12 @@ impl Core {
             downloads,
             pending: None,
             resolving: None,
+            prefetch_resolving: HashSet::new(),
             resolve_gen: 0,
             bulk_resolver: None,
-            bulk_pending: HashSet::new(),
+            bulk_pending: HashMap::new(),
+            play_cancel: None,
+            single_downloads: HashMap::new(),
             substituting: HashSet::new(),
             pending_paused: false,
             live: None,
@@ -669,10 +887,21 @@ impl Core {
             library: LibraryState::default(),
             scrobble,
             account,
+            devices,
+            elsewhere: Default::default(),
+            handoff: Default::default(),
+            room: None,
+            room_gen: 0,
+            room_wait: None,
             sync,
             copy_search: sync::CopySearch::default(),
             radio: RadioState::default(),
+            reactions: Default::default(),
+            song_radios: Arc::default(),
+            wave: wave::WaveRuntime::default(),
             home: home::HomeRuntime::default(),
+            mixes: mixes::MixRuntime::default(),
+            mix_catalog: options.mix_catalog,
         }
     }
 
@@ -691,7 +920,16 @@ impl Core {
         {
             log::warn!("устройство вывода не выбрано: {e}");
         }
+        self.drop_stale_previews();
+        self.restore_active_position();
+        self.reactions_restore();
+        self.wave_restore();
         self.send_full_snapshot();
+        // текст восстановленного трека (на паузе) — сразу, а не после «Играть»: после снимка,
+        // чтобы окно уже знало активную запись; строка выбирается по восстановленной позиции
+        if let Some(rid) = self.queue.active().map(|e| e.recording_id) {
+            self.on_track_started(rid);
+        }
         self.send_roots();
         let states = self.sources.state_event();
         self.emit(states);
@@ -709,8 +947,17 @@ impl Core {
             self.start_scan();
         }
         self.restart_background_pass();
+        let mut last_tick = Instant::now();
         loop {
-            let msg = match rx.recv_timeout(TRANSFER_EMIT_INTERVAL) {
+            // В простое (нечего рассылать о загрузках) тики реже: ядро не просыпается 4 раза в секунду зря.
+            let wait = if self.devices.in_hurry() || self.room_in_hurry() {
+                HURRY_INTERVAL
+            } else if self.downloads.has_unsent() {
+                TRANSFER_EMIT_INTERVAL
+            } else {
+                IDLE_TICK_INTERVAL
+            };
+            let msg = match rx.recv_timeout(wait) {
                 Ok(msg) => msg,
                 // Тишина: отдаём накопленные изменения загрузок (рассылка не чаще 4 Гц).
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -719,25 +966,60 @@ impl Core {
                     self.scrobble.flush();
                     self.account.tick();
                     self.sync_tick();
+                    self.devices_tick();
                     self.copy_tick();
+                    self.wave_tick();
+                    self.share_playback();
+                    self.room_tick();
+                    last_tick = Instant::now();
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
-            // Поток событий может не давать тайм-аута (идёт воспроизведение): проверяем и здесь.
-            self.library_tick();
-            self.scrobble.flush();
-            self.account.tick();
-            self.sync_tick();
+            // Поток событий может не давать тайм-аута (идёт воспроизведение): тикаем не чаще IDLE_TICK_INTERVAL.
+            if last_tick.elapsed() >= IDLE_TICK_INTERVAL {
+                self.library_tick();
+                self.scrobble.flush();
+                self.account.tick();
+                self.sync_tick();
+                self.devices_tick();
+                self.wave_tick();
+                last_tick = Instant::now();
+            }
+            // Долгая обработка держит и события плеера: «Подготовка…» и время трека отстают.
+            let handle_began = Instant::now();
+            let kind = msg.kind_tag();
             match msg {
-                Msg::Ui(UiCommand::Shutdown) => break,
-                Msg::Ui(cmd) => self.handle_ui(cmd),
+                Msg::Ui(UiCommand::Shutdown) => {
+                    self.save_track_resume();
+                    // Очередь комнаты не сохраняется: в базу должна вернуться своя.
+                    self.leave_room(None);
+                    break;
+                }
+                Msg::Ui(cmd) if self.room_takes(&cmd) => {}
+                // Кнопки плеера управляют тем устройством, на котором сейчас музыка.
+                Msg::Ui(cmd) => match self.remote_action(&cmd) {
+                    Some((id, action)) => self.send_remote(&id, action),
+                    None => self.handle_ui(cmd),
+                },
+                Msg::RemoteCover { url, key } => self.finish_remote_cover(url, key),
+                Msg::HandoffCopy(msg) => self.finish_handoff_copy(msg),
                 Msg::Player(e) => self.handle_player(e),
-                Msg::ScanBatch { root, tracks } => self.handle_scan_batch(&root, &tracks),
-                Msg::ScanRootDone { root, seen, scanned } => self.handle_scan_root_done(&root, &seen, scanned),
-                Msg::ScanFinished { failed_roots, broken } => {
-                    self.library.broken = broken;
-                    self.handle_scan_finished(failed_roots);
+                Msg::ScanBatch { epoch, root, tracks } => {
+                    if epoch == self.scan_gen {
+                        self.handle_scan_batch(&root, &tracks);
+                    }
+                }
+                Msg::ScanRootDone { epoch, root, seen, scanned } => {
+                    if epoch == self.scan_gen {
+                        self.handle_scan_root_done(&root, &seen, scanned);
+                    }
+                }
+                Msg::ScanFinished { epoch, failed_roots, broken } => {
+                    if epoch == self.scan_gen {
+                        self.library.broken = broken;
+                        self.handle_scan_finished(failed_roots);
+                    }
                 }
                 Msg::FsChanged => self.on_fs_changed(),
                 Msg::Enrich(result) => self.handle_enrich(result),
@@ -758,12 +1040,13 @@ impl Core {
                     self.emit_all(events);
                 }
                 Msg::Import(msg) => self.handle_import(msg),
-                Msg::Adapter(AdapterMsg::Playlist { adapter_id, service, result }) => {
-                    self.finish_adapter_import(adapter_id, service, result);
+                Msg::Adapter(AdapterMsg::Playlist { adapter_id, service, id_or_url, result }) => {
+                    self.finish_adapter_import(adapter_id, service, id_or_url, result);
                 }
                 Msg::Online(msg) => self.finish_online(msg),
                 Msg::Substitute(msg) => self.finish_substitute(msg),
                 Msg::Radio(msg) => self.finish_radio(msg),
+                Msg::Wave(msg) => self.finish_wave(msg),
                 Msg::Home(msg) => self.finish_home(msg),
                 Msg::Scrobble(msg) => {
                     let events = self.scrobble.on_msg(&self.db, msg);
@@ -775,20 +1058,31 @@ impl Core {
                         self.sync.stop();
                     }
                     self.sync_tick();
+                    self.devices_tick();
                     self.emit_account_state();
                 }
+                Msg::Devices(msg) => self.finish_devices(msg),
+                Msg::Room(msg) => self.finish_room(msg),
                 Msg::Sync(msg) => self.finish_sync(msg),
                 Msg::CopyFound(msg) => self.finish_copy(msg),
                 Msg::Adapter(msg) => {
                     let (events, changed) = self.adapters.on_msg(msg);
                     if changed {
                         self.push_sources();
+                        self.mixes_sources_changed();
+                        self.wave_sources_changed();
                     }
                     self.emit_all(events);
                 }
                 Msg::Resolved { purpose, candidate, result } => self.on_resolved(purpose, candidate, result),
             }
+            let took = handle_began.elapsed();
+            if took >= SLOW_HANDLE {
+                log::warn!("ядро занято {} мс: {kind}", took.as_millis());
+            }
             self.flush_transfers(false);
+            self.share_playback();
+            self.room_tick();
         }
         if let Some(c) = &self.scan_cancel {
             c.store(true, Ordering::Relaxed);
@@ -802,8 +1096,20 @@ impl Core {
     // ------------------------------------------------------------------ события
 
     fn emit(&self, e: CoreEvent) {
-        // В свёрнутом окне — только ошибки. При восстановлении UI попросит снимок.
-        if self.minimized && !matches!(e, CoreEvent::Error { .. }) {
+        // В свёрнутом окне — ошибки и то, что видно без окна: кнопки на миниатюре в панели задач,
+        // системный плеер Windows, Discord. Текст песни в снимок не входит, поэтому идёт сразу.
+        // Остальное UI получит снимком при восстановлении.
+        let outside = matches!(
+            e,
+            CoreEvent::Error { .. }
+                | CoreEvent::PlaybackUpdated(_)
+                | CoreEvent::QueueDelta { .. }
+                | CoreEvent::Devices(_)
+                | CoreEvent::Room(_)
+                | CoreEvent::Wave(_)
+                | CoreEvent::Library(LibraryEvent::Lyrics { .. })
+        );
+        if self.minimized && !outside {
             return;
         }
         (self.sink)(e);
@@ -870,17 +1176,59 @@ impl Core {
         }
         self.bump();
         self.emit(CoreEvent::PlaybackUpdated(self.snapshot()));
+        self.wave_changed();
     }
 
     fn queue_rows(&self) -> Vec<QueueRow> {
-        self.queue.entries().iter().map(|e| self.queue_row(e)).collect()
+        let entries: Vec<&QueueEntry> = self.queue.entries().iter().collect();
+        self.rows_for_entries(&entries)
     }
 
-    fn queue_row(&self, e: &QueueEntry) -> QueueRow {
-        let track = self.db.track_for_recording(e.recording_id).ok().flatten();
-        let meta = if track.is_none() { self.db.recording_meta(e.recording_id).ok().flatten() } else { None };
-        let candidate = self.entry_candidate(e);
-        let remote = candidate.is_some_and(|c| self.is_remote(c));
+    /// Строки очереди для набора вхождений одной пачкой запросов (треки, поля записей, кандидаты),
+    /// а не несколькими запросами на строку.
+    fn rows_for_entries(&self, entries: &[&QueueEntry]) -> Vec<QueueRow> {
+        let ids: Vec<RecordingId> = entries.iter().map(|e| e.recording_id).collect();
+        let tracks = self.db.tracks_for_recordings(&ids).unwrap_or_default();
+        let missing: Vec<RecordingId> = ids.iter().copied().filter(|id| !tracks.contains_key(id)).collect();
+        let metas = self.db.recording_metas(&missing).unwrap_or_default();
+        // Кандидат вхождения: явный, локальная копия записи, иначе первая сохранённая сетевая копия.
+        let candidates: Vec<Option<CandidateId>> = entries
+            .iter()
+            .map(|e| {
+                e.candidate_id
+                    .or_else(|| tracks.get(&e.recording_id).map(|t| t.candidate_id))
+                    .or_else(|| self.first_remote_candidate(e.recording_id))
+            })
+            .collect();
+        let known: Vec<CandidateId> = candidates.iter().flatten().copied().collect();
+        let rows = self.db.candidate_rows_by_ids(&known).unwrap_or_default();
+        entries
+            .iter()
+            .zip(candidates)
+            .map(|(e, c)| {
+                self.queue_row_with(
+                    e,
+                    tracks.get(&e.recording_id),
+                    metas.get(&e.recording_id),
+                    c,
+                    c.and_then(|c| rows.get(&c)),
+                )
+            })
+            .collect()
+    }
+
+    /// Собирает строку очереди из уже прочитанных `track` (локальный файл), `meta` (поля записи,
+    /// нужны только без локального файла) и строки кандидата `cand_row` (нет в БД — `None`).
+    fn queue_row_with(
+        &self,
+        e: &QueueEntry,
+        track: Option<&LibraryTrackRow>,
+        meta: Option<&RecordingMeta>,
+        candidate: Option<CandidateId>,
+        cand_row: Option<&storage::CandidateRow>,
+    ) -> QueueRow {
+        // Нет локальной копии кандидата (как `is_remote`): файл нужно загрузить или взять из кеша.
+        let remote = candidate.is_some() && cand_row.is_none_or(|r| r.local_path.is_none());
         let transfer = candidate.and_then(|c| self.downloads.row(c));
         let cached = remote && candidate.is_some_and(|c| self.downloads.is_cached(c));
         let (badge, reason_code, next_action) = match transfer {
@@ -891,7 +1239,7 @@ impl Core {
             _ if track.is_some() => (AvailabilityBadge::LocalReady, ReasonCode::Ok, NextAction::PlayCached),
             _ => (AvailabilityBadge::Unavailable, ReasonCode::MissingLocalFile, NextAction::LocateLocalFile),
         };
-        let (title, artist, duration_ms, cover_key) = match (&track, &meta) {
+        let (title, artist, duration_ms, cover_key) = match (track, meta) {
             (Some(t), _) => (t.title.clone(), t.artist.clone(), t.duration_ms, t.cover_key.clone()),
             (None, Some(m)) => (
                 m.title.clone(),
@@ -913,9 +1261,8 @@ impl Core {
             accent_rgb: 0,
             // Сетевая копия: имя источника («Jamendo», «Audius», название сервера Navidrome).
             provider_badge: if remote {
-                candidate
-                    .and_then(|c| self.db.candidate_row(c).ok().flatten())
-                    .map(|r| r.provider_name)
+                cand_row
+                    .map(|r| r.provider_name.clone())
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(|| tr("Удалённо"))
             } else {
@@ -941,11 +1288,15 @@ impl Core {
             ui_prefs: self.ui_prefs,
             online_metadata: self.online_metadata,
             crossfade_ms: self.crossfade_ms,
+            resume_playback: self.resume_playback,
             output_device: self.output_device.clone(),
         };
         self.emit(e);
         self.emit_saved_releases();
         self.emit_lyrics_prefs();
+        self.wave_emit();
+        self.emit_devices();
+        self.emit_room();
     }
 
     fn queue_reset(&mut self) {
@@ -954,6 +1305,7 @@ impl Core {
         self.emit(CoreEvent::QueueDelta { revision: rev, ops: vec![QueueDeltaOp::Reset(rows)] });
         self.persist_queue();
         self.refresh_preload();
+        self.wave_queue_changed();
     }
 
     /// Сохраняет настройку в `kv_settings`; ошибка записи не останавливает ядро.
@@ -964,6 +1316,10 @@ impl Core {
     }
 
     fn persist_queue(&mut self) {
+        // Очередь комнаты временная: своя остаётся в базе и вернётся даже после сбоя.
+        if self.room_guest().is_some() {
+            return;
+        }
         let items: Vec<_> =
             self.queue.entries().iter().map(|e| (e.entry_id, e.recording_id, e.candidate_id)).collect();
         if let Err(e) = self.db.save_queue(&items, self.queue.active_id()) {
@@ -988,6 +1344,8 @@ impl Core {
                     let Some((_, c)) = self.promote_candidate_now(c) else { return };
                     self.queue.set_candidate(entry_id, c);
                 }
+                self.wave_cancel_start();
+                self.wave_jump(entry_id);
                 self.play_entry(entry_id);
             }
             C::PlayRecording { recording_id, candidate_id, enqueue_mode }
@@ -1001,7 +1359,29 @@ impl Core {
                 };
                 self.queue_reset();
                 if enqueue_mode == EnqueueMode::PlayNow {
+                    self.wave_cancel_start();
                     self.play_entry(id);
+                }
+            }
+            C::EnqueueRecordings { recording_ids, mode } => {
+                // «Следующими» вставляем с конца: каждый встаёт сразу после текущего, порядок сохраняется.
+                let ordered: Vec<RecordingId> = match mode {
+                    EnqueueMode::AppendEnd => recording_ids,
+                    EnqueueMode::PlayNext | EnqueueMode::PlayNow => recording_ids.into_iter().rev().collect(),
+                };
+                let mut added = false;
+                for recording_id in ordered {
+                    let Some((recording_id, candidate_id)) = self.promote_for_queue(recording_id, None) else {
+                        continue;
+                    };
+                    match mode {
+                        EnqueueMode::AppendEnd => self.queue.append(recording_id, candidate_id),
+                        EnqueueMode::PlayNext | EnqueueMode::PlayNow => self.queue.insert_next(recording_id, candidate_id),
+                    };
+                    added = true;
+                }
+                if added {
+                    self.queue_reset();
                 }
             }
             C::Pause if self.status == PlaybackStatus::PreparingPending => {
@@ -1029,7 +1409,10 @@ impl Core {
                         self.error(trf("Не удалось продолжить: {}", &[&e]));
                     }
                 }
+                // Волну тем временем слушали на другом устройстве: «Играть» продолжает её, а не старую очередь.
+                Some(_) if self.status == PlaybackStatus::Stopped && self.wave_moved_on() => self.wave_start(),
                 Some(id) if self.status == PlaybackStatus::Stopped || self.status == PlaybackStatus::Error => {
+                    self.resume_entry = Some(id);
                     self.play_entry(id)
                 }
                 None => {
@@ -1042,9 +1425,11 @@ impl Core {
             C::Stop | C::CancelPendingPlay => {
                 self.abandon_pending();
                 self.live = None;
+                self.wave_halted();
                 // Движок мог уже переключиться на подготовленный трек: его запоздалый `TrackChanged`
                 // не должен продвинуть очередь и включить «Играет» после остановки.
                 self.pending_preloads.clear();
+                self.save_track_resume();
                 self.record_history();
                 let _ = self.player.stop();
                 self.preloaded = None;
@@ -1056,6 +1441,10 @@ impl Core {
             C::Seek { position_ms } if !self.live_seek_allowed(position_ms) => {
                 // Дальше скачанного декодер ждал бы сеть; в пределах скачанного перемотка разрешена.
                 self.error(tr("Эта часть трека ещё загружается"));
+            }
+            C::Seek { position_ms } if self.status == PlaybackStatus::Stopped && self.queue.active().is_some() => {
+                // Трек после запуска ещё не открыт: перемотка запоминается как место продолжения.
+                self.set_stopped_resume(position_ms);
             }
             C::Seek { position_ms } => {
                 if let Err(e) = self.player.seek(position_ms) {
@@ -1086,6 +1475,13 @@ impl Core {
                 self.preloaded = None;
                 self.refresh_preload();
             }
+            C::SetResumePlayback { enabled } => {
+                self.resume_playback = enabled;
+                self.save_setting("playback.resume", if enabled { "1" } else { "0" });
+                // Беспрерывный переход пересчитывается: треки с местом остановки теперь готовятся или нет.
+                self.preloaded = None;
+                self.refresh_preload();
+            }
             C::SetSleepTimer { timer } => {
                 self.cancel_sleep_timer();
                 self.sleep_timer = match timer {
@@ -1110,7 +1506,11 @@ impl Core {
                 }
                 self.send_output_devices();
             }
-            C::NextTrack => self.advance(false),
+            C::NextTrack => {
+                self.radio_leave(false);
+                self.wave_leave(false);
+                self.advance(false);
+            }
             C::PreviousTrack => {
                 // Как в большинстве плееров: после 3 с «Назад» возвращает к началу трека.
                 if self.current_position() > 3_000 || self.queue.previous_before_active().is_none() {
@@ -1120,7 +1520,7 @@ impl Core {
                 }
             }
             C::SetVolume { volume } => {
-                self.volume = volume.clamp(0.0, 1.0);
+                self.volume = sanitize_volume(volume, self.volume);
                 self.player.set_volume(self.volume);
                 // Меняют громкость при выключенном звуке — значит, хотят слышать.
                 if self.muted && self.volume > 0.0 {
@@ -1154,16 +1554,42 @@ impl Core {
                 self.save_setting("playback.eq", &self.equalizer.as_setting());
             }
             C::SetUiPrefs { prefs } => {
+                let prev = self.ui_prefs;
                 self.ui_prefs = prefs;
-                self.save_setting("ui.theme", prefs.theme.as_setting());
-                self.save_setting("ui.reduce_motion", if prefs.reduce_motion { "1" } else { "0" });
-                self.save_setting("ui.discord", if prefs.discord_presence { "1" } else { "0" });
-                self.save_setting("ui.check_updates", if prefs.check_updates { "1" } else { "0" });
+                if prefs.theme != prev.theme {
+                    self.save_setting("ui.theme", prefs.theme.as_setting());
+                }
+                if prefs.reduce_motion != prev.reduce_motion {
+                    self.save_setting("ui.reduce_motion", if prefs.reduce_motion { "1" } else { "0" });
+                }
+                if prefs.quick_menus != prev.quick_menus {
+                    self.save_setting("ui.quick_menus", if prefs.quick_menus { "1" } else { "0" });
+                }
+                if prefs.quick_select != prev.quick_select {
+                    self.save_setting("ui.quick_select", if prefs.quick_select { "1" } else { "0" });
+                }
+                if prefs.quick_sheet != prev.quick_sheet {
+                    self.save_setting("ui.quick_sheet", if prefs.quick_sheet { "1" } else { "0" });
+                }
+                if prefs.quick_dots != prev.quick_dots {
+                    self.save_setting("ui.quick_dots", if prefs.quick_dots { "1" } else { "0" });
+                }
+                if prefs.discord_presence != prev.discord_presence {
+                    self.save_setting("ui.discord", if prefs.discord_presence { "1" } else { "0" });
+                }
+                if prefs.check_updates != prev.check_updates {
+                    self.save_setting("ui.check_updates", if prefs.check_updates { "1" } else { "0" });
+                }
+                if prefs.playlist_add_top != prev.playlist_add_top {
+                    self.save_setting("ui.playlist_add_top", if prefs.playlist_add_top { "1" } else { "0" });
+                }
             }
             C::Scrobble(cmd) => {
                 let events = self.scrobble.handle(&self.db, cmd);
                 self.emit_all(events);
             }
+            C::Room(cmd) => self.handle_room(cmd),
+            C::MoveMusic { device } => self.move_music(&device),
             C::Account(AccountCommand::SyncNow) => {
                 self.sync.request_now();
                 self.sync_tick();
@@ -1174,10 +1600,12 @@ impl Core {
                 if self.account.user_id().is_none() {
                     self.sync.stop();
                 }
+                self.devices_tick();
                 self.emit_account_state();
             }
             C::SetRepeatMode { mode } => {
                 self.queue.set_repeat(mode);
+                self.save_setting("playback.repeat", mode.as_setting());
                 self.refresh_preload();
                 self.playback_changed();
             }
@@ -1187,7 +1615,9 @@ impl Core {
                 self.playback_changed();
             }
             C::RemoveQueueEntry { entry_id } => {
-                if self.pending.is_some_and(|p| p.entry_id == entry_id) {
+                if self.pending.is_some_and(|p| p.entry_id == entry_id)
+                    || self.resolving.is_some_and(|r| r.entry_id == entry_id)
+                {
                     self.abandon_pending();
                 }
                 if self.queue.active_id() == Some(entry_id) {
@@ -1215,6 +1645,7 @@ impl Core {
             C::ClearQueue { keep_active } => {
                 // Очередь заменили другим способом: сессия радио заканчивается, контекст плейлиста теряется.
                 self.radio_stop();
+                self.wave_stop();
                 self.playlists.context = None;
                 self.abandon_pending();
                 if !keep_active {
@@ -1229,6 +1660,10 @@ impl Core {
                 self.emit_all(events);
             }
             C::CancelSearch { request_id } => self.remote.cancel(request_id),
+            C::RetrySearchSource { request_id, provider_id } => {
+                let events = self.remote.retry_source(request_id, provider_id);
+                self.emit_all(events);
+            }
             C::GetRecordingDetails { recording_id } => {
                 let event = self.remote.recording_details(&self.db, recording_id);
                 self.emit(event);
@@ -1244,7 +1679,19 @@ impl Core {
             }
             C::Online(cmd) => self.handle_online(cmd),
             C::Adapters(cmd) => {
+                let preview = match &cmd {
+                    AdapterCommand::ImportPlaylist { adapter_id, service, id_or_url, title } => {
+                        self.open_adapter_preview(adapter_id, service, id_or_url, title)
+                    }
+                    _ => None,
+                };
                 let (events, changed) = self.adapters.handle(&self.db, cmd);
+                // адаптера нет — загрузка не началась: просмотр не нужен
+                if let Some(id) = preview
+                    && !events.iter().any(|e| matches!(e, CoreEvent::AdapterImport { state: AdapterImportState::Started, .. }))
+                {
+                    self.discard_preview(id);
+                }
                 if changed {
                     self.push_sources();
                 }
@@ -1272,7 +1719,13 @@ impl Core {
                 self.send_favorites();
                 self.send_history(HISTORY_LIMIT);
             }
-            C::StartCandidateDownload { candidate_id, pin_offline } => self.start_download(candidate_id, pin_offline),
+            C::StartCandidateDownload { candidate_id, pin_offline } => {
+                // Трек просят и отдельно: отмена «Скачать всё» его загрузку не тронет.
+                if let Some(d) = self.playlists.download.as_mut() {
+                    d.foreign.insert(candidate_id);
+                }
+                self.start_download(candidate_id, pin_offline)
+            }
             C::CancelTransfer { transfer_id } => {
                 if let Err(e) = self.downloads.cancel(transfer_id) {
                     self.error(trf("Загрузка не отменена: {}", &[&e]));
@@ -1294,6 +1747,7 @@ impl Core {
             }
             C::Library(cmd) => self.handle_library(cmd),
             C::Home(cmd) => self.handle_home(cmd),
+            C::Wave(cmd) => self.handle_wave(cmd),
             C::Playlist(cmd) => self.handle_playlist(cmd),
             C::Smart(cmd) => self.handle_smart(cmd),
             C::SetOnlineMetadata { enabled } => self.set_online_metadata(enabled),
@@ -1325,6 +1779,19 @@ impl Core {
     /// Держит предзагрузку плеера в соответствии с очередью: следующее вхождение, которое
     /// выбрал бы `advance(true)`, передаётся плееру с его ReplayGain. Без активного трека —
     /// предзагрузка снимается.
+    /// Отложенная после старта трека подготовка следующего (см. `preload_after_start`).
+    fn preload_after_started(&mut self) {
+        if std::mem::take(&mut self.preload_after_start) {
+            self.refresh_preload();
+        }
+    }
+
+    /// Где сейчас должен быть звук по последней известной позиции (без событий плеера).
+    fn expected_position_ms(&self) -> u64 {
+        let elapsed = self.now_ms().saturating_sub(self.position_at_ms) as f64;
+        self.position_ms.saturating_add((elapsed * f64::from(self.speed)) as u64)
+    }
+
     fn refresh_preload(&mut self) {
         let next = match self.status {
             PlaybackStatus::Stopped | PlaybackStatus::Error => None,
@@ -1489,9 +1956,14 @@ impl Core {
 
     /// Открывает и запускает трек вхождения: из файла или из ещё скачиваемого `.part`.
     fn start_track(&mut self, entry: QueueEntry, target: Option<OpenTarget>) {
+        // Место остановки уходящего трека — до того, как активным станет новый.
+        self.save_track_resume();
         self.record_history();
+        self.resume_done = false;
         self.live = None;
         let id = entry.entry_id;
+        // Неудача с `.part` ещё не конец: вызывающий дождётся файла целиком (`check_live`).
+        let growing = matches!(target, Some(OpenTarget::Live(..)));
         // Открытие нового трека сбрасывает предзагрузку в плеере.
         self.preloaded = None;
         self.queue.set_active(Some(id));
@@ -1500,6 +1972,23 @@ impl Core {
         self.position_at_ms = self.now_ms();
         // Длительность из метаданных записи, пока плеер не сообщит свою (по `.part` он может её не знать).
         self.duration_ms = self.db.recording_meta(entry.recording_id).ok().flatten().and_then(|m| m.duration_ms);
+        // Продолжить с места остановки: только трек, который «Играть» продолжает (`resume_entry`),
+        // и только из готового файла (в скачиваемом `.part` перемотка ограничена). Остальные запуски —
+        // с начала, а старое место этого трека забывается, чтобы не всплыть потом.
+        let may_resume = self.resume_entry.take() == Some(id);
+        let resume_at = match target {
+            // Музыка пришла с другого устройства: с того места, где она сейчас там.
+            Some(OpenTarget::File(_)) if self.handoff_entry() == Some(id) => self.handoff_position(),
+            // Комната: с того места, где трек сейчас у ведущего.
+            Some(OpenTarget::File(_)) if self.room_guest().is_some() => self.room_position(id),
+            Some(OpenTarget::File(_)) if may_resume => self.saved_resume(entry.recording_id),
+            _ => None,
+        };
+        if !may_resume
+            && let Err(e) = self.db.clear_resume_position(entry.recording_id)
+        {
+            log::warn!("место остановки не сброшено: {e}");
+        }
         let result = match target {
             None => Err(anyhow::anyhow!(tr("файл трека не найден"))),
             Some(target) => {
@@ -1514,6 +2003,12 @@ impl Core {
                     Ok(seq) => {
                         self.track_seq = Some(seq);
                         self.pending_preloads.clear();
+                        if let Some(pos) = resume_at {
+                            match self.player.seek(pos) {
+                                Ok(()) => self.position_ms = pos,
+                                Err(e) => log::debug!("продолжение с {pos} мс не удалось: {e}"),
+                            }
+                        }
                         self.player.play()
                     }
                     Err(e) => Err(e),
@@ -1532,14 +2027,24 @@ impl Core {
             Err(e) => {
                 self.status = PlaybackStatus::Error;
                 self.error_reason = Some(ReasonCode::MissingLocalFile);
-                self.error(trf("Не удалось воспроизвести: {}", &[&e]));
+                let message = trf("Не удалось воспроизвести: {}", &[&e]);
+                if growing { self.error(message) } else { self.entry_error(id, message) }
             }
         }
         self.persist_queue();
         self.playback_changed();
-        self.refresh_preload();
-        // Радио: когда впереди мало треков, дополнить очередь.
+        if self.status == PlaybackStatus::PreparingPending {
+            self.preload_after_start = true;
+        } else {
+            self.refresh_preload();
+        }
+        // Радио и волна: когда впереди мало треков, дополнить очередь.
         self.radio_refill_check();
+        if self.status != PlaybackStatus::Error {
+            self.wave_track_started();
+        } else if !growing {
+            self.wave_skip_failed(id, false);
+        }
     }
 
     fn advance(&mut self, auto: bool) {
@@ -1549,6 +2054,7 @@ impl Core {
                 if auto {
                     self.finish_playlist_context();
                 }
+                self.save_track_resume();
                 self.record_history();
                 let _ = self.player.stop();
                 self.preloaded = None;
@@ -1557,12 +2063,87 @@ impl Core {
                 self.position_ms = 0;
                 self.position_at_ms = self.now_ms();
                 self.playback_changed();
+                self.wave_ran_out();
             }
         }
     }
 
     fn record_history(&mut self) {
         self.record_history_ended(false);
+    }
+
+    /// Запоминает место остановки активного трека (или забывает, если трек только начат
+    /// или почти дослушан). Работает, только пока трек открыт в плеере.
+    fn save_track_resume(&mut self) {
+        if !self.resume_playback || self.resume_done || self.track_seq.is_none() {
+            return;
+        }
+        if !matches!(self.status, PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::PreparingPending) {
+            return;
+        }
+        let Some(rid) = self.queue.active().map(|e| e.recording_id) else { return };
+        let pos = self.current_position();
+        let near_end = self.duration_ms.is_some_and(|d| pos.saturating_add(RESUME_TAIL_MS) >= d);
+        let result = if pos < RESUME_MIN_MS || near_end {
+            self.db.clear_resume_position(rid)
+        } else {
+            self.db.set_resume_position(rid, pos)
+        };
+        if let Err(e) = result {
+            log::warn!("место остановки не сохранено: {e}");
+        }
+        self.resume_saved_at_ms = self.now_ms();
+    }
+
+    /// Активный трек доигран до конца: место остановки забывается.
+    fn clear_resume_active(&mut self) {
+        self.resume_done = true;
+        if let Some(rid) = self.queue.active().map(|e| e.recording_id)
+            && let Err(e) = self.db.clear_resume_position(rid)
+        {
+            log::warn!("место остановки не сброшено: {e}");
+        }
+    }
+
+    /// Сразу после запуска: активный трек из очереди на паузе — его длительность и запомненная
+    /// позиция попадают в первый снимок, чтобы полоска времени показывалась без «Играть».
+    /// Играть трек не начинаем; «Играть» открывает его с этого места (`start_track`).
+    fn restore_active_position(&mut self) {
+        let Some(rid) = self.queue.active().map(|e| e.recording_id) else { return };
+        self.duration_ms = self.db.recording_meta(rid).ok().flatten().and_then(|m| m.duration_ms);
+        if let Some(pos) = self.saved_resume(rid) {
+            self.position_ms = pos;
+            self.position_at_ms = self.now_ms();
+        }
+    }
+
+    /// Перемотка при остановке (трек открыт в очереди, но не играет): позиция показывается и,
+    /// если продолжение включено, запоминается как место продолжения (как в `save_track_resume`).
+    fn set_stopped_resume(&mut self, position_ms: u64) {
+        self.position_ms = position_ms;
+        self.position_at_ms = self.now_ms();
+        if self.resume_playback
+            && let Some(rid) = self.queue.active().map(|e| e.recording_id)
+        {
+            let near_end = self.duration_ms.is_some_and(|d| position_ms.saturating_add(RESUME_TAIL_MS) >= d);
+            let result = if position_ms < RESUME_MIN_MS || near_end {
+                self.db.clear_resume_position(rid)
+            } else {
+                self.db.set_resume_position(rid, position_ms)
+            };
+            if let Err(e) = result {
+                log::warn!("место остановки не сохранено: {e}");
+            }
+        }
+        self.playback_changed();
+    }
+
+    /// Запомненное место остановки записи, если продолжение включено.
+    fn saved_resume(&self, rid: RecordingId) -> Option<u64> {
+        if !self.resume_playback {
+            return None;
+        }
+        self.db.resume_position(rid).ok().flatten()
     }
 
     /// Записывает текущее прослушивание в историю, если трек слушали достаточно (см. `ListenSession`).
@@ -1583,7 +2164,7 @@ impl Core {
         if !session.counts(duration, reached_end) {
             return;
         }
-        let completed = reached_end || duration.is_some_and(|d| session.listened_ms as u64 * 10 >= d * 9);
+        let completed = reached_end || duration.is_some_and(|d| listened_most_of(session.listened_ms, d));
         match self.db.append_history_full(
             session.recording_id,
             session.candidate_id,
@@ -1650,13 +2231,15 @@ impl Core {
         entry
             .candidate_id
             .or_else(|| self.db.track_for_recording(entry.recording_id).ok().flatten().map(|t| t.candidate_id))
-            // Сетевая запись (например, из избранного) без выбранной копии: первая сохранённая копия.
-            .or_else(|| {
-                self.db
-                    .candidate_rows_for_recording(entry.recording_id)
-                    .ok()
-                    .and_then(|rows| rows.into_iter().find(|r| r.provider_key != "local").map(|r| r.candidate_id))
-            })
+            .or_else(|| self.first_remote_candidate(entry.recording_id))
+    }
+
+    /// Сетевая запись (например, из избранного) без выбранной копии: первая сохранённая копия.
+    fn first_remote_candidate(&self, recording: RecordingId) -> Option<CandidateId> {
+        self.db
+            .candidate_rows_for_recording(recording)
+            .ok()
+            .and_then(|rows| rows.into_iter().find(|r| r.provider_key != "local").map(|r| r.candidate_id))
     }
 
     /// Нет локальной копии кандидата: файл нужно загрузить или взять из кеша.
@@ -1754,12 +2337,16 @@ impl Core {
     /// Строки очереди с кандидатами из набора и ожидающее вхождение: обновляются вместе с загрузками.
     fn emit_rows_for(&mut self, candidates: &[CandidateId]) {
         let pending_entry = self.pending.map(|p| p.entry_id);
-        let ops: Vec<QueueDeltaOp> = self
+        let entries: Vec<&QueueEntry> = self
             .queue
             .entries()
             .iter()
             .filter(|e| Some(e.entry_id) == pending_entry || e.candidate_id.is_some_and(|c| candidates.contains(&c)))
-            .map(|e| QueueDeltaOp::UpdateRow { entry_id: e.entry_id, row: self.queue_row(e) })
+            .collect();
+        let ops: Vec<QueueDeltaOp> = self
+            .rows_for_entries(&entries)
+            .into_iter()
+            .map(|row| QueueDeltaOp::UpdateRow { entry_id: row.entry_id, row })
             .collect();
         if ops.is_empty() {
             return;
@@ -1787,10 +2374,28 @@ impl Core {
                 return;
             }
         };
-        let started = self
-            .fetch_spec(candidate, true)
-            .and_then(|spec| self.downloads.enqueue(candidate, recording, spec, pin_offline));
-        match started {
+        // Адаптер отвечает десятки секунд (сам качает файл): ссылку спрашивает фоновый поток, иначе
+        // на это время вставало всё ядро — пауза, перемотка, очередь. Подмена из тестов отвечает сразу.
+        if self.downloads.resolver().is_none() {
+            if let Some(pin) = self.single_downloads.get_mut(&candidate) {
+                *pin |= pin_offline;
+                return;
+            }
+            match self.spawn_resolve_for(candidate, ResolvePurpose::Single { recording_id: recording }, true) {
+                Ok(_) => {
+                    self.single_downloads.insert(candidate, pin_offline);
+                }
+                Err(e) => self.error(trf("Загрузка не запущена: {}", &[&e])),
+            }
+            return;
+        }
+        let spec = self.fetch_spec(candidate, true);
+        self.enqueue_single(candidate, recording, spec, pin_offline);
+    }
+
+    /// Ссылка для загрузки одного трека получена (или нет): ставит загрузку либо показывает ошибку.
+    fn enqueue_single(&mut self, candidate: CandidateId, recording: RecordingId, spec: anyhow::Result<FetchSpec>, pin_offline: bool) {
+        match spec.and_then(|spec| self.downloads.enqueue(candidate, recording, spec, pin_offline)) {
             Ok(id) => self.downloads.mark_explicit(id),
             Err(e) => self.error(trf("Загрузка не запущена: {}", &[&e])),
         }
@@ -1833,16 +2438,28 @@ impl Core {
         if self.downloads.resolver().is_none() {
             self.resolve_gen += 1;
             let generation = self.resolve_gen;
+            // Этот трек уже запрашивается фоновой подкачкой: второй запрос не шлём, ждём её ответа.
+            if self.prefetch_resolving.contains(&candidate) {
+                self.resolving =
+                    Some(Resolving { entry_id: entry.entry_id, candidate, generation, prev_status, via_prefetch: true });
+                self.clear_preloaded();
+                self.status = PlaybackStatus::PreparingPending;
+                self.error_reason = None;
+                self.playback_changed();
+                return;
+            }
             let purpose = ResolvePurpose::Play { entry_id: entry.entry_id, generation, prev_status };
             match self.spawn_resolve(candidate, purpose) {
-                Ok(()) => {
-                    self.resolving = Some(Resolving { entry_id: entry.entry_id, candidate, generation });
+                Ok(cancel) => {
+                    self.play_cancel = Some(cancel);
+                    self.resolving =
+                        Some(Resolving { entry_id: entry.entry_id, candidate, generation, prev_status, via_prefetch: false });
                     self.clear_preloaded();
                     self.status = PlaybackStatus::PreparingPending;
                     self.error_reason = None;
                     self.playback_changed();
                 }
-                Err(e) => self.fail_playback(ReasonCode::MetadataOnlyNoAudio, trf("Трек не загружается: {}", &[&e])),
+                Err(e) => self.fail_playback(entry.entry_id, ReasonCode::MetadataOnlyNoAudio, trf("Трек не загружается: {}", &[&e])),
             }
             return;
         }
@@ -1872,7 +2489,7 @@ impl Core {
                 // Файл мог быть готов уже сейчас (гонка с событием).
                 self.check_pending();
             }
-            Err(e) => self.fail_playback(ReasonCode::MetadataOnlyNoAudio, trf("Трек не загружается: {}", &[&e])),
+            Err(e) => self.fail_playback(entry.entry_id, ReasonCode::MetadataOnlyNoAudio, trf("Трек не загружается: {}", &[&e])),
         }
     }
 
@@ -1883,6 +2500,13 @@ impl Core {
         if !self.player.supports_live() || self.live_refused == Some(p.transfer_id) {
             return;
         }
+        // Перенос с середины трека ждёт файл целиком: в скачиваемом перемотать вперёд нельзя, а музыка пока играет там.
+        if self.handoff_entry() == Some(p.entry_id) && self.handoff_position().is_some() {
+            return;
+        }
+        if self.room_position(p.entry_id).is_some_and(|ms| ms > rooms::LIVE_JOIN_MS) {
+            return;
+        }
         let Some((path, feed)) = self.downloads.live(p.transfer_id) else { return };
         let snap = feed.snapshot();
         if snap.failed || (snap.written < LIVE_START_BYTES && !snap.done) {
@@ -1891,16 +2515,17 @@ impl Core {
         let Some(entry) = self.queue.get(p.entry_id).cloned() else { return };
         self.pending = None;
         self.start_track(entry, Some(OpenTarget::Live(path, Arc::clone(&feed))));
-        self.apply_pending_pause();
         if self.status == PlaybackStatus::Error {
             // `.part` не открылся: возвращаемся к ожиданию полной загрузки.
             log::warn!("воспроизведение по мере загрузки не началось, ждём файл целиком");
             self.live_refused = Some(p.transfer_id);
-            self.pending = Some(PendingPlay { prev_status: PlaybackStatus::Stopped, ..p });
+            self.pending = Some(p);
             self.status = PlaybackStatus::PreparingPending;
             self.error_reason = None;
             self.playback_changed();
         } else {
+            // Только после удачного открытия: иначе нажатая при ожидании пауза терялась бы и полный файл начинал играть.
+            self.apply_pending_pause();
             self.live = Some(LivePlay { transfer_id: p.transfer_id, feed });
         }
         self.emit_rows_for(&[p.candidate_id]);
@@ -1925,10 +2550,11 @@ impl Core {
             TransferPhase::Failed => {
                 self.pending = None;
                 self.emit_rows_for(&[p.candidate_id]);
-                self.fail_playback(item.reason_code, trf("Не удалось загрузить трек: {}", &[&format!("{:?}", item.reason_code)]));
+                self.fail_playback(p.entry_id, item.reason_code, trf("Не удалось загрузить трек: {}", &[&format!("{:?}", item.reason_code)]));
             }
             TransferPhase::Cancelled => {
                 self.pending = None;
+                self.pending_paused = false;
                 self.emit_rows_for(&[p.candidate_id]);
                 self.status = p.prev_status;
                 self.playback_changed();
@@ -1939,11 +2565,18 @@ impl Core {
 
     /// Отказ от ожидания: загрузка отменяется, если её не запрашивали явно, статус возвращается.
     fn abandon_pending(&mut self) {
-        if self.resolving.take().is_some() {
+        if let Some(r) = self.resolving.take() {
             self.resolve_gen += 1;
+            // Свой запрос прерываем; чужую подкачку (`via_prefetch`) — нет: её файл ещё пригодится.
+            if !r.via_prefetch
+                && let Some(cancel) = self.play_cancel.take()
+            {
+                cancel.store(true, Ordering::SeqCst);
+            }
             self.pending_paused = false;
             if self.status == PlaybackStatus::PreparingPending && self.pending.is_none() {
-                self.status = PlaybackStatus::Stopped;
+                // Прежний статус: трек, который играл до выбора отменённого, продолжает играть.
+                self.status = r.prev_status;
                 self.playback_changed();
             }
         }
@@ -1957,15 +2590,20 @@ impl Core {
     }
 
     /// Ошибка воспроизведения: плеер останавливается, статус Error с причиной.
-    fn fail_playback(&mut self, reason: ReasonCode, message: String) {
+    fn fail_playback(&mut self, entry: QueueEntryId, reason: ReasonCode, message: String) {
+        // Как при «Стоп»: место прежнего трека запоминается, ожидание паузы и растущий файл забываются.
+        self.save_track_resume();
+        self.live = None;
+        let paused = std::mem::take(&mut self.pending_paused);
         self.record_history();
         let _ = self.player.stop();
         self.preloaded = None;
         self.pending_preloads.clear();
         self.status = PlaybackStatus::Error;
         self.error_reason = Some(reason);
-        self.error(message);
+        self.entry_error(entry, message);
         self.playback_changed();
+        self.wave_skip_failed(entry, paused);
     }
 
     fn prefetch_remote(&mut self, entry: &QueueEntry) {
@@ -1974,8 +2612,15 @@ impl Core {
             return;
         }
         if self.downloads.resolver().is_none() {
-            if let Err(e) = self.spawn_resolve(c, ResolvePurpose::Prefetch { recording_id: entry.recording_id }) {
-                log::warn!("фоновая загрузка следующего трека не поставлена: {e}");
+            // Этот же трек уже запрашивается для воспроизведения: второй запрос не нужен.
+            if self.resolving.is_some_and(|r| r.candidate == c) {
+                return;
+            }
+            match self.spawn_resolve(c, ResolvePurpose::Prefetch { recording_id: entry.recording_id }) {
+                Ok(_) => {
+                    self.prefetch_resolving.insert(c);
+                }
+                Err(e) => log::warn!("фоновая загрузка следующего трека не поставлена: {e}"),
             }
             return;
         }
@@ -2007,13 +2652,18 @@ impl Core {
         }
     }
 
-    /// Плейлист сервиса получен: треки сохраняются как сетевые записи, создаётся плейлист ZeroDB.
+    /// Плейлист сервиса получен: треки сохраняются как сетевые записи и встают в просмотр, открытый
+    /// при запросе (`open_adapter_preview`). Просмотр уже закрыли — ответ не нужен.
     fn finish_adapter_import(
         &mut self,
         adapter_id: String,
         service: String,
+        id_or_url: String,
         result: Result<adapter_host::PlaylistDump, String>,
     ) {
+        let Some(playlist_id) = self.take_adapter_load(&adapter_id, &service, &id_or_url) else { return };
+        // Ответ получен: запись о запросе больше не нужна.
+        self.adapters.cancel_playlist(&adapter_id, &service, &id_or_url);
         let title_svc = self.adapters.service_title(&adapter_id, &service);
         let state = match result {
             Err(message) => AdapterImportState::Failed { message },
@@ -2040,23 +2690,22 @@ impl Core {
                         Err(e) => log::warn!("трек импорта не сохранён: {e}"),
                     }
                 }
-                // Обложки треков из выдачи сервиса (у SoundCloud без обложки — аватар автора).
-                if !covers.is_empty() {
-                    let pid = core_model::adapter_provider_id(&adapter_id, &service);
-                    self.remote.fetch_saved_covers(&pid, &title_svc, covers);
-                    self.apply_promoted_covers();
-                }
                 let name = if dump.title.trim().is_empty() { format!("Из {title_svc}") } else { dump.title.trim().to_owned() };
-                match self.db.create_playlist(&name, PlaylistKind::Imported, None) {
-                    Ok(id) => match self.db.add_playlist_items(id, &items) {
-                        Ok(_) => {
-                            self.emit(CoreEvent::Playlist(PlaylistEvent::Created { playlist_id: id }));
-                            self.send_playlists();
-                            AdapterImportState::Done { playlist_id: id, title: name, count: items.len() as u32 }
+                if let Err(e) = self.db.rename_playlist(playlist_id, &name) {
+                    log::warn!("название просмотра не обновлено: {e}");
+                }
+                match self.db.add_playlist_items(playlist_id, &items) {
+                    Ok(_) => {
+                        // Обложки треков из выдачи сервиса (у SoundCloud без обложки — аватар автора).
+                        if !covers.is_empty() {
+                            let pid = core_model::adapter_provider_id(&adapter_id, &service);
+                            self.remote.fetch_saved_covers(&pid, &title_svc, covers);
+                            self.apply_promoted_covers();
                         }
-                        Err(e) => AdapterImportState::Failed { message: trf("Треки не добавлены: {}", &[&e]) },
-                    },
-                    Err(e) => AdapterImportState::Failed { message: trf("Плейлист не создан: {}", &[&e]) },
+                        self.playlist_changed(playlist_id);
+                        AdapterImportState::Done { playlist_id, title: name, count: items.len() as u32 }
+                    }
+                    Err(e) => AdapterImportState::Failed { message: trf("Треки не добавлены: {}", &[&e]) },
                 }
             }
         };
@@ -2064,20 +2713,26 @@ impl Core {
     }
 
     /// Запрос ссылки у источника в отдельном потоке; ответ придёт как `Msg::Resolved`.
-    fn spawn_resolve(&self, candidate: CandidateId, purpose: ResolvePurpose) -> anyhow::Result<()> {
-        let job = self.remote.resolve_job(&self.db, candidate, false)?;
+    /// Возвращает флаг отмены запроса.
+    fn spawn_resolve(&self, candidate: CandidateId, purpose: ResolvePurpose) -> anyhow::Result<Arc<AtomicBool>> {
+        self.spawn_resolve_for(candidate, purpose, false)
+    }
+
+    fn spawn_resolve_for(&self, candidate: CandidateId, purpose: ResolvePurpose, for_download: bool) -> anyhow::Result<Arc<AtomicBool>> {
+        let job = self.remote.resolve_job(&self.db, candidate, for_download)?;
+        let cancel = job.cancel_flag();
         let tx = self.self_tx.clone();
         thread::Builder::new().name("source-resolve".into()).spawn(move || {
             let result = job.run().map(|(spec, _)| FetchSpec::from(spec)).map_err(|e| e.to_string());
             let _ = tx.send(Msg::Resolved { purpose, candidate, result });
         })?;
-        Ok(())
+        Ok(cancel)
     }
 
     /// Ставит явную загрузку с закреплением офлайн, не останавливая ядро: ссылку у источника
     /// спрашивает фоновый поток, по одной за раз. Возвращает `false`, если загрузку не поставить.
     fn queue_pinned_download(&mut self, candidate: CandidateId, recording_id: RecordingId) -> bool {
-        if self.bulk_pending.contains(&candidate) {
+        if self.bulk_pending.contains_key(&candidate) {
             return true;
         }
         if self.download_forbidden(candidate) {
@@ -2106,7 +2761,13 @@ impl Core {
                     loop {
                         let next = rx.lock().ok().and_then(|r| r.recv().ok());
                         let Some((candidate, purpose, job)) = next else { break };
+                        let cancel = job.cancel_flag();
                         let result = job.run().map(|(spec, _)| FetchSpec::from(spec)).map_err(|e| e.to_string());
+                        // Отменённый запрос молчит: «Скачать всё» могли нажать снова, и его ответ
+                        // засчитался бы новому запросу того же трека как ошибка.
+                        if cancel.load(Ordering::SeqCst) {
+                            continue;
+                        }
                         if core_tx.send(Msg::Resolved { purpose, candidate, result }).is_err() {
                             break;
                         }
@@ -2121,12 +2782,13 @@ impl Core {
             }
             self.bulk_resolver = Some(tx);
         }
+        let cancel = job.cancel_flag();
         let sent = self
             .bulk_resolver
             .as_ref()
             .is_some_and(|tx| tx.send((candidate, ResolvePurpose::Download { recording_id }, job)).is_ok());
         if sent {
-            self.bulk_pending.insert(candidate);
+            self.bulk_pending.insert(candidate, cancel);
         }
         sent
     }
@@ -2154,6 +2816,36 @@ impl Core {
                     self.playlist_download_progress(&[candidate], &[]);
                 }
                 self.emit_cache_stats();
+            }
+            ResolvePurpose::Single { recording_id } => {
+                let pin = self.single_downloads.remove(&candidate).unwrap_or(false);
+                self.enqueue_single(candidate, recording_id, result.map_err(|e| anyhow::anyhow!(e)), pin);
+                self.emit_cache_stats();
+            }
+            ResolvePurpose::Prefetch { .. }
+                if self.prefetch_resolving.remove(&candidate)
+                    && let Some(r) = self.resolving.filter(|r| r.candidate == candidate && r.via_prefetch) =>
+            {
+                // Воспроизведение ждало эту подкачку: её ответ — ответ для воспроизведения; заново спрашиваем источник только после временного сбоя сети.
+                let purpose = ResolvePurpose::Play { entry_id: r.entry_id, generation: r.generation, prev_status: r.prev_status };
+                if result.as_ref().map_or_else(|e| !transient_resolve_error(e), |_| true) {
+                    self.on_resolved(purpose, candidate, result);
+                    return;
+                }
+                // Подкачка сорвалась: спрашиваем источник уже для воспроизведения.
+                if let Some(e) = result.err() {
+                    log::warn!("фоновая подкачка не удалась, запрашиваем трек заново: {e}");
+                }
+                match self.spawn_resolve(candidate, purpose) {
+                    Ok(cancel) => {
+                        self.play_cancel = Some(cancel);
+                        self.resolving = Some(Resolving { via_prefetch: false, ..r });
+                    }
+                    Err(e) => {
+                        self.resolving = None;
+                        self.fail_playback(r.entry_id, ReasonCode::MetadataOnlyNoAudio, trf("Трек не загружается: {}", &[&e]));
+                    }
+                }
             }
             ResolvePurpose::Prefetch { recording_id } => match result {
                 Ok(spec) => {
@@ -2228,29 +2920,80 @@ impl Core {
                 if duration_ms.is_some() {
                     self.duration_ms = duration_ms;
                 }
+                self.wave_sounds();
                 self.playback_changed();
+                self.preload_after_started();
+            }
+            // Прежний трек замолчал, пока готовится следующий: на экране остаётся «Подготовка…», а если
+            // ожидание отменят, прежний трек окажется на паузе.
+            PlayerEvent::Paused { position_ms, no_device: false, .. }
+                if self.status == PlaybackStatus::PreparingPending && (self.pending.is_some() || self.resolving.is_some()) =>
+            {
+                self.position_ms = position_ms;
+                self.position_at_ms = self.now_ms();
+                if let Some(p) = self.pending.as_mut() {
+                    p.prev_status = PlaybackStatus::Paused;
+                }
+                if let Some(r) = self.resolving.as_mut() {
+                    r.prev_status = PlaybackStatus::Paused;
+                }
             }
             PlayerEvent::Paused { position_ms, no_device, .. } => {
                 self.status = PlaybackStatus::Paused;
                 self.position_ms = position_ms;
                 self.position_at_ms = self.now_ms();
+                self.save_track_resume();
                 if no_device {
                     self.error(tr("Устройство вывода звука отключено. Подключите его и нажмите «Играть»."));
                 }
                 self.playback_changed();
+                self.preload_after_started();
             }
             PlayerEvent::Position { position_ms, duration_ms, .. } => {
                 // UI интерполирует позицию сам; здесь только уточняем базу без события.
+                // Но если интерфейс ушёл от звука больше чем на секунду (событие «играет» пришло
+                // с опозданием), шлём позицию сразу, а не при следующей паузе.
+                let drifted = self.status == PlaybackStatus::Playing
+                    && self.expected_position_ms().abs_diff(position_ms) > POSITION_RESYNC_MS;
+                // Позиция после перемотки (продолжение с места остановки) приходит ещё до старта:
+                // звук идёт, только если позиция ушла вперёд.
+                let advanced = position_ms > self.position_ms;
                 self.position_ms = position_ms;
                 self.position_at_ms = self.now_ms();
+                if drifted {
+                    log::warn!("время трека в интерфейсе отстало от звука: исправлено");
+                    self.playback_changed();
+                }
+                // Позиция открытого трека идёт — значит, звук уже играет. Если событие «играет»
+                // потерялось, статус застревал на «готовится», и внизу висело «Подготовка…».
+                if advanced
+                    && self.status == PlaybackStatus::PreparingPending
+                    && self.pending.is_none()
+                    && self.resolving.is_none()
+                {
+                    log::warn!("плеер играет без события «играет»: статус исправлен по позиции");
+                    self.status = PlaybackStatus::Playing;
+                    if duration_ms.is_some() {
+                        self.duration_ms = duration_ms;
+                    }
+                    self.playback_changed();
+                }
                 if duration_ms.is_some() && self.duration_ms != duration_ms {
                     self.duration_ms = duration_ms;
                     self.playback_changed();
+                }
+                self.preload_after_started();
+                // Место остановки — раз в несколько секунд, чтобы пережить и аварийное закрытие.
+                if self.now_ms().saturating_sub(self.resume_saved_at_ms) >= RESUME_SAVE_EVERY_MS {
+                    self.save_track_resume();
                 }
                 self.sleep_tick();
             }
             PlayerEvent::EndOfTrack { .. } if self.sleep_timer == Some(SleepPlan::EndOfTrack) => {
                 // Таймер сна «после трека»: дальше не играем.
+                self.radio_leave(true);
+                self.wave_leave(true);
+                self.clear_resume_active();
                 self.record_history_ended(true);
                 self.cancel_sleep_timer();
                 let _ = self.player.stop();
@@ -2262,6 +3005,9 @@ impl Core {
                 self.playback_changed();
             }
             PlayerEvent::EndOfTrack { .. } => {
+                self.radio_leave(true);
+                self.wave_leave(true);
+                self.clear_resume_active();
                 self.record_history_ended(true);
                 self.advance(true)
             }
@@ -2279,9 +3025,25 @@ impl Core {
                 if self.preloaded.as_ref().map(|(pid, _)| *pid) == Some(id) {
                     self.preloaded = None;
                 }
+                self.radio_leave(true);
+                self.wave_leave(true);
+                self.wave_sounds();
+                // Прежний трек доигран до конца: его место остановки больше не нужно.
+                self.clear_resume_active();
                 self.record_history_ended(true);
                 self.queue.set_active(Some(id));
+                // Как в `start_track`: прежний живой (скачиваемый) трек уже не активен, плейлист запоминает трек.
+                self.live = None;
+                self.note_playlist_track(id);
+                self.resume_done = false;
+                self.resume_entry = None;
                 let entry = self.queue.get(id).cloned();
+                // Новый трек начался с начала: его старое место остановки забывается.
+                if let Some(rid) = entry.as_ref().map(|e| e.recording_id)
+                    && let Err(e) = self.db.clear_resume_position(rid)
+                {
+                    log::warn!("место остановки не сброшено: {e}");
+                }
                 self.listen = entry.map(|e| ListenSession::new(e.recording_id, self.entry_candidate(&e)));
                 // Пауза, нажатая у самой границы, остаётся паузой: переход только меняет трек.
                 if self.status != PlaybackStatus::Paused {
@@ -2296,13 +3058,26 @@ impl Core {
                 self.refresh_preload();
                 if let Some(rid) = self.queue.get(id).map(|e| e.recording_id) {
                     self.on_track_started(rid);
+                    self.scrobble.now_playing(&self.db, rid);
                 }
+                // Радио и волна: как в `start_track`, дополнить очередь, когда впереди мало треков.
+                self.radio_refill_check();
+                self.wave_track_started();
             }
             PlayerEvent::Error { message, .. } => {
                 self.status = PlaybackStatus::Error;
                 self.error_reason = Some(ReasonCode::CorruptedAudio);
-                self.error(trf("Ошибка воспроизведения: {}", &[&message]));
+                let message = trf("Ошибка воспроизведения: {}", &[&message]);
+                // Готовится уже другой трек — его очередь и решит.
+                let failed = self.queue.active_id().filter(|_| self.pending.is_none() && self.resolving.is_none());
+                match failed {
+                    Some(id) => self.entry_error(id, message),
+                    None => self.error(message),
+                }
                 self.playback_changed();
+                if let Some(id) = failed {
+                    self.wave_skip_failed(id, false);
+                }
             }
         }
     }
@@ -2341,8 +3116,15 @@ impl Core {
                 } else {
                     recording_id
                 };
-                if let Err(e) = self.db.set_favorite(recording_id, favorite) {
-                    self.error(trf("Не удалось изменить избранное: {}", &[&e]));
+                let was = |db: &Db| db.mix_tracks(&[recording_id]).is_ok_and(|r| r.iter().any(|r| r.favorite_at_ms.is_some()));
+                let new_like = favorite && !was(&self.db);
+                match self.db.set_favorite(recording_id, favorite) {
+                    Ok(()) if new_like => {
+                        self.radio_liked(recording_id);
+                        self.wave_liked(recording_id);
+                    }
+                    Ok(()) => {}
+                    Err(e) => self.error(trf("Не удалось изменить избранное: {}", &[&e])),
                 }
                 self.send_favorites();
             }
@@ -2354,6 +3136,15 @@ impl Core {
                 }
             }
             LibraryCommand::ListHistory { limit } => self.send_history(limit.min(PAGE_LIMIT_MAX)),
+            LibraryCommand::ListAllHistory => {
+                if let Some(rows) = self.history_rows(u32::MAX) {
+                    self.emit(CoreEvent::Library(LibraryEvent::AllHistory { rows }));
+                }
+            }
+            LibraryCommand::GetProfile(query) => match self.db.profile_summary(&query) {
+                Ok(summary) => self.emit(CoreEvent::Library(LibraryEvent::Profile(summary))),
+                Err(e) => self.error(trf("Не удалось посчитать профиль: {}", &[&e])),
+            },
             LibraryCommand::RemoveHistoryEntry { recording_id, played_at_ms } => {
                 match self.db.remove_history_entry(recording_id, played_at_ms) {
                     Ok(()) => self.send_history(HISTORY_LIMIT),
@@ -2364,6 +3155,8 @@ impl Core {
                 if let Err(e) = self.db.clear_history() {
                     self.error(trf("Не удалось очистить историю: {}", &[&e]));
                 }
+                self.mixes_forget();
+                self.reactions_forget();
                 self.send_history(HISTORY_LIMIT);
             }
             LibraryCommand::ListArtists => self.send_artists(),
@@ -2412,20 +3205,27 @@ impl Core {
     }
 
     fn send_history(&self, limit: u32) {
+        if let Some(rows) = self.history_rows(limit) {
+            self.emit(CoreEvent::Library(LibraryEvent::History { rows }));
+        }
+    }
+
+    fn history_rows(&self, limit: u32) -> Option<Vec<HistoryEntry>> {
         match self.db.list_history(limit) {
-            Ok(rows) => {
-                let rows = rows
-                    .into_iter()
+            Ok(rows) => Some(
+                rows.into_iter()
                     .map(|h| HistoryEntry {
                         track: h.track,
                         played_at_ms: h.played_at_ms,
                         listened_ms: u64::try_from(h.listened_ms).unwrap_or(0),
                         completed: h.completed,
                     })
-                    .collect();
-                self.emit(CoreEvent::Library(LibraryEvent::History { rows }));
+                    .collect(),
+            ),
+            Err(e) => {
+                self.error(trf("Не удалось прочитать историю: {}", &[&e]));
+                None
             }
-            Err(e) => self.error(trf("Не удалось прочитать историю: {}", &[&e])),
         }
     }
 
@@ -2441,11 +3241,13 @@ impl Core {
             roots.iter().map(|r| (r.clone(), self.db.known_local_files(r).unwrap_or_default())).collect();
         let cancel = Arc::new(AtomicBool::new(false));
         self.scan_cancel = Some(cancel.clone());
+        self.scan_gen += 1;
+        let epoch = self.scan_gen;
         self.scan_totals = (0, 0, 0, 0);
         let tx = self.self_tx.clone();
         let covers_dir = self.covers_dir.clone();
         let spawned = thread::Builder::new().name("library-scan".into()).spawn(move || {
-            scan_worker(known, covers_dir, cancel, tx);
+            scan_worker(epoch, known, covers_dir, cancel, tx);
         });
         if let Err(e) = spawned {
             self.error(trf("Не удалось запустить сканирование: {}", &[&e]));
@@ -2632,7 +3434,7 @@ impl Core {
             .collect();
         let keys: Vec<_> = queries.iter().flat_map(lyrics_cache_keys).collect();
         let snapshot = if force { Snapshot::new() } else { self.snapshot_for(&keys) };
-        Job { epoch: self.enrich_epoch, kind: JobKind::Lyrics { recording_id: meta.recording_id, queries, snapshot, only } }
+        Job { epoch: self.enrich_epoch, kind: JobKind::Lyrics { recording_id: meta.recording_id, queries, snapshot, only, forced: force } }
     }
 
     /// `background` — номер прохода для фонового задания; None — срочное (текущий трек).
@@ -2723,22 +3525,34 @@ impl Core {
     /// Результат потока обогащения. Кеш сохраняется всегда; данные записей — только для текущей эпохи.
     fn handle_enrich(&mut self, result: EnrichResult) {
         match result {
-            EnrichResult::Lyrics { epoch, recording_id, outcome, cache } => {
+            EnrichResult::Lyrics { epoch, recording_id, outcome, cache, forced } => {
                 self.apply_cache(cache);
                 let refresh_answer = epoch == self.enrich_epoch;
                 let current = epoch == self.enrich_epoch
                     && self.online_metadata
                     && self.lyrics_recording == Some(recording_id);
                 match outcome {
-                    // Загрузка завершилась без текста: UI выходит из состояния «Загрузка…».
+                    // Загрузка завершилась без текста: UI выходит из состояния «Загрузка…». Уже сохранённый
+                    // текст остаётся на экране: сбой сети — не повод его прятать.
                     Err(e) => {
                         log::warn!("текст не получен: {e}");
                         if current {
-                            self.emit(CoreEvent::Library(LibraryEvent::Lyrics { recording_id, lyrics: None }));
+                            let offset = self.lyrics_offset(recording_id);
+                            let lyrics = self.db.lyrics_get(recording_id).ok().flatten().and_then(|r| lyrics_data(&r, offset));
+                            self.emit(CoreEvent::Library(LibraryEvent::Lyrics { recording_id, lyrics }));
                         }
                     }
                     Ok(summary) => {
-                        let row = lyrics_row(summary, unix_ms());
+                        let mut row = lyrics_row(summary, unix_ms());
+                        // «Не найдено» не стирает текст, а автопоиск не меняет его и на худший (синхронный на
+                        // обычный): часть источников могла не ответить. Для «начать заново» есть «Сбросить».
+                        let rank = lyrics_rank(&row);
+                        if let Ok(Some(old)) = self.db.lyrics_get(recording_id)
+                            && lyrics_rank(&old) > rank
+                            && (rank == 0 || !forced)
+                        {
+                            row = LyricsRow { fetched_at_ms: row.fetched_at_ms, ..old };
+                        }
                         if let Err(e) = self.db.lyrics_put(recording_id, &row) {
                             log::warn!("текст не сохранён: {e}");
                         }
@@ -2799,11 +3613,7 @@ impl Core {
     fn identity_applied(&mut self, recording_id: RecordingId) {
         self.lists_dirty = true;
         // Строки очереди несут название и исполнителя.
-        if self.queue.entries().iter().any(|e| e.recording_id == recording_id) {
-            let rev = self.bump();
-            let rows = self.queue_rows();
-            self.emit(CoreEvent::QueueDelta { revision: rev, ops: vec![QueueDeltaOp::Reset(rows)] });
-        }
+        self.emit_rows_for_recording(recording_id);
     }
 
     /// Присылает списки фонотеки заново, если они устарели. Определения приходят пачками (фоновый проход),
@@ -2828,12 +3638,31 @@ impl Core {
     fn cover_applied(&mut self, recording_id: RecordingId, cover_key: String) {
         self.emit(CoreEvent::Library(LibraryEvent::CoverUpdated { recording_id, cover_key }));
         // Строки очереди несут ключ обложки: если запись в очереди, присылаем очередь заново.
-        if self.queue.entries().iter().any(|e| e.recording_id == recording_id) {
-            let rev = self.bump();
-            let rows = self.queue_rows();
-            self.emit(CoreEvent::QueueDelta { revision: rev, ops: vec![QueueDeltaOp::Reset(rows)] });
-        }
+        self.emit_rows_for_recording(recording_id);
     }
+}
+
+impl Core {
+    /// Строки очереди этой записи (название, обложка) — точечными UpdateRow, без пересылки всей очереди.
+    fn emit_rows_for_recording(&mut self, recording_id: RecordingId) {
+        let entries: Vec<&QueueEntry> = self.queue.entries().iter().filter(|e| e.recording_id == recording_id).collect();
+        if entries.is_empty() {
+            return;
+        }
+        let ops: Vec<QueueDeltaOp> = self
+            .rows_for_entries(&entries)
+            .into_iter()
+            .map(|row| QueueDeltaOp::UpdateRow { entry_id: row.entry_id, row })
+            .collect();
+        let revision = self.bump();
+        self.emit(CoreEvent::QueueDelta { revision, ops });
+    }
+}
+
+/// Похоже ли сообщение об ошибке источника на временный сбой сети (тогда есть смысл спросить ещё раз).
+fn transient_resolve_error(e: &str) -> bool {
+    let m = e.to_lowercase();
+    ["timed out", "timeout", "таймаут", "connection reset", "connection refused", "не ответил", "temporarily"].iter().any(|s| m.contains(s))
 }
 
 /// Строка `lyrics` для ответа сети; `None` — негативный результат.
@@ -2847,6 +3676,16 @@ fn lyrics_row(summary: Option<LyricsSummary>, now_ms: i64) -> LyricsRow {
     LyricsRow { plain, synced, instrumental, source, fetched_at_ms: now_ms }
 }
 
+/// Насколько текст полный: нет, инструментал, обычный, по строкам, по словам.
+fn lyrics_rank(row: &LyricsRow) -> u8 {
+    let filled = |t: &Option<String>| t.as_deref().is_some_and(|t| !t.trim().is_empty());
+    match row {
+        r if filled(&r.synced) => 3 + u8::from(metadata::words::has_words(r.synced.as_deref().unwrap_or_default())),
+        r if filled(&r.plain) => 2,
+        r => u8::from(r.instrumental),
+    }
+}
+
 /// Текст для события UI: синхронизированные строки разобраны по LRC. None — текста нет.
 fn lyrics_data(row: &LyricsRow, offset_ms: i64) -> Option<LyricsData> {
     if row.plain.is_none() && row.synced.is_none() && !row.instrumental {
@@ -2856,9 +3695,13 @@ fn lyrics_data(row: &LyricsRow, offset_ms: i64) -> Option<LyricsData> {
         .synced
         .as_deref()
         .map(|raw| {
-            metadata::lrclib::parse_lrc(raw)
+            metadata::words::parse_lrc_lines(raw)
                 .into_iter()
-                .map(|(time_ms, text)| LyricLine { time_ms, text })
+                .map(|l| LyricLine {
+                    time_ms: l.time_ms,
+                    text: l.text,
+                    words: l.words.into_iter().map(|w| LyricWord { start_ms: w.start_ms, end_ms: w.end_ms, text: w.text }).collect(),
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -2875,6 +3718,7 @@ fn lyrics_data(row: &LyricsRow, offset_ms: i64) -> Option<LyricsData> {
 type ScanRoot = (String, std::collections::HashMap<String, (u64, i64)>);
 
 fn scan_worker(
+    epoch: u64,
     roots: Vec<ScanRoot>,
     covers_dir: PathBuf,
     cancel: Arc<AtomicBool>,
@@ -2885,6 +3729,7 @@ fn scan_worker(
         Ok(c) => c,
         Err(e) => {
             let _ = tx.send(Msg::ScanFinished {
+                epoch,
                 failed_roots: vec![(tr("обложки"), e.to_string())],
                 broken: Vec::new(),
             });
@@ -2897,7 +3742,7 @@ fn scan_worker(
         let mut on_track = |t: ScannedTrack| {
             batch.push(t);
             if batch.len() >= SCAN_BATCH {
-                let _ = tx.send(Msg::ScanBatch { root: root.clone(), tracks: std::mem::take(&mut batch) });
+                let _ = tx.send(Msg::ScanBatch { epoch, root: root.clone(), tracks: std::mem::take(&mut batch) });
             }
         };
         let mut on_failed = |path: &str, reason: &str| broken.push((path.to_owned(), reason.to_owned()));
@@ -2910,12 +3755,12 @@ fn scan_worker(
             &cancel,
         );
         if !batch.is_empty() {
-            let _ = tx.send(Msg::ScanBatch { root: root.clone(), tracks: std::mem::take(&mut batch) });
+            let _ = tx.send(Msg::ScanBatch { epoch, root: root.clone(), tracks: std::mem::take(&mut batch) });
         }
         match result {
             // Удаляем пропавшие файлы, только если обход завершился полностью.
             Ok((stats, seen)) => {
-                let _ = tx.send(Msg::ScanRootDone { root, seen, scanned: stats.scanned });
+                let _ = tx.send(Msg::ScanRootDone { epoch, root, seen, scanned: stats.scanned });
             }
             Err(e) => {
                 if cancel.load(Ordering::Relaxed) {
@@ -2925,10 +3770,17 @@ fn scan_worker(
             }
         }
     }
-    let _ = tx.send(Msg::ScanFinished { failed_roots, broken });
+    let _ = tx.send(Msg::ScanFinished { epoch, failed_roots, broken });
 }
 
 /// Логический флаг из `kv_settings`: «1»/«0» (как пишет ядро), допускаются «true»/«false».
+/// Меньше прослушано — место остановки не запоминается, трек начнётся сначала.
+const RESUME_MIN_MS: u64 = 5_000;
+/// Ближе к концу — трек считается дослушанным, место остановки забывается.
+const RESUME_TAIL_MS: u64 = 10_000;
+/// Как часто во время игры записывать место остановки, мс.
+const RESUME_SAVE_EVERY_MS: u64 = 5_000;
+
 fn parse_flag(value: &str) -> Option<bool> {
     match value {
         "1" | "true" => Some(true),
@@ -3053,5 +3905,44 @@ mod listen_tests {
         // Без длительности — 30 с.
         assert!(!session(29_000).counts(None, false));
         assert!(session(30_000).counts(None, false));
+    }
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::*;
+
+    #[test]
+    fn volume_is_clamped_and_nan_keeps_previous() {
+        assert_eq!(sanitize_volume(1.5, 0.3), 1.0);
+        assert_eq!(sanitize_volume(-2.0, 0.3), 0.0);
+        assert_eq!(sanitize_volume(0.5, 0.3), 0.5);
+        assert_eq!(sanitize_volume(f32::NAN, 0.3), 0.3);
+        assert_eq!(sanitize_volume(f32::INFINITY, 0.3), 0.3);
+    }
+
+    #[test]
+    fn listened_most_of_survives_extreme_values() {
+        // Обычный случай: 90 % от 200 с.
+        assert!(listened_most_of(180_000, 200_000));
+        assert!(!listened_most_of(170_000, 200_000));
+        // Огромная длительность не переполняет умножение и не даёт ложного «доиграно».
+        assert!(!listened_most_of(1_000, u64::MAX));
+        // Отрицательное прослушивание считается нулём.
+        assert!(!listened_most_of(-5, 200_000));
+        assert!(listened_most_of(0, 0));
+    }
+}
+
+#[cfg(test)]
+mod transient_tests {
+    use super::*;
+
+    #[test]
+    fn transient_resolve_error_detects_network_only() {
+        assert!(transient_resolve_error("operation timed out"));
+        assert!(!transient_resolve_error(
+            "ERROR: [soundcloud] a/b: Unable to download JSON metadata: HTTP Error 403: Forbidden"
+        ));
     }
 }

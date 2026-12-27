@@ -2,24 +2,9 @@
 
 mod common;
 
-use std::path::PathBuf;
-use std::process::Command;
 
 use common::*;
 use core_model::*;
-
-/// Собирает и возвращает путь к заглушке (бинарники зависимостей cargo test сам не собирает).
-fn stub_path() -> PathBuf {
-    let status = Command::new(env!("CARGO"))
-        .args(["build", "-q", "-p", "adapter-host", "--bin", "adapter-stub"])
-        .status()
-        .expect("cargo не запустился");
-    assert!(status.success(), "заглушка не собралась");
-    // tests: target/debug/deps/<тест>.exe → target/debug/adapter-stub.exe
-    let exe = std::env::current_exe().unwrap();
-    let dir = exe.parent().unwrap().parent().unwrap();
-    dir.join(if cfg!(windows) { "adapter-stub.exe" } else { "adapter-stub" })
-}
 
 fn adapters(e: &CoreEvent) -> Option<&Vec<AdapterRow>> {
     match e {
@@ -135,6 +120,7 @@ fn import_playlist_from_service() {
             adapter_id: row.adapter_id.clone(),
             service: "youtube".into(),
             id_or_url: id_or_url.into(),
+            title: String::new(),
         }));
     };
     import("bad");
@@ -150,14 +136,89 @@ fn import_playlist_from_service() {
     assert!(count > 0);
     h.core.send(UiCommand::Playlist(PlaylistCommand::Open { playlist_id }));
     let e = wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::Detail { .. })));
-    let CoreEvent::Playlist(PlaylistEvent::Detail { items, .. }) = e else { unreachable!() };
+    let CoreEvent::Playlist(PlaylistEvent::Detail { items, playlist }) = e else { unreachable!() };
     assert_eq!(items.len() as u32, count);
+    // Просмотр: не в списке, пока не добавлен.
+    assert!(playlist.preview);
+    h.core.send(UiCommand::Playlist(PlaylistCommand::KeepPreview { playlist_id }));
+    let e = wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::List { .. })));
+    let CoreEvent::Playlist(PlaylistEvent::List { rows }) = e else { unreachable!() };
+    assert!(rows.iter().any(|r| r.id == playlist_id && !r.preview));
 
     // Повторный импорт не плодит записи: те же кандидаты (provider + external_id).
     import("https://www.youtube.com/playlist?list=PLstub");
     let e = wait_for(&h.rx, |e| matches!(e, CoreEvent::AdapterImport { state: AdapterImportState::Done { .. }, .. }));
     let CoreEvent::AdapterImport { state: AdapterImportState::Done { playlist_id: second, .. }, .. } = e else { unreachable!() };
     assert_ne!(second, playlist_id);
+
+    h.core.send(UiCommand::Shutdown);
+    h.join.join().unwrap();
+}
+
+/// Трек уже подкачивается в фоне как следующий, и его запускают: второй запрос к адаптеру не
+/// уходит (адаптер SoundCloud качает файл сам, и два запроса одного трека мешали друг другу).
+#[test]
+fn play_waits_for_running_prefetch_instead_of_second_resolve() {
+    let stub = stub_path();
+    let dir = tempfile::tempdir().unwrap();
+    let resolve_log = dir.path().join("resolve.log");
+    // Переменные читает процесс заглушки; другие тесты их не используют.
+    unsafe {
+        std::env::set_var("ADAPTER_STUB_RESOLVE_LOG", &resolve_log);
+        std::env::set_var("ADAPTER_STUB_RESOLVE_SLEEP_MS", "1500");
+    }
+    let music = dir.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    write_wav(&music.join("local.wav"), None);
+    let h = start(&dir.path().join("library.db"), &dir.path().join("covers"), Options::default());
+
+    h.core.send(UiCommand::Adapters(AdapterCommand::Install { path: stub.to_string_lossy().into_owned() }));
+    let ready = wait_for(&h.rx, |e| adapters(e).is_some_and(|a| a.len() == 1 && !a[0].checking && a[0].services.len() == 2));
+    let row = adapters(&ready).unwrap()[0].clone();
+    h.core.send(UiCommand::Adapters(AdapterCommand::ImportPlaylist {
+        adapter_id: row.adapter_id.clone(),
+        service: "soundcloud".into(),
+        id_or_url: "https://soundcloud.com/stub/sets/likes".into(),
+        title: String::new(),
+    }));
+    let e = wait_for(&h.rx, |e| matches!(e, CoreEvent::AdapterImport { state: AdapterImportState::Done { .. }, .. }));
+    let CoreEvent::AdapterImport { state: AdapterImportState::Done { playlist_id, .. }, .. } = e else { unreachable!() };
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Open { playlist_id }));
+    let e = wait_for(&h.rx, |e| matches!(e, CoreEvent::Playlist(PlaylistEvent::Detail { .. })));
+    let CoreEvent::Playlist(PlaylistEvent::Detail { items, .. }) = e else { unreachable!() };
+    let remote = items[0].recording_id;
+
+    h.core.send(UiCommand::Library(LibraryCommand::AddRoot { path: music.to_string_lossy().into_owned() }));
+    wait_for(&h.rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::ScanProgress { done: true, .. })));
+    let CoreEvent::Library(LibraryEvent::Tracks { rows, .. }) =
+        wait_for(&h.rx, |e| matches!(e, CoreEvent::Library(LibraryEvent::Tracks { .. })))
+    else {
+        unreachable!()
+    };
+    let local = rows[0].recording_id;
+
+    // Локальный трек играет, следующий — сетевой: после «играет» начинается его подкачка.
+    h.core.send(UiCommand::EnqueueRecording { recording_id: remote, candidate_id: None, mode: EnqueueMode::AppendEnd });
+    h.core.send(UiCommand::PlayRecording { recording_id: local, candidate_id: None, enqueue_mode: EnqueueMode::PlayNow });
+    let e = wait_for(&h.rx, |e| matches!(e, CoreEvent::QueueDelta { ops, .. } if matches!(ops.as_slice(), [QueueDeltaOp::Reset(q)] if q.len() == 2)));
+    let CoreEvent::QueueDelta { ops, .. } = e else { unreachable!() };
+    let [QueueDeltaOp::Reset(queue)] = ops.as_slice() else { unreachable!() };
+    let remote_entry = queue.iter().find(|q| q.recording_id == remote).unwrap().entry_id;
+    (h.core.player_sink())(phono_core::service::PlayerEvent::Playing { seq: 1, position_ms: 0, duration_ms: Some(500) });
+
+    // Подкачка спросила адаптер — и пока он отвечает, сетевой трек запускают.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::fs::read_to_string(&resolve_log).unwrap_or_default().lines().count() == 0 {
+        assert!(std::time::Instant::now() < deadline, "подкачка не спросила адаптер");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.core.send(UiCommand::PlayQueueEntry { entry_id: remote_entry, candidate_override: None });
+    wait_for(&h.rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.status == PlaybackStatus::PreparingPending));
+    // Ответ подкачки пришёл и стал ответом для воспроизведения: загрузка поставлена.
+    wait_for(&h.rx, |e| matches!(e, CoreEvent::PlaybackUpdated(p) if p.pending_transfer_id.is_some() || p.status == PlaybackStatus::Error));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let calls = std::fs::read_to_string(&resolve_log).unwrap();
+    assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["t1"], "адаптер спрошен один раз");
 
     h.core.send(UiCommand::Shutdown);
     h.join.join().unwrap();

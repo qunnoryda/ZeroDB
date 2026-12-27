@@ -11,6 +11,10 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+/// Сколько байт должно быть скачано, чтобы начать воспроизведение до конца загрузки. Загрузчик сообщает
+/// об этом рубеже сразу, не дожидаясь очередной рассылки прогресса.
+pub const LIVE_START_BYTES: u64 = 256 * 1024;
+
 /// Итог ожидания данных читателем.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum LiveWait {

@@ -104,14 +104,20 @@ pub trait SyncApi: Send + Sync {
     fn fetch(&self, token: &str, kind: &str, uids: &[String]) -> Result<Vec<SyncRow>, SyncError>;
 }
 
+/// Побеждает ли `new` строку `old` с тем же (`kind`, `uid`): новее `updated_at`; при равном времени
+/// удаление побеждает изменение. Те же правила, что на сервере (SQL 0001) и в [`MemoryServer`].
+pub fn supersedes(new: &SyncRow, old: &SyncRow) -> bool {
+    new.updated_at > old.updated_at || (new.updated_at == old.updated_at && new.deleted && !old.deleted)
+}
+
 /// Отправка любого числа строк кусками; дубликаты (`kind`, `uid`) в одной пачке сервер не принимает,
-/// поэтому остаётся последняя версия каждой строки.
+/// поэтому остаётся победившая версия каждой строки (см. [`supersedes`]).
 pub fn push_all(api: &dyn SyncApi, token: &str, rows: &[SyncRow]) -> Result<u64, SyncError> {
     let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
     let mut unique: Vec<&SyncRow> = Vec::with_capacity(rows.len());
     for row in rows {
         match seen.get(&(row.kind.as_str(), row.uid.as_str())) {
-            Some(&i) if unique[i].updated_at >= row.updated_at => {}
+            Some(&i) if !supersedes(row, unique[i]) => {}
             Some(&i) => unique[i] = row,
             None => {
                 seen.insert((row.kind.as_str(), row.uid.as_str()), unique.len());
@@ -120,9 +126,16 @@ pub fn push_all(api: &dyn SyncApi, token: &str, rows: &[SyncRow]) -> Result<u64,
         }
     }
     let mut changed = 0;
-    for chunk in unique.chunks(PUSH_CHUNK) {
-        let owned: Vec<SyncRow> = chunk.iter().map(|r| (*r).clone()).collect();
-        changed += api.push(token, &owned)?;
+    if unique.len() == rows.len() {
+        // Дубликатов нет — отправляем исходные срезы без клонирования.
+        for chunk in rows.chunks(PUSH_CHUNK) {
+            changed += api.push(token, chunk)?;
+        }
+    } else {
+        for chunk in unique.chunks(PUSH_CHUNK) {
+            let owned: Vec<SyncRow> = chunk.iter().map(|r| (*r).clone()).collect();
+            changed += api.push(token, &owned)?;
+        }
     }
     Ok(changed)
 }
@@ -193,9 +206,11 @@ impl RestSync {
     }
 }
 
-/// `uid` годится для фильтра `in.(…)`: только буквы, цифры, `-` и `_`.
+/// `uid` годится для фильтра `in.(…)`: буквы, цифры, `-`, `_`, `:` (`deezer:<id>`) и `.` (`ui.theme`).
+/// Запятая, скобки, кавычки и пробелы запрещены: они ломают список в фильтре. В URL `:` и `.`
+/// допустимы как есть (RFC 3986, query), поэтому процентное кодирование не нужно.
 fn safe_uid(uid: &str) -> bool {
-    !uid.is_empty() && uid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !uid.is_empty() && uid.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
 }
 
 impl SyncApi for RestSync {
@@ -214,11 +229,12 @@ impl SyncApi for RestSync {
             .send(body)
             .map_err(|e| SyncError::Network(e.to_string()))?;
         let status = resp.status().as_u16();
-        let text = resp.body_mut().read_to_string().unwrap_or_default();
+        let text = resp.body_mut().read_to_string().map_err(|e| SyncError::Network(e.to_string()))?;
         if !(200..300).contains(&status) {
             return Err(parse_error(status, &text));
         }
-        Ok(text.trim().parse::<u64>().unwrap_or(0))
+        // неразобранное число — не «0 строк», а ошибка ответа
+        text.trim().parse::<u64>().map_err(|_| SyncError::Other(status, format!("не число в ответе: {text}")))
     }
 
     fn pull(&self, token: &str, after: i64, limit: usize) -> Result<Vec<SyncRow>, SyncError> {
@@ -280,10 +296,7 @@ impl SyncApi for MemoryServer {
         for row in rows {
             let key = (row.kind.clone(), row.uid.clone());
             // Как на сервере: новее — заменяет; при равном времени удаление побеждает изменение.
-            let wins = |old: &SyncRow| {
-                row.updated_at > old.updated_at || (row.updated_at == old.updated_at && row.deleted && !old.deleted)
-            };
-            if state.rows.get(&key).is_some_and(|old| !wins(old)) {
+            if state.rows.get(&key).is_some_and(|old| !supersedes(row, old)) {
                 continue;
             }
             state.seq += 1;
@@ -353,6 +366,20 @@ mod tests {
     }
 
     #[test]
+    fn push_all_deletion_wins_a_tie_inside_batch() {
+        // Внутри одной пачки при равном updated_at удаление побеждает в любом порядке, как на сервере.
+        let mut del = row("playlist", "a", 10);
+        del.deleted = true;
+        for batch in [vec![row("playlist", "a", 10), del.clone()], vec![del.clone(), row("playlist", "a", 10)]] {
+            let s = MemoryServer::default();
+            push_all(&s, "t", &batch).unwrap();
+            let rows = s.snapshot();
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].deleted, "удаление должно остаться: {batch:?}");
+        }
+    }
+
+    #[test]
     fn row_json_has_no_server_seq_when_sent() {
         let mut r = row("favorite", "f", 1);
         r.server_seq = 99;
@@ -375,5 +402,22 @@ mod tests {
         );
         assert_eq!(parse_error(400, r#"{"code":"22P02","message":"bad"}"#), SyncError::Other(400, "bad".into()));
         assert!(safe_uid("ab12-_") && !safe_uid("a,b") && !safe_uid(""));
+        // Реальные uid: `deezer:<id>` для альбомов и `ui.theme` для настроек.
+        assert!(safe_uid("deezer:12345") && safe_uid("ui.theme"));
+        // Запятая, скобки, кавычки и пробелы ломают фильтр `in.(…)`: запрещены.
+        for bad in ["a,b", "a)b", "a(b", "a\"b", "a'b", "a b", "a%2Cb", "a/b"] {
+            assert!(!safe_uid(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn push_reports_broken_body_instead_of_zero() {
+        // Обрыв тела и нечисловой ответ раньше давали `Ok(0)`: «ни одна строка не изменилась».
+        let api = RestSync::new(Config::new(&crate::testutil::serve_truncated(200), "k"));
+        assert!(matches!(api.push("t", &[row("playlist", "a", 1)]), Err(SyncError::Network(_))));
+        let (addr, join) = crate::testutil::serve_once(200, "oops");
+        let api = RestSync::new(Config::new(&addr, "k"));
+        assert!(matches!(api.push("t", &[row("playlist", "a", 1)]), Err(SyncError::Other(200, _))));
+        join.join().unwrap();
     }
 }

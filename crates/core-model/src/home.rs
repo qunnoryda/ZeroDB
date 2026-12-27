@@ -2,7 +2,7 @@
 //! Команды и события между экраном и ядром (`core/src/service/home.rs`). Даты — календарные дни
 //! от эпохи; локальное время — смещение UTC в минутах, как в статистике (`stats`).
 
-use crate::{LibraryTrackRow, OnlineAlbum, StatsArtist, StatsTrack};
+use crate::{CoverKey, LibraryTrackRow, OnlineAlbum, RecordingId, StatsArtist, StatsTrack};
 
 /// Сутки в миллисекундах.
 pub const DAY_MS: i64 = 86_400_000;
@@ -14,6 +14,81 @@ pub enum HomeCommand {
     Open { tz_offset_min: i32 },
     /// «Давно не слушали»: случайная выборка (экран запрашивает один раз за сеанс).
     LoadForgotten,
+    /// Открыть микс: ответ — `HomeEvent::MixOpened`.
+    OpenMix { id: String },
+    /// Играть микс: очередь заменяется его треками. `start` — с какого трека (место в списке микса).
+    PlayMix { id: String, start: Option<usize>, shuffle: bool },
+    /// Сохранить микс обычным плейлистом с именем `name` (имя составляет экран).
+    SaveMix { id: String, name: String },
+}
+
+/// Время суток по часам пользователя.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DayPart {
+    /// 5:00–11:59
+    Morning,
+    /// 12:00–17:59
+    Day,
+    /// 18:00–22:59
+    Evening,
+    /// 23:00–4:59
+    Night,
+}
+
+impl DayPart {
+    pub fn from_hour(hour: u32) -> Self {
+        match hour % 24 {
+            5..=11 => Self::Morning,
+            12..=17 => Self::Day,
+            18..=22 => Self::Evening,
+            _ => Self::Night,
+        }
+    }
+}
+
+/// На чём собран микс. Название и подпись по нему составляет экран (перевод — там же).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MixKind {
+    /// «Микс дня»: любимое и частое последних недель, немного нового.
+    Daily,
+    /// По исполнителю: он и похожие на него.
+    Artist { name: String },
+    /// По песне: она первая, дальше похожее.
+    Track { title: String, artist: String },
+    /// По жанру из тегов фонотеки.
+    Genre { name: String },
+    /// Что обычно слушают в это время суток.
+    PartOfDay { part: DayPart },
+    /// «Открытия»: ещё не игранное от исполнителей, похожих на любимых.
+    Discover,
+    /// «Из прошлого»: слушали часто, но давно.
+    Rewind,
+}
+
+/// Микс на «Главной». `id` не меняется, пока набор миксов не пересобран (раз в сутки).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mix {
+    pub id: String,
+    pub kind: MixKind,
+    /// До четырёх разных обложек треков микса, самые заметные сначала. Может быть пусто.
+    pub covers: Vec<CoverKey>,
+    /// До трёх исполнителей для подписи.
+    pub artists: Vec<String>,
+    pub track_count: u32,
+}
+
+/// Трек микса: запись фонотеки или трек из сети (временная запись, как в радио).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MixTrack {
+    pub recording_id: RecordingId,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: Option<u64>,
+    pub cover_key: Option<CoverKey>,
+    pub is_favorite: bool,
+    /// Откуда звук: имя сервиса, как в строках поиска. Пусто — локальный файл.
+    pub source: String,
 }
 
 /// Итоги периода: сумма, число засчитанных прослушиваний, лучшие исполнитель и трек.
@@ -41,6 +116,10 @@ pub enum HomeEvent {
     Forgotten { rows: Vec<LibraryTrackRow> },
     /// Новые релизы за последние 90 дней, новые сначала. Пусто — раздел скрыть (нет данных или сеть выключена).
     Releases { items: Vec<NewRelease> },
+    /// Миксы в порядке показа. Пусто — раздел скрыть: слушали ещё слишком мало.
+    Mixes { items: Vec<Mix> },
+    /// Содержимое микса (ответ на `OpenMix`).
+    MixOpened { mix: Mix, tracks: Vec<MixTrack> },
 }
 
 /// Календарная дата → дни от 1970-01-01 (алгоритм Хиннанта; месяц 1–12).
@@ -93,6 +172,13 @@ pub fn local_day_start_ms(day: i64, tz_offset_min: i32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn day_parts_cover_the_clock() {
+        let parts: Vec<DayPart> = [4, 5, 11, 12, 17, 18, 22, 23, 0].into_iter().map(DayPart::from_hour).collect();
+        use DayPart::*;
+        assert_eq!(parts, [Night, Morning, Morning, Day, Day, Evening, Evening, Night, Night]);
+    }
 
     #[test]
     fn epoch_and_known_dates() {

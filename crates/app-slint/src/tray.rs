@@ -26,7 +26,9 @@ use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 /// (на 16 px — отдельный чёткий рисунок). Иначе Windows сама ужимает картинку 256 px,
 /// которую окну отдаёт Slint, и на панели задач получается мутное пятно.
 pub fn set_window_icons(hwnd: *mut std::ffi::c_void) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{ICON_BIG, ICON_SMALL, SM_CXICON, SM_CYICON, WM_SETICON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GCLP_HICON, GCLP_HICONSM, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CYICON, SetClassLongPtrW, WM_SETICON,
+    };
     unsafe {
         let hinstance = GetModuleHandleW(std::ptr::null());
         for (kind, cx, cy) in [(ICON_SMALL, SM_CXSMICON, SM_CYSMICON), (ICON_BIG, SM_CXICON, SM_CYICON)] {
@@ -40,6 +42,10 @@ pub fn set_window_icons(hwnd: *mut std::ffi::c_void) {
             );
             if !icon.is_null() {
                 SendMessageW(hwnd as HWND, WM_SETICON, kind as WPARAM, icon as LPARAM);
+                // и классу окна: окну без рамки (Liquid Glass) панель задач берёт значок класса,
+                // а без него — значок exe из кеша Windows, где может остаться прежняя иконка
+                let slot = if kind == ICON_SMALL { GCLP_HICONSM } else { GCLP_HICON };
+                SetClassLongPtrW(hwnd as HWND, slot, icon as isize);
             }
         }
     }
@@ -57,6 +63,9 @@ const NIN_SELECT: u32 = WM_USER;
 const NIN_KEYSELECT: u32 = WM_USER + 1;
 /// Метка WM_COPYDATA со списком путей от второго запуска («ZD»).
 const COPYDATA_PATHS: usize = 0x5A44;
+/// Предел размера данных WM_COPYDATA (байты): длиннее — не читаем. 1 МиБ — тысячи путей
+/// (открытие большой папки из Проводника), но не произвольный объём от чужого процесса.
+const COPYDATA_MAX_BYTES: usize = 1024 * 1024;
 /// Номер значка приложения в ресурсах exe (assets/app-icon/app.rc).
 const ICON_RESOURCE: u16 = 1;
 
@@ -198,8 +207,19 @@ impl Drop for Tray {
     }
 }
 
+/// Добавляет значок и ставит ему версию 4 (новые коды событий). Если версия не встала, значок
+/// убираем: иначе он остался бы в трее, а окно, которому он отвечает, уже уничтожено.
 unsafe fn add_icon(data: &NOTIFYICONDATAW) -> bool {
-    unsafe { Shell_NotifyIconW(NIM_ADD, data) != 0 && Shell_NotifyIconW(NIM_SETVERSION, data) != 0 }
+    unsafe {
+        if Shell_NotifyIconW(NIM_ADD, data) == 0 {
+            return false;
+        }
+        if Shell_NotifyIconW(NIM_SETVERSION, data) == 0 {
+            Shell_NotifyIconW(NIM_DELETE, data);
+            return false;
+        }
+        true
+    }
 }
 
 /// Кто получает пути от второго запуска.
@@ -207,15 +227,41 @@ pub fn set_open_handler(f: OpenHandler) {
     OPEN_HANDLER.with(|h| h.set(Some(f)));
 }
 
+/// Разбор данных WM_COPYDATA: UTF-16LE, пути через перевод строки. `None` — данные некорректны
+/// (пустые, нечётная длина, больше предела).
+fn parse_paths(bytes: &[u8]) -> Option<Vec<String>> {
+    if bytes.is_empty() || bytes.len() % 2 != 0 || bytes.len() > COPYDATA_MAX_BYTES {
+        return None;
+    }
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    Some(String::from_utf16_lossy(&units).split('\n').filter(|s| !s.is_empty()).map(str::to_owned).collect())
+}
+
+/// Пути из WM_COPYDATA. Любой процесс может прислать это сообщение, поэтому каждое поле проверяется.
+unsafe fn copydata_paths(lparam: LPARAM) -> Option<Vec<String>> {
+    if lparam == 0 {
+        return None;
+    }
+    unsafe {
+        // структура из чужого процесса может лежать не по выравниванию
+        let data = std::ptr::read_unaligned(lparam as *const COPYDATASTRUCT);
+        if data.dwData != COPYDATA_PATHS || data.lpData.is_null() {
+            return None;
+        }
+        let len = data.cbData as usize;
+        if len > COPYDATA_MAX_BYTES {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(data.lpData as *const u8, len);
+        parse_paths(bytes)
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_COPYDATA {
-        let data = unsafe { &*(lparam as *const COPYDATASTRUCT) };
-        if data.dwData != COPYDATA_PATHS || data.lpData.is_null() {
+        let Some(paths) = (unsafe { copydata_paths(lparam) }) else {
             return 0;
-        }
-        let units = unsafe { std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2) };
-        let paths: Vec<String> =
-            String::from_utf16_lossy(units).split('\n').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+        };
         if let Some(f) = OPEN_HANDLER.with(Cell::get) {
             let _ = slint::invoke_from_event_loop(move || f(paths));
         }
@@ -427,5 +473,30 @@ mod tests {
         assert_eq!(String::from_utf16_lossy(&buf[..7]), "очень д");
         fill(&mut buf, "ab");
         assert_eq!(&buf[..3], &[b'a' as u16, b'b' as u16, 0]);
+    }
+
+    /// Байты UTF-16LE, как их отправляет `signal_running_instance`.
+    fn utf16_bytes(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn copydata_paths_parsed_from_utf16() {
+        let bytes = utf16_bytes("C:\\a.mp3\nD:\\b.flac\n");
+        assert_eq!(parse_paths(&bytes), Some(vec!["C:\\a.mp3".to_owned(), "D:\\b.flac".to_owned()]));
+    }
+
+    #[test]
+    fn copydata_rejects_bad_sizes() {
+        // пусто, нечётная длина (обрезанный UTF-16) и больше предела — не читаем
+        assert_eq!(parse_paths(&[]), None);
+        assert_eq!(parse_paths(&[0x41, 0x00, 0x42]), None);
+        let big = vec![0x41u8; COPYDATA_MAX_BYTES + 2];
+        assert_eq!(parse_paths(&big), None);
+    }
+
+    #[test]
+    fn copydata_null_lparam_is_ignored() {
+        assert_eq!(unsafe { copydata_paths(0) }, None);
     }
 }

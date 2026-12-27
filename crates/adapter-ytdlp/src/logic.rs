@@ -4,10 +4,10 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::rpc::{GENERAL, NEED_LOGIN, NOT_FOUND, RpcError, UNKNOWN_SERVICE};
+use crate::rpc::{GENERAL, NEED_LOGIN, NOT_FOUND, REFUSED, RpcError, UNKNOWN_SERVICE};
 
 pub const NAME: &str = "yt-dlp";
-pub const VERSION: &str = "1.3";
+pub const VERSION: &str = "1.4";
 /// ZeroDB играет m4a/mp4, mp3, ogg/opus, flac (без webm/mkv).
 pub const PLAYABLE_EXT: [&str; 9] = ["m4a", "mp4", "mp3", "ogg", "oga", "opus", "flac", "aac", "wav"];
 pub const BROWSERS: [&str; 6] = ["firefox", "chrome", "edge", "brave", "opera", "vivaldi"];
@@ -23,6 +23,8 @@ pub const YT_LIKES_ID: &str = "LL";
 const YT_LIST_PREFIXES: [&str; 6] = ["PL", "LL", "UU", "OLAK", "FL", "WL"];
 const YT_HOSTS: [&str; 4] = ["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"];
 const SC_HOSTS: [&str; 3] = ["soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"];
+/// Служебные узлы SoundCloud в адресах треков от yt-dlp.
+const SC_API_HOSTS: [&str; 2] = ["api.soundcloud.com", "api-v2.soundcloud.com"];
 /// Текст ошибки `-32602` для неподдерживаемой ссылки (то же сообщение — в заглушке адаптера-хоста).
 pub const NOT_PLAYLIST: &str = "Ссылка не похожа на плейлист YouTube или SoundCloud";
 
@@ -202,21 +204,41 @@ pub fn to_track(service: &str, e: &Value) -> Option<Value> {
     }))
 }
 
+/// Ответ 403 (часто протухший кеш client_id или устаревший yt-dlp).
+pub fn is_forbidden(message: &str) -> bool {
+    let m = message.to_lowercase();
+    m.contains("http error 403") || m.contains("403: forbidden") || m.contains("(http 403)")
+}
+
 /// Сообщение stderr yt-dlp → код и текст ошибки протокола.
 pub fn classify(message: &str) -> RpcError {
     let m = message.to_lowercase();
     let any = |xs: &[&str]| xs.iter().any(|s| m.contains(*s));
     if m.contains("requested format is not available") {
-        return RpcError::new(GENERAL, "у трека нет файла, который ZeroDB может скачать и сыграть (только поток)");
+        return RpcError::new(REFUSED, "у трека нет файла, который ZeroDB может скачать и сыграть (только поток)");
     }
-    if any(&["sign in", "login required", "log in", "cookies", "members-only", "private video"]) {
+    if any(&["sign in", "login required", "log in", "members-only", "private video"]) {
         return RpcError::new(NEED_LOGIN, format!("Нужен вход в аккаунт: {}", clip(message.trim(), 300)));
     }
-    if any(&["not available", "unavailable", "404", "does not exist", "removed"]) {
+    if is_forbidden(message) {
+        return RpcError::new(
+            REFUSED,
+            format!(
+                "Источник отказал в доступе (HTTP 403): возможно, запись закрыта в вашей стране или удалена. {}",
+                clip(message.trim(), 300)
+            ),
+        );
+    }
+    if m.contains("cookies") {
+        return RpcError::new(NEED_LOGIN, format!("Нужен вход в аккаунт: {}", clip(message.trim(), 300)));
+    }
+    if any(&["not available", "unavailable", "http error 404", "404: not found", "does not exist", "removed"]) {
         return RpcError::new(NOT_FOUND, format!("Трек недоступен: {}", clip(message.trim(), 300)));
     }
+    // отказ в этой записи, а не сбой: адаптер исправен
+    let refused = any(&["in your country", "geo restriction", "geo-restrict", "drm protected"]);
     let text = clip(message.trim(), 500);
-    RpcError::new(GENERAL, if text.is_empty() { "ошибка yt-dlp".to_owned() } else { text })
+    RpcError::new(if refused { REFUSED } else { GENERAL }, if text.is_empty() { "ошибка yt-dlp".to_owned() } else { text })
 }
 
 fn is_youtube_list_id(s: &str) -> bool {
@@ -263,6 +285,7 @@ pub fn classify_playlist_ref(service: &str, s: &str) -> Result<String, RpcError>
         .strip_prefix("https://")
         .or_else(|| s.strip_prefix("http://"))
         .unwrap_or(s);
+    let rest = rest.split('#').next().unwrap_or(rest);
     let (host_path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (host, path) = host_path.split_once('/').unwrap_or((host_path, ""));
     let host = host.to_ascii_lowercase();
@@ -423,18 +446,36 @@ pub fn untitled_entry_urls(info: &Value) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter(|e| !e.is_null() && str_of(e, "title").is_none_or(|t| t.trim().is_empty()))
-        .filter_map(|e| str_of(e, "url").or(str_of(e, "webpage_url")).map(str::to_owned))
+        .filter_map(|e| str_of(e, "url").or(str_of(e, "webpage_url")))
+        .filter(|u| {
+            (u.starts_with("https://") || u.starts_with("http://"))
+                && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+        })
+        .map(str::to_owned)
         .take(PLAYLIST_CAP)
         .collect()
 }
 
 /// Адрес для сопоставления: без схемы, `www.`/`m.`, хвостового `/` и параметров.
+/// Служебные адреса SoundCloud сводятся к `api.soundcloud.com/tracks/<N>`.
 fn url_key(u: &str) -> String {
     let u = u.trim();
     let u = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")).unwrap_or(u);
     let u = u.strip_prefix("www.").or_else(|| u.strip_prefix("m.")).unwrap_or(u);
     let u = u.split(['?', '#']).next().unwrap_or(u);
-    u.trim_end_matches('/').to_ascii_lowercase()
+    let u = u.trim_end_matches('/').to_ascii_lowercase();
+    let u = match u.strip_prefix("api-v2.soundcloud.com") {
+        Some(rest) => format!("api.soundcloud.com{rest}"),
+        None => u,
+    };
+    if let Some(rest) = u.strip_prefix("api.soundcloud.com/tracks/")
+        && let Some(id) = rest
+            .strip_prefix("soundcloud%3atracks%3a")
+            .or_else(|| rest.strip_prefix("soundcloud:tracks:"))
+    {
+        return format!("api.soundcloud.com/tracks/{id}");
+    }
+    u
 }
 
 /// Подставляет догруженные полные записи (`-j` по ссылкам) вместо записей без названия.
@@ -467,6 +508,54 @@ pub fn fill_untitled_entries(info: &mut Value, full: &[Value]) {
 }
 
 /// Доп. аргументы yt-dlp для плейлиста: не листать дальше [`PLAYLIST_CAP`] записей.
+/// Процент-кодирование значения query-строки: всё, кроме `A-Za-z0-9-_.~`, пробел → `%20`.
+pub fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Фильтр выдачи YouTube «только плейлисты» (`sp`, уже закодированный для URL).
+pub const YT_PLAYLIST_FILTER: &str = "EgIQAw%253D%253D";
+/// Верхняя граница числа плейлистов в поиске (протокол: `adapter.search_playlists`).
+pub const PLAYLIST_SEARCH_MAX: i64 = 12;
+
+/// Страница выдачи плейлистов YouTube по запросу.
+pub fn youtube_playlist_search_url(query: &str) -> String {
+    format!("https://www.youtube.com/results?search_query={}&sp={YT_PLAYLIST_FILTER}", percent_encode(query))
+}
+
+/// Запись выдачи плейлистов → `{url, title, owner, track_count, cover}`; `None` — не плейлист.
+/// YouTube: плейлист — запись со ссылкой, где есть `list=`; url нормализуется до `/playlist?list=`.
+/// SoundCloud: ссылка проходит через `classify_playlist_ref`, обложка — в большом размере.
+pub fn playlist_entry(service: &str, e: &Value) -> Option<Value> {
+    let title = str_of(e, "title")?;
+    let (url, owner, cover) = match service {
+        "youtube" => {
+            let list = query_param(str_of(e, "url")?.split_once('?')?.1, "list")?;
+            if !is_youtube_list_id(list) {
+                return None;
+            }
+            let owner = str_of(e, "channel").or(str_of(e, "uploader")).unwrap_or("");
+            (youtube_playlist_url(list), owner, best_thumbnail(e))
+        }
+        "soundcloud" => {
+            let url = classify_playlist_ref("soundcloud", str_of(e, "webpage_url").or(str_of(e, "url"))?).ok()?;
+            let owner = str_of(e, "uploader").unwrap_or("");
+            (url, owner, best_thumbnail(e).map(|u| soundcloud_big_cover(&u)))
+        }
+        _ => return None,
+    };
+    let track_count = e.get("playlist_count").and_then(Value::as_u64);
+    Some(json!({"url": url, "title": title, "owner": owner, "track_count": track_count, "cover": cover}))
+}
+
 pub fn playlist_extra() -> Vec<String> {
     vec!["--playlist-end".to_owned(), PLAYLIST_CAP.to_string()]
 }
@@ -510,8 +599,73 @@ pub fn cli_args(opts: &Opts, target: &str) -> Vec<String> {
         a.push(format!("deno:{d}"));
     }
     a.extend(opts.extra.iter().cloned());
+    // `--` — конец опций: адрес из RPC, начинающийся с `-`, не станет флагом yt-dlp
+    a.push("--".into());
     a.push(target.to_owned());
     a
+}
+
+/// Служебный адрес трека `api.soundcloud.com/tracks/<номер>` (или `soundcloud:tracks:<номер>`, `api-v2`): yt-dlp
+/// отдаёт его вместо страницы, если у записи нет `webpage_url`. `rest` — адрес без схемы.
+fn soundcloud_api_track_url(rest: &str) -> Option<String> {
+    let (host, path) = rest.split_once('/')?;
+    if !SC_API_HOSTS.contains(&host.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let id = path.strip_prefix("tracks/")?.trim_end_matches('/');
+    let id = ["soundcloud%3Atracks%3A", "soundcloud%3atracks%3a", "soundcloud:tracks:"]
+        .iter()
+        .find_map(|p| id.strip_prefix(p))
+        .unwrap_or(id);
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // приватный трек: без секретного токена он не откроется
+    let secret = query.split('&').find_map(|kv| kv.strip_prefix("secret_token=")).filter(|s| is_sc_segment(s));
+    Some(match secret {
+        Some(secret) => format!("https://api.soundcloud.com/tracks/{id}?secret_token={secret}"),
+        None => format!("https://api.soundcloud.com/tracks/{id}"),
+    })
+}
+
+/// Адрес трека SoundCloud из `adapter.resolve` (id трека — его ссылка `https://soundcloud.com/<user>/<track>`,
+/// служебный адрес `https://api.soundcloud.com/tracks/<номер>` либо `<user>/<track>`). Иначе None: значения с `-`, пробелами или управляющими символами не пускаем.
+pub fn soundcloud_track_url(s: &str) -> Option<String> {
+    let s = s.trim();
+    if s.is_empty() || s.starts_with('-') || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (user, track, secret) = match s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")) {
+        Some(rest) => {
+            if let Some(url) = soundcloud_api_track_url(rest) {
+                return Some(url);
+            }
+            let (host, path) = rest.split_once('/')?;
+            if !SC_HOSTS.contains(&host.to_ascii_lowercase().as_str()) {
+                return None;
+            }
+            let path = path.split(['?', '#']).next().unwrap_or("");
+            let segs: Vec<&str> = path.split('/').filter(|x| !x.is_empty()).collect();
+            match segs.as_slice() {
+                [user, track] => (*user, *track, None),
+                // приватный трек: третий сегмент — секретный токен `s-…`
+                [user, track, secret] if secret.starts_with("s-") => (*user, *track, Some(*secret)),
+                _ => return None,
+            }
+        }
+        None => match s.split('/').collect::<Vec<_>>().as_slice() {
+            [user, track] => (*user, *track, None),
+            _ => return None,
+        },
+    };
+    if !(is_sc_segment(user) && is_sc_segment(track) && secret.is_none_or(is_sc_segment)) {
+        return None;
+    }
+    Some(match secret {
+        Some(secret) => format!("https://soundcloud.com/{user}/{track}/{secret}"),
+        None => format!("https://soundcloud.com/{user}/{track}"),
+    })
 }
 
 #[cfg(test)]
@@ -617,14 +771,28 @@ mod tests {
     #[test]
     fn classify_codes() {
         let f = classify("ERROR: requested format is not available");
-        assert_eq!(f.code, GENERAL);
+        assert_eq!(f.code, REFUSED);
         assert!(f.message.contains("только поток"));
+        let geo = classify("ERROR: [youtube] x: The uploader has not made this video available in your country");
+        assert_eq!(geo.code, REFUSED);
         assert_eq!(classify("ERROR: Sign in to confirm your age").code, NEED_LOGIN);
         assert_eq!(classify("ERROR: Private video").code, NEED_LOGIN);
         assert_eq!(classify("ERROR: [youtube] gone: Video unavailable").code, NOT_FOUND);
         let other = classify("  boom \n");
         assert_eq!((other.code, other.message.as_str()), (GENERAL, "boom"));
         assert_eq!(classify("").message, "ошибка yt-dlp");
+    }
+
+    #[test]
+    fn classify_forbidden() {
+        let msg = "ERROR: [soundcloud] user/track: Unable to download JSON metadata: HTTP Error 403: Forbidden";
+        assert!(is_forbidden(msg));
+        assert!(!is_forbidden("HTTP Error 404"));
+        let err = classify(msg);
+        assert_eq!(err.code, REFUSED);
+        assert!(err.message.starts_with("Источник отказал в доступе"));
+        // поиск и плейлисты кеш не сбрасывают: обещать этого нельзя
+        assert!(!err.message.contains("кеш"));
     }
 
     #[test]
@@ -647,8 +815,54 @@ mod tests {
         assert_eq!(
             cli_args(&opts, "ytsearch30:daft punk"),
             ["-J", "--no-warnings", "--no-progress", "--flat-playlist", "--cookies-from-browser", "firefox",
-             "--js-runtimes", r"deno:C:\d\deno.exe", "ytsearch30:daft punk"]
+             "--js-runtimes", r"deno:C:\d\deno.exe", "--", "ytsearch30:daft punk"]
         );
+    }
+
+    #[test]
+    fn target_after_end_of_options_marker() {
+        // адрес с `-` в начале не должен читаться как флаг
+        let a = cli_args(&Opts { flat: true, ..Default::default() }, "--exec=calc");
+        assert_eq!(a[a.len() - 2..], ["--".to_string(), "--exec=calc".to_string()]);
+    }
+
+    #[test]
+    fn soundcloud_track_url_accepts_links_and_paths_only() {
+        let ok = |s: &str| soundcloud_track_url(s);
+        assert_eq!(ok("https://soundcloud.com/a/t").as_deref(), Some("https://soundcloud.com/a/t"));
+        assert_eq!(ok("https://m.soundcloud.com/a/t/?si=x").as_deref(), Some("https://soundcloud.com/a/t"));
+        assert_eq!(ok("forss/gone").as_deref(), Some("https://soundcloud.com/forss/gone"));
+        assert_eq!(ok("https://soundcloud.com/a/t/s-AbC12").as_deref(), Some("https://soundcloud.com/a/t/s-AbC12"));
+        for bad in ["", "--exec=calc", "-o/x", "https://evil.example/a/t", "https://soundcloud.com/a", "a b/c", "a/t\n-x", "https://soundcloud.com/a/t --exec"] {
+            assert_eq!(ok(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn soundcloud_track_url_accepts_api_addresses() {
+        let ok = |s: &str| soundcloud_track_url(s);
+        let want = Some("https://api.soundcloud.com/tracks/47127631");
+        for s in [
+            "https://api.soundcloud.com/tracks/soundcloud%3Atracks%3A47127631",
+            "https://api.soundcloud.com/tracks/soundcloud:tracks:47127631",
+            "https://api.soundcloud.com/tracks/47127631",
+            "https://api-v2.soundcloud.com/tracks/47127631?client_id=x",
+        ] {
+            assert_eq!(ok(s).as_deref(), want, "{s:?}");
+        }
+        assert_eq!(
+            ok("https://api.soundcloud.com/tracks/1?secret_token=s-AbC").as_deref(),
+            Some("https://api.soundcloud.com/tracks/1?secret_token=s-AbC")
+        );
+        for bad in [
+            "https://api.soundcloud.com/tracks/",
+            "https://api.soundcloud.com/tracks/abc",
+            "https://api.soundcloud.com/tracks/1/stream",
+            "https://api.soundcloud.com/users/1",
+            "https://api.evil.example/tracks/1",
+        ] {
+            assert_eq!(ok(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
@@ -662,7 +876,7 @@ mod tests {
             cli_args(&opts, "https://www.youtube.com/watch?v=abc"),
             ["-j", "--no-simulate", "--force-overwrites", "-o", r"C:\t\youtube-%(id)s.%(ext)s",
              "--no-warnings", "--no-progress", "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp4]",
-             "https://www.youtube.com/watch?v=abc"]
+             "--", "https://www.youtube.com/watch?v=abc"]
         );
     }
 
@@ -762,6 +976,62 @@ mod tests {
     }
 
     #[test]
+    fn percent_encode_keeps_unreserved_and_encodes_rest() {
+        assert_eq!(percent_encode("lofi beats"), "lofi%20beats");
+        assert_eq!(percent_encode("AZaz09-_.~"), "AZaz09-_.~");
+        assert_eq!(percent_encode("rock & roll/ж?"), "rock%20%26%20roll%2F%D0%B6%3F");
+    }
+
+    #[test]
+    fn youtube_playlist_search_url_has_filter() {
+        assert_eq!(
+            youtube_playlist_search_url("lofi mix"),
+            "https://www.youtube.com/results?search_query=lofi%20mix&sp=EgIQAw%253D%253D"
+        );
+    }
+
+    #[test]
+    fn youtube_playlist_entry_from_search_result() {
+        let e = json!({
+            "title": "Lofi House 2026", "channel": "Lofi Girl", "uploader": "Lofi Girl",
+            "thumbnails": [{"url": "s", "width": 360, "height": 202}, {"url": "b", "width": 720, "height": 404}],
+            "ie_key": "YoutubeTab", "id": "PLaklDK5Yxuss", "_type": "url",
+            "url": "https://www.youtube.com/playlist?list=PLaklDK5Yxuss"
+        });
+        assert_eq!(
+            playlist_entry("youtube", &e).unwrap(),
+            json!({"url": "https://www.youtube.com/playlist?list=PLaklDK5Yxuss", "title": "Lofi House 2026",
+                   "owner": "Lofi Girl", "track_count": null, "cover": "s"})
+        );
+        // ссылка с другими параметрами и без uploader
+        let watch = json!({"title": "Mix", "channel": "Chan", "url": "https://www.youtube.com/watch?v=abc&list=PL123&index=2"});
+        let p = playlist_entry("youtube", &watch).unwrap();
+        assert_eq!(p["url"], "https://www.youtube.com/playlist?list=PL123");
+        assert_eq!(p["cover"], Value::Null);
+        assert_eq!(p["track_count"], Value::Null);
+        // видео без list= — не плейлист; без названия — пропуск
+        assert!(playlist_entry("youtube", &json!({"title": "Clip", "url": "https://www.youtube.com/watch?v=abc"})).is_none());
+        assert!(playlist_entry("youtube", &json!({"url": "https://www.youtube.com/playlist?list=PL1"})).is_none());
+        assert!(playlist_entry("deezer", &e).is_none());
+    }
+
+    #[test]
+    fn soundcloud_playlist_entry_is_normalised() {
+        let e = json!({
+            "title": "Mix 1", "uploader": "u", "playlist_count": 7,
+            "url": "https://soundcloud.com/u/sets/mix-1/",
+            "thumbnails": [{"url": "https://i1.sndcdn.com/artworks-x-t300x300.jpg", "width": 300, "height": 300}]
+        });
+        let p = playlist_entry("soundcloud", &e).unwrap();
+        assert_eq!(p["url"], "https://soundcloud.com/u/sets/mix-1");
+        assert_eq!(p["owner"], "u");
+        assert_eq!(p["track_count"], 7);
+        assert_eq!(p["cover"], "https://i1.sndcdn.com/artworks-x-t500x500.jpg");
+        // ссылка не на плейлист — пропуск
+        assert!(playlist_entry("soundcloud", &json!({"title": "T", "url": "https://soundcloud.com/u/track"})).is_none());
+    }
+
+    #[test]
     fn playlist_maps_tracks_and_drops_stubs() {
         let info = json!({"title": "Миксы", "entries": [
             {"_type": "url", "ie_key": "Youtube", "id": "abc", "title": "Daft Punk - One More Time", "duration": 320.0},
@@ -798,13 +1068,13 @@ mod tests {
         assert_eq!(
             cli_args(&opts, PLAYLISTS_URL),
             ["-J", "--no-warnings", "--no-progress", "--flat-playlist", "--cookies-from-browser", "firefox",
-             "--js-runtimes", "deno:d", PLAYLISTS_URL]
+             "--js-runtimes", "deno:d", "--", PLAYLISTS_URL]
         );
         let opts = Opts { flat: true, extra: playlist_extra(), ..Default::default() };
         assert_eq!(
             cli_args(&opts, "https://www.youtube.com/playlist?list=LL"),
             ["-J", "--no-warnings", "--no-progress", "--flat-playlist", "--playlist-end", "2000",
-             "https://www.youtube.com/playlist?list=LL"]
+             "--", "https://www.youtube.com/playlist?list=LL"]
         );
     }
 
@@ -835,5 +1105,68 @@ mod tests {
         assert_eq!(c[1]["count"], 9);
         assert!(classify_playlist_ref("youtube", c[1]["id"].as_str().unwrap()).is_ok());
         assert!(is_no_playlists_tab("ERROR: [youtube:tab] @MrBeast: This channel does not have a playlists tab"));
+    }
+
+    #[test]
+    fn is_forbidden_recognises_classified_403() {
+        let wrapped = classify("ERROR: HTTP Error 403: Forbidden").message;
+        assert!(is_forbidden(&wrapped));
+        assert!(is_forbidden("Источник отказал в доступе (HTTP 403)"));
+    }
+
+    #[test]
+    fn classify_orders_403_before_cookies_and_narrows_404() {
+        // подсказка про cookies в ошибке 403 не должна помечать аккаунт протухшим
+        let f = classify("ERROR: HTTP Error 403: Forbidden; pass --cookies to yt-dlp");
+        assert_eq!(f.code, REFUSED);
+        assert!(f.message.starts_with("Источник отказал в доступе"));
+        // явный вход важнее 403, а одни cookies без 403 → NEED_LOGIN
+        assert_eq!(classify("Sign in to confirm (HTTP 403)").code, NEED_LOGIN);
+        assert_eq!(classify("ERROR: Use --cookies-from-browser").code, NEED_LOGIN);
+        // «fragment 404» — не NOT_FOUND, а явный 404 — NOT_FOUND
+        assert_eq!(classify("ERROR: fragment 404 failed to download").code, GENERAL);
+        assert_eq!(classify("ERROR: HTTP Error 404: Not Found").code, NOT_FOUND);
+        assert_eq!(classify("ERROR: 404: Not Found").code, NOT_FOUND);
+    }
+
+    #[test]
+    fn untitled_entry_urls_filters_unsafe_urls() {
+        let info = json!({"entries": [
+            {"url": "https://soundcloud.com/u/ok"},
+            {"url": "http://soundcloud.com/u/ok2"},
+            {"url": "--exec=calc"},
+            {"url": "file:///etc/passwd"},
+            {"url": "https://soundcloud.com/u/with space"},
+            {"url": "https://soundcloud.com/u/ctrl\nline"},
+        ]});
+        assert_eq!(
+            untitled_entry_urls(&info),
+            ["https://soundcloud.com/u/ok", "http://soundcloud.com/u/ok2"]
+        );
+    }
+
+    #[test]
+    fn url_key_normalises_soundcloud_api_urls() {
+        let want = "api.soundcloud.com/tracks/47127631";
+        for u in [
+            "https://api.soundcloud.com/tracks/47127631",
+            "https://api-v2.soundcloud.com/tracks/47127631?client_id=x",
+            "https://api-v2.soundcloud.com/tracks/soundcloud%3Atracks%3A47127631",
+            "https://api.soundcloud.com/tracks/soundcloud:tracks:47127631/",
+        ] {
+            assert_eq!(url_key(u), want, "{u:?}");
+        }
+    }
+
+    #[test]
+    fn classify_playlist_ref_strips_fragment() {
+        assert_eq!(
+            classify_playlist_ref("youtube", "https://www.youtube.com/playlist?list=PL1#x").unwrap(),
+            "https://www.youtube.com/playlist?list=PL1"
+        );
+        assert_eq!(
+            classify_playlist_ref("soundcloud", "https://soundcloud.com/u/sets/s#t=10").unwrap(),
+            "https://soundcloud.com/u/sets/s"
+        );
     }
 }

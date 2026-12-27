@@ -11,42 +11,35 @@ msgstr[0] "{n} релиз"
 msgstr[1] "{n} релиза"
 msgstr[2] "{n} релизов"
 
-#: app-slint/src/presenter/home.rs:540
+#: app-slint/src/presenter/home.rs:651
 msgid "{n} день назад"
 msgid_plural "{n} дней назад"
 msgstr[0] "{n} день назад"
 msgstr[1] "{n} дня назад"
 msgstr[2] "{n} дней назад"
 
-#: app-slint/src/presenter/home.rs:575
-#: app-slint/src/presenter/home.rs:576
-#: app-slint/src/presenter/home.rs:577
+#: app-slint/src/presenter/home.rs:707
+#: app-slint/src/presenter/home.rs:708
+#: app-slint/src/presenter/home.rs:709
 msgid "{n} день"
 msgid_plural "{n} дней"
 msgstr[0] "{n} день"
 msgstr[1] "{n} дня"
 msgstr[2] "{n} дней"
 
-#: app-slint/src/presenter/now_artist.rs:35
-msgid "{n} трек в фонотеке"
-msgid_plural "{n} треков в фонотеке"
-msgstr[0] "{n} трек в фонотеке"
-msgstr[1] "{n} трека в фонотеке"
-msgstr[2] "{n} треков в фонотеке"
-
-#: app-slint/src/presenter/now_artist.rs:92
-msgid "{n} слушатель"
-msgid_plural "{n} слушателей"
-msgstr[0] "{n} слушатель"
-msgstr[1] "{n} слушателя"
-msgstr[2] "{n} слушателей"
-
-#: app-slint/src/presenter/playlists.rs:217
+#: app-slint/src/presenter/playlists.rs:237
 msgid "В «Избранное» добавлен {n} трек"
 msgid_plural "В «Избранное» добавлено {n} треков"
 msgstr[0] "В «Избранное» добавлен {n} трек"
 msgstr[1] "В «Избранное» добавлено {n} трека"
 msgstr[2] "В «Избранное» добавлено {n} треков"
+
+#: app-slint/src/presenter/profile.rs:122
+msgid "{n} раз"
+msgid_plural "{n} раз"
+msgstr[0] "{n} раз"
+msgstr[1] "{n} раза"
+msgstr[2] "{n} раз"
 
 #: app-slint/src/presenter/smart.rs:486
 msgid "не слушал {n} день"
@@ -69,77 +62,77 @@ msgstr[0] "добавлен за {n} день"
 msgstr[1] "добавлен за {n} дня"
 msgstr[2] "добавлен за {n} дней"
 
-#: app-slint/src/presenter/tools.rs:302
+#: app-slint/src/presenter/tools.rs:306
 msgid "{n} песня с копиями"
 msgid_plural "{n} песен с копиями"
 msgstr[0] "{n} песня с копиями"
 msgstr[1] "{n} песни с копиями"
 msgstr[2] "{n} песен с копиями"
 
-#: app-slint/src/presenter/tools.rs:303
-#: app-slint/src/presenter/tools.rs:382
-#: app-slint/src/presenter/tools.rs:420
+#: app-slint/src/presenter/tools.rs:307
+#: app-slint/src/presenter/tools.rs:417
+#: app-slint/src/presenter/tools.rs:465
 msgid "{n} файл"
 msgid_plural "{n} файлов"
 msgstr[0] "{n} файл"
 msgstr[1] "{n} файла"
 msgstr[2] "{n} файлов"
 
-#: app-slint/src/presenter/tools.rs:307
+#: app-slint/src/presenter/tools.rs:311
 msgid "{n} нечитаемый файл"
 msgid_plural "{n} нечитаемых файлов"
 msgstr[0] "{n} нечитаемый файл"
 msgstr[1] "{n} нечитаемых файла"
 msgstr[2] "{n} нечитаемых файлов"
 
-#: app-slint/src/presenter/tools.rs:385
+#: app-slint/src/presenter/tools.rs:420
 msgid "{n} папка"
 msgid_plural "{n} папок"
 msgstr[0] "{n} папка"
 msgstr[1] "{n} папки"
 msgstr[2] "{n} папок"
 
-#: ui/playlists.slint:485
+#: ui/pl_grid.slint:343
 msgid "{n} плейлист"
 msgid_plural "{n} плейлистов"
 msgstr[0] "{n} плейлист"
 msgstr[1] "{n} плейлиста"
 msgstr[2] "{n} плейлистов"
 
-#: ui/screens.slint:988
-#: ui/stats.slint:301
-#: ui/stats.slint:346
-msgid "{n} прослушивание"
-msgid_plural "{n} прослушиваний"
-msgstr[0] "{n} прослушивание"
-msgstr[1] "{n} прослушивания"
-msgstr[2] "{n} прослушиваний"
-
-#: ui/smart.slint:109
-#: ui/smart.slint:188
-#: ui/theme.slint:280
+#: ui/smart.slint:113
+#: ui/smart.slint:193
+#: ui/theme.slint:359
 msgid "{n} трек"
 msgid_plural "{n} треков"
 msgstr[0] "{n} трек"
 msgstr[1] "{n} трека"
 msgstr[2] "{n} треков"
 
-#: ui/theme.slint:284
-#: app-slint/src/presenter.rs:2994
+#: ui/stats.slint:312
+#: ui/stats.slint:361
+#: app-slint/src/presenter/history.rs:423
+msgid "{n} прослушивание"
+msgid_plural "{n} прослушиваний"
+msgstr[0] "{n} прослушивание"
+msgstr[1] "{n} прослушивания"
+msgstr[2] "{n} прослушиваний"
+
+#: ui/theme.slint:363
+#: app-slint/src/presenter.rs:3586
 msgid "{n} альбом"
 msgid_plural "{n} альбомов"
 msgstr[0] "{n} альбом"
 msgstr[1] "{n} альбома"
 msgstr[2] "{n} альбомов"
 
-#: ui/theme.slint:288
+#: ui/theme.slint:367
 msgid "{n} исполнитель"
 msgid_plural "{n} исполнителей"
 msgstr[0] "{n} исполнитель"
 msgstr[1] "{n} исполнителя"
 msgstr[2] "{n} исполнителей"
 
-#: ui/tools.slint:133
+#: ui/tools.slint:173
 msgid "Теги: {n} трек"
 msgid_plural "Теги: {n} треков"
 msgstr[0] "Теги: {n} трек"

@@ -1,5 +1,5 @@
-//! Настройка «Размытие» («Оформление»): в каких частях окна видна размытая обложка играющего
-//! трека — левая панель, центр, правая панель, нижняя панель, — и прозрачность и тон вуали над ней.
+//! Настройка «Обложка на фоне» («Оформление»): видна ли за страницей размытая обложка играющего
+//! трека, прозрачность и тон вуали над ней.
 //! Только на этом устройстве:
 //! файл `blur.json` в папке данных. Состояние в UI — глобальное `Ambient`.
 
@@ -15,10 +15,7 @@ use crate::Ambient;
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BlurZones {
-    pub left: bool,
     pub center: bool,
-    pub right: bool,
-    pub bottom: bool,
     /// прозрачность вуали: 0 плотнее … 1 прозрачнее
     pub clarity: f32,
     /// тон вуали: 0 темнее … 1 светлее, 0,5 — цвет темы
@@ -27,7 +24,7 @@ pub struct BlurZones {
 
 impl Default for BlurZones {
     fn default() -> Self {
-        Self { left: true, center: true, right: true, bottom: true, clarity: 0.5, tone: 0.5 }
+        Self { center: true, clarity: 0.5, tone: 0.5 }
     }
 }
 
@@ -46,16 +43,69 @@ pub fn load(path: &Path) -> BlurZones {
     }
 }
 
-/// Сохраняет настройку. Ошибки записи только в лог.
-pub fn save(path: &Path, zones: BlurZones) {
+#[cfg(not(test))]
+static WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<(PathBuf, String)>> = std::sync::OnceLock::new();
+
+#[cfg(not(test))]
+fn writer() -> Option<&'static std::sync::mpsc::Sender<(PathBuf, String)>> {
+    if let Some(tx) = WRITER.get() {
+        return Some(tx);
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
+    match std::thread::Builder::new().name("blur-zones-save".into()).spawn(move || {
+        while let Ok((mut path, mut text)) = rx.recv() {
+            // Сливаем накопившиеся сообщения: пишем только самую свежую версию.
+            while let Ok(next) = rx.try_recv() {
+                (path, text) = next;
+            }
+            write_text(&path, text);
+        }
+    }) {
+        Ok(_) => {
+            let _ = WRITER.set(tx);
+            WRITER.get()
+        }
+        Err(e) => {
+            log::warn!("blur: не удалось запустить поток записи: {e}");
+            None
+        }
+    }
+}
+
+fn write_text(path: &Path, text: String) {
     let result = (|| -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, serde_json::to_string(&zones).map_err(std::io::Error::other)?)
+        crate::atomic_file::write(path, text)
     })();
     if let Err(e) = result {
         log::warn!("blur: не удалось сохранить {}: {e}", path.display());
+    }
+}
+
+/// Сохраняет настройку в фоновом потоке. Ошибки записи только в лог.
+pub fn save(path: &Path, zones: BlurZones) {
+    let text = match serde_json::to_string(&zones) {
+        Ok(text) => text,
+        Err(e) => {
+            log::warn!("blur: не удалось сохранить {}: {e}", path.display());
+            return;
+        }
+    };
+    #[cfg(test)]
+    {
+        write_text(path, text);
+    }
+    #[cfg(not(test))]
+    match writer() {
+        Some(tx) => {
+            if let Err(err) = tx.send((path.to_path_buf(), text)) {
+                let (path, text) = err.0;
+                write_text(&path, text);
+            }
+        }
+        None => write_text(path, text),
     }
 }
 
@@ -65,10 +115,7 @@ impl Presenter {
         let zones = load(&path);
         if let Some(ui) = self.ui() {
             let a = ui.global::<Ambient>();
-            a.set_left(zones.left);
             a.set_center(zones.center);
-            a.set_right(zones.right);
-            a.set_bottom(zones.bottom);
             a.set_clarity(zones.clarity.clamp(0.0, 1.0));
             a.set_tone(zones.tone.clamp(0.0, 1.0));
         }
@@ -82,10 +129,7 @@ impl Presenter {
         save(
             path,
             BlurZones {
-                left: a.get_left(),
                 center: a.get_center(),
-                right: a.get_right(),
-                bottom: a.get_bottom(),
                 clarity: a.get_clarity(),
                 tone: a.get_tone(),
             },
@@ -106,7 +150,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, r#"{"center":false}"#).unwrap();
         assert_eq!(load(&path), BlurZones { center: false, ..BlurZones::default() });
-        let z = BlurZones { left: false, center: true, right: false, bottom: true, clarity: 0.25, tone: 0.75 };
+        let z = BlurZones { center: true, clarity: 0.25, tone: 0.75 };
         save(&path, z);
         assert_eq!(load(&path), z);
         let _ = std::fs::remove_dir_all(&dir);

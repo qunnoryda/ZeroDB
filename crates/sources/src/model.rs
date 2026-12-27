@@ -77,6 +77,8 @@ pub struct DownloadSpec {
     pub expected_size: Option<u64>,
     /// Whether the server is known to honour HTTP Range requests (resume).
     pub supports_range: bool,
+    /// How the bytes are laid out on the server.
+    pub layout: core_model::stream::StreamLayout,
 }
 
 /// Converts a JSON string or number to a string. Other JSON types give `None`.

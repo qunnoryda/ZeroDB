@@ -19,6 +19,9 @@ use symphonia::core::io::MediaSource;
 const WAIT_SLICE: Duration = Duration::from_millis(100);
 /// Пауза, если ОС вернула 0 байт, хотя по контракту данные уже записаны.
 const ZERO_READ_BACKOFF: Duration = Duration::from_millis(10);
+/// Сколько подряд нулевых чтений терпим, прежде чем признать файл испорченным (≈3 с). Без предела
+/// читатель крутился бы вечно, если файл усечён или заменён, а учёт загрузки говорит, что байты есть.
+const ZERO_READ_LIMIT: u32 = 300;
 
 /// Читатель растущего файла: `Read + Seek + MediaSource` для `MediaSourceStream`.
 pub struct LiveSource {
@@ -70,6 +73,7 @@ impl Read for LiveSource {
         if buf.is_empty() {
             return Ok(0);
         }
+        let mut zero_reads = 0u32;
         loop {
             match self.feed.wait_for(self.pos, self.epoch, WAIT_SLICE) {
                 LiveWait::Ready { end } => {
@@ -79,6 +83,13 @@ impl Read for LiveSource {
                     let n = self.file.read(&mut buf[..want])?;
                     if n == 0 {
                         // Контракт говорит, что байты есть, но ОС их пока не отдала: подождём.
+                        zero_reads += 1;
+                        if zero_reads > ZERO_READ_LIMIT {
+                            return Err(io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "файл короче записанного: возможно, его удалили или заменили",
+                            ));
+                        }
                         thread::sleep(ZERO_READ_BACKOFF);
                         continue;
                     }
@@ -198,6 +209,26 @@ mod tests {
             res.is_err(),
             "ожидалась ошибка после abort, получено {res:?}"
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_shorter_than_recorded_ends_with_error() {
+        // Учёт говорит, что записано 100 байт, а на диске пусто: читатель не должен висеть.
+        let path = temp_path("short");
+        File::create(&path).unwrap();
+        let feed = LiveFile::new(100, None);
+        let mut src = LiveSource::open(&path, Arc::clone(&feed)).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            let _ = tx.send(src.read(&mut buf).map_err(|e| e.kind()));
+        });
+        let res = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("читатель не должен зависать на испорченном файле");
+        assert_eq!(res, Err(io::ErrorKind::UnexpectedEof));
         let _ = std::fs::remove_file(&path);
     }
 

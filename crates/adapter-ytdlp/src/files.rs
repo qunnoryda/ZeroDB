@@ -8,6 +8,9 @@ use std::time::{Duration, SystemTime};
 /// Сколько хранить скачанные файлы (ZeroDB копирует их сразу).
 pub const FILE_TTL: Duration = Duration::from_secs(3600);
 
+/// Запомненный `client_id` SoundCloud (`soundcloud.rs`).
+pub const SOUNDCLOUD_ID_FILE: &str = "soundcloud-client-id.txt";
+
 fn env_dir(key: &str) -> Option<PathBuf> {
     env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
@@ -58,7 +61,8 @@ pub fn cleanup_old_files(dir: &Path, now: SystemTime) {
         let Ok(meta) = entry.metadata() else {
             continue;
         };
-        if !meta.is_file() {
+        // ключ SoundCloud живёт долго, доставать его заново — лишняя секунда перед треком
+        if !meta.is_file() || entry.file_name() == SOUNDCLOUD_ID_FILE {
             continue;
         }
         let Ok(modified) = meta.modified() else {

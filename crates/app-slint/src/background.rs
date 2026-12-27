@@ -15,7 +15,7 @@ use slint::ComponentHandle;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 
 use crate::tray::{self, Tray, TrayEvent};
-use crate::{AppWindow, TrayPlayer, media_controls, with_presenter};
+use crate::{AppWindow, CoverSync, TrayPlayer, media_controls, with_presenter};
 
 /// Владелец следующего создаваемого окна — плеера у значка (окно с владельцем не попадает на
 /// панель задач, см. `main`). 0 — обычное окно.
@@ -45,6 +45,7 @@ pub struct Background {
     sync_timer: slint::Timer,
     tip_timer: slint::Timer,
     tip: RefCell<String>,
+    cover_key: Rc<RefCell<Option<(i32, i32)>>>,
 }
 
 impl Background {
@@ -72,6 +73,7 @@ impl Background {
             sync_timer: slint::Timer::default(),
             tip_timer: slint::Timer::default(),
             tip: RefCell::new(String::new()),
+            cover_key: Rc::new(RefCell::new(None)),
         });
         let weak = Rc::downgrade(&bg);
         let tray = Tray::new("ZeroDB", instance_key, move |event| {
@@ -167,8 +169,10 @@ impl Background {
     }
 
     /// Главное окно закрыто крестиком: музыка продолжает играть, программа остаётся в трее.
-    fn main_closed(&self) {
+    fn main_closed(self: &Rc<Self>) {
         self.main_hidden.set(true);
+        let weak = Rc::downgrade(self);
+        crate::memory::trim_later(move || weak.upgrade().is_some_and(|bg| bg.main_hidden.get()));
         if !self.popup_open.get() {
             self.go_quiet();
         }
@@ -238,9 +242,10 @@ impl Background {
         }
         let popup = self.popup.as_weak();
         let ui = self.ui.clone();
+        let cover_key = self.cover_key.clone();
         self.sync_timer.start(slint::TimerMode::Repeated, Duration::from_millis(200), move || {
             if let (Some(popup), Some(ui)) = (popup.upgrade(), ui.upgrade()) {
-                copy_state(&ui, &popup);
+                copy_state(&ui, &popup, &mut cover_key.borrow_mut());
             }
         });
     }
@@ -260,7 +265,7 @@ impl Background {
 
     fn sync(&self) {
         if let Some(ui) = self.ui.upgrade() {
-            copy_state(&ui, &self.popup);
+            copy_state(&ui, &self.popup, &mut self.cover_key.borrow_mut());
         }
     }
 
@@ -296,22 +301,35 @@ fn tip_text(has_track: bool, title: &str, artist: &str) -> String {
     if artist.is_empty() { format!("{title} · ZeroDB") } else { format!("{title} — {artist}") }
 }
 
-fn copy_state(ui: &AppWindow, p: &TrayPlayer) {
-    p.set_theme_mode(ui.get_theme_mode());
-    p.set_has_track(ui.get_has_track());
-    p.set_is_playing(ui.get_is_playing());
-    p.set_now_title(ui.get_now_title());
-    p.set_now_artist(ui.get_now_artist());
-    p.set_now_cover(ui.get_now_cover());
-    p.set_now_has_cover(ui.get_now_has_cover());
-    p.set_position_ms(ui.get_position_ms());
-    p.set_duration_ms(ui.get_duration_ms());
-    p.set_volume(ui.get_volume());
-    p.set_muted(ui.get_muted());
-    p.set_shuffle(ui.get_shuffle());
-    p.set_repeat_mode(ui.get_repeat_mode());
-    p.set_wait_text(ui.get_wait_text());
-    p.set_waiting(ui.get_wait_pending());
+/// Обновляет свойство окна трея только при изменении значения (иначе лишние уведомления в Slint).
+fn set_if_changed<T: PartialEq>(current: T, next: T, set: impl FnOnce(T)) {
+    if current != next {
+        set(next);
+    }
+}
+
+fn copy_state(ui: &AppWindow, p: &TrayPlayer, last_cover_key: &mut Option<(i32, i32)>) {
+    set_if_changed(p.get_theme_mode(), ui.get_theme_mode(), |v| p.set_theme_mode(v));
+    set_if_changed(p.get_has_track(), ui.get_has_track(), |v| p.set_has_track(v));
+    set_if_changed(p.get_is_playing(), ui.get_is_playing(), |v| p.set_is_playing(v));
+    set_if_changed(p.get_now_title(), ui.get_now_title(), |v| p.set_now_title(v));
+    set_if_changed(p.get_now_artist(), ui.get_now_artist(), |v| p.set_now_artist(v));
+    // У обложки нет публичного ключа в Presenter; ориентируемся на id трека и эпоху обложек.
+    let has_cover = ui.get_now_has_cover();
+    let cover_key = has_cover.then(|| (ui.get_now_recording_id(), ui.global::<CoverSync>().get_epoch()));
+    if *last_cover_key != cover_key {
+        p.set_now_cover(if has_cover { ui.get_now_cover() } else { slint::Image::default() });
+        *last_cover_key = cover_key;
+    }
+    set_if_changed(p.get_now_has_cover(), has_cover, |v| p.set_now_has_cover(v));
+    set_if_changed(p.get_position_ms(), ui.get_position_ms(), |v| p.set_position_ms(v));
+    set_if_changed(p.get_duration_ms(), ui.get_duration_ms(), |v| p.set_duration_ms(v));
+    set_if_changed(p.get_volume(), ui.get_volume(), |v| p.set_volume(v));
+    set_if_changed(p.get_muted(), ui.get_muted(), |v| p.set_muted(v));
+    set_if_changed(p.get_shuffle(), ui.get_shuffle(), |v| p.set_shuffle(v));
+    set_if_changed(p.get_repeat_mode(), ui.get_repeat_mode(), |v| p.set_repeat_mode(v));
+    set_if_changed(p.get_wait_text(), ui.get_wait_text(), |v| p.set_wait_text(v));
+    set_if_changed(p.get_waiting(), ui.get_wait_pending(), |v| p.set_waiting(v));
 }
 
 #[cfg(test)]

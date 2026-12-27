@@ -12,6 +12,8 @@ use crate::enrich::{LyricsKind, SOURCE_LRCLIB, SOURCE_MANUAL};
 const KV_LYRICS_TRANSLIT: &str = "lyrics.transliterate";
 /// Смещение синхронизации в мс: ключ `lyrics.offset.<recording_id>`.
 const LYRICS_OFFSET_PREFIX: &str = "lyrics.offset.";
+/// Отметка: старые тексты уже поставлены на обновление ради разметки по словам.
+pub(super) const KV_LYRICS_WORDS: &str = "internal.lyrics_words";
 /// Предел смещения: больше минуты сдвиг уже не про синхронизацию, а про другой текст.
 const LYRICS_OFFSET_LIMIT_MS: i64 = 60_000;
 

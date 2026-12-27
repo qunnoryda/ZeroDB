@@ -90,9 +90,11 @@ pub enum AdapterCommand {
     Disconnect { adapter_id: String, service: String },
     /// Лайки и плейлисты аккаунта: придёт `CoreEvent::AdapterCollections`.
     Collections { adapter_id: String, service: String },
-    /// Скопировать плейлист сервиса (id из `Collections` или ссылка) в новый плейлист ZeroDB:
-    /// придёт `CoreEvent::AdapterImport`.
-    ImportPlaylist { adapter_id: String, service: String, id_or_url: String },
+    /// Открыть плейлист сервиса (id из `Collections` или ссылка) просмотром: сразу придёт
+    /// `PlaylistEvent::PreviewOpened` (пустой плейлист-просмотр, его можно открыть), затем
+    /// `CoreEvent::AdapterImport` — треки на месте. В фонотеку он попадает только по
+    /// `PlaylistCommand::KeepPreview`. `title` — название, если уже известно (из выдачи поиска).
+    ImportPlaylist { adapter_id: String, service: String, id_or_url: String, title: String },
 }
 
 /// Папка, из которой ядро принимает файлы, скачанные адаптерами (`adapter.resolve` → `file`):

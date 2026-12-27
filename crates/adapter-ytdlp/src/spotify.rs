@@ -104,11 +104,11 @@ pub fn parse_embed(html: &str) -> Option<(String, Vec<SpTrack>)> {
         .filter(|t| t.get("entityType").and_then(Value::as_str).is_none_or(|ty| ty == "track"))
         .filter_map(|t| {
             let title = t.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
-            let artists = t
-                .get("subtitle")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .split(',')
+            let subtitle = t.get("subtitle").and_then(Value::as_str).unwrap_or("");
+            // Spotify разделяет исполнителей «,\u{a0}»; обычная запятая бывает внутри имени («Tyler, The Creator»).
+            let sep = if subtitle.contains(",\u{a0}") { ",\u{a0}" } else { "," };
+            let artists = subtitle
+                .split(sep)
                 .map(str::trim)
                 .filter(|a| !a.is_empty())
                 .map(str::to_owned)
@@ -138,6 +138,9 @@ fn title_matches(want: &str, got: &str) -> bool {
 
 fn artist_matches(want: &[String], got: &str) -> bool {
     let got = norm(got);
+    if got.is_empty() {
+        return false;
+    }
     want.iter().map(|a| norm(a)).any(|a| !a.is_empty() && (got == a || got.contains(&a) || a.contains(&got)))
 }
 
@@ -149,15 +152,32 @@ fn duration_matches(want: Option<u64>, got: Option<u64>) -> bool {
     }
 }
 
+const VERSION_WORDS: [&str; 8] = ["live", "remix", "instrumental", "karaoke", "cover", "acoustic", "sped up", "slowed"];
+
+fn has_word(hay: &str, word: &str) -> bool {
+    format!(" {hay} ").contains(&format!(" {word} "))
+}
+
 /// Лучший трек Deezer из выдачи поиска для трека Spotify (треки — в формате протокола).
 pub fn pick(t: &SpTrack, candidates: &[Value]) -> Option<Value> {
+    let want_title = norm(&t.title);
     candidates
         .iter()
-        .find(|c| {
+        .filter(|c| {
             let s = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("");
             title_matches(&t.title, s("title"))
                 && artist_matches(&t.artists, s("artist"))
                 && duration_matches(t.duration_ms, c.get("duration_ms").and_then(Value::as_u64))
+        })
+        .min_by_key(|c| {
+            let got = norm(c.get("title").and_then(Value::as_str).unwrap_or(""));
+            if got == want_title {
+                0u8
+            } else if VERSION_WORDS.iter().any(|w| has_word(&got, w) && !has_word(&want_title, w)) {
+                2
+            } else {
+                1
+            }
         })
         .cloned()
 }
@@ -179,14 +199,14 @@ fn search_retry(query: &str) -> Result<Vec<Value>, RpcError> {
 }
 
 /// Трек Spotify → трек Deezer: сначала точный запрос по полям, потом свободный.
-fn find_on_deezer(t: &SpTrack) -> Option<Value> {
+fn find_on_deezer(t: &SpTrack) -> Result<Option<Value>, RpcError> {
     let artist = t.artists.first().map(String::as_str).unwrap_or("");
     let exact = format!("artist:\"{}\" track:\"{}\"", artist.replace('"', ""), t.title.replace('"', ""));
-    if let Some(hit) = search_retry(&exact).ok().and_then(|c| pick(t, &c)) {
-        return Some(hit);
+    if let Some(hit) = pick(t, &search_retry(&exact)?) {
+        return Ok(Some(hit));
     }
     let free = format!("{artist} {}", t.title);
-    search_retry(&free).ok().and_then(|c| pick(t, &c))
+    Ok(pick(t, &search_retry(&free)?))
 }
 
 fn fetch_embed(kind: &Kind, id: &str) -> Result<String, RpcError> {
@@ -214,15 +234,39 @@ pub fn playlist(id_or_url: &str) -> Result<Value, RpcError> {
         return Err(RpcError::new(NOT_FOUND, "В плейлисте Spotify нет треков или он закрыт"));
     }
     let chunk = sp_tracks.len().div_ceil(WORKERS).max(1);
-    let found: Vec<Option<Value>> = std::thread::scope(|scope| {
+    let found: Vec<Result<Option<Value>, RpcError>> = std::thread::scope(|scope| {
         let handles: Vec<_> = sp_tracks
             .chunks(chunk)
-            .map(|part| scope.spawn(move || part.iter().map(find_on_deezer).collect::<Vec<_>>()))
+            .map(|part| (part.len(), scope.spawn(move || part.iter().map(find_on_deezer).collect::<Vec<_>>())))
             .collect();
-        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+        handles
+            .into_iter()
+            .flat_map(|(len, h)| h.join().unwrap_or_else(|_| (0..len).map(|_| Ok(None)).collect()))
+            .collect()
     });
-    let not_found = found.iter().filter(|f| f.is_none()).count();
-    let tracks: Vec<Value> = found.into_iter().flatten().collect();
+    let mut tracks = Vec::new();
+    let mut not_found = 0usize;
+    let mut errors = 0usize;
+    let mut first_err: Option<RpcError> = None;
+    for res in found {
+        match res {
+            Ok(Some(v)) => tracks.push(v),
+            Ok(None) => not_found += 1,
+            Err(e) => {
+                not_found += 1;
+                errors += 1;
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    if let Some(e) = first_err {
+        if tracks.is_empty() {
+            return Err(e);
+        }
+        crate::rpc::log(format!("spotify {id}: ошибок поиска в Deezer: {errors} ({})", e.message));
+    }
     crate::rpc::log(format!("spotify {id}: {} из {} найдено в Deezer", tracks.len(), sp_tracks.len()));
     Ok(json!({"title": title, "tracks": tracks, "not_found": not_found}))
 }
@@ -269,5 +313,48 @@ mod tests {
         assert_eq!(pick(&t, &cands).unwrap()["id"], "Song");
         assert!(pick(&t, &[c("Song", "Z", 200_000)]).is_none(), "чужой исполнитель");
         assert!(pick(&t, &[c("Song", "A", 240_000)]).is_none(), "другая длительность");
+    }
+
+    #[test]
+    fn artist_matches_rejects_empty_got() {
+        let want = vec!["Artist".to_owned()];
+        assert!(!artist_matches(&want, ""));
+        assert!(!artist_matches(&want, "   "));
+        assert!(!artist_matches(&want, "!!!"));
+    }
+
+    #[test]
+    fn pick_prefers_exact_and_non_version() {
+        let c = |title: &str, artist: &str, d: u64| json!({"id": title, "title": title, "artist": artist, "duration_ms": d});
+        let t = SpTrack { title: "Song".into(), artists: vec!["A".into()], duration_ms: Some(200_000) };
+        // точное совпадение побеждает Live и Remastered
+        let exact = [c("Song (Live)", "A", 200_000), c("Song (Remastered)", "A", 200_000), c("Song", "A", 200_000)];
+        assert_eq!(pick(&t, &exact).unwrap()["id"], "Song");
+        // без точного совпадения — без слов версий
+        let no_exact = [c("Song (Remix)", "A", 200_000), c("Song (Sped Up)", "A", 200_000), c("Song (Remastered)", "A", 200_000)];
+        assert_eq!(pick(&t, &no_exact).unwrap()["id"], "Song (Remastered)");
+        // слова сравниваются целиком: «Discovery» не считается «cover»
+        let whole_word = [c("Song (Discovery)", "A", 200_000), c("Song (Cover)", "A", 200_000)];
+        assert_eq!(pick(&t, &whole_word).unwrap()["id"], "Song (Discovery)");
+        // при равенстве побеждает первый
+        let tie = [c("Song (Bonus)", "A", 200_000), c("Song (Deluxe)", "A", 200_000)];
+        assert_eq!(pick(&t, &tie).unwrap()["id"], "Song (Bonus)");
+        // слово версии из самого Spotify не штрафуется
+        let t_live = SpTrack { title: "Song (Live)".into(), artists: vec!["A".into()], duration_ms: Some(200_000) };
+        let live_cands = [c("Song (Live) (Remastered)", "A", 200_000), c("Song (Remix)", "A", 200_000)];
+        assert_eq!(pick(&t_live, &live_cands).unwrap()["id"], "Song (Live) (Remastered)");
+    }
+
+    #[test]
+    fn parse_embed_keeps_comma_in_artist_name() {
+        let data = json!({"props": {"pageProps": {"state": {"data": {"entity": {
+            "name": "Mix", "trackList": [
+                {"title": "EARFQUAKE", "subtitle": "Tyler, The Creator,\u{a0}Playboi Carti", "duration": 190000},
+                {"title": "Two", "subtitle": "Alpha, Beta", "duration": 120000}
+            ]}}}}}});
+        let html = format!(r#"<html><script id="__NEXT_DATA__" type="application/json">{data}</script></html>"#);
+        let (_, tracks) = parse_embed(&html).unwrap();
+        assert_eq!(tracks[0].artists, ["Tyler, The Creator", "Playboi Carti"]);
+        assert_eq!(tracks[1].artists, ["Alpha", "Beta"]);
     }
 }

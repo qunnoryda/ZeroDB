@@ -35,7 +35,7 @@ fn migrations_from_zero_and_reopen() {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 11);
+        assert_eq!(SCHEMA_VERSION, 15);
         db.conn.prepare("SELECT rating FROM recordings").unwrap();
         // Таблицы миграции 3 на месте.
         db.conn.prepare("SELECT service, query_key, response, fetched_at FROM metadata_cache").unwrap();
@@ -839,4 +839,124 @@ fn backup_track_ref_roundtrip() {
     let n = db.resolve_track_ref(&unknown).unwrap();
     assert_ne!(n, rec);
     assert_eq!(db.count_tracks().unwrap(), 1);
+}
+
+#[test]
+fn resume_position_roundtrip() {
+    let mut db = db_with_root();
+    let (rec, _) = db.upsert_local_track("/music", &track("/music/r.flac", "R", "X", "Al", Some(1))).unwrap();
+    assert_eq!(db.resume_position(rec).unwrap(), None);
+    db.set_resume_position(rec, 61_000).unwrap();
+    assert_eq!(db.resume_position(rec).unwrap(), Some(61_000));
+    db.set_resume_position(rec, 95_500).unwrap();
+    assert_eq!(db.resume_position(rec).unwrap(), Some(95_500));
+    db.clear_resume_position(rec).unwrap();
+    assert_eq!(db.resume_position(rec).unwrap(), None);
+    // временные записи не сохраняются
+    db.set_resume_position(RecordingId(-5), 10_000).unwrap();
+    assert_eq!(db.resume_position(RecordingId(-5)).unwrap(), None);
+}
+
+#[test]
+fn embedded_cover_on_rescan_drops_search_cover_marker() {
+    let mut db = db_with_root();
+    let (rid, _) = db.upsert_local_track("/music", &track("/music/a.flac", "A", "X", "Al", Some(1))).unwrap();
+    assert!(db.set_recording_cover(rid, &"ab".repeat(32), 0, crate::SEARCH_COVER_SOURCE).unwrap());
+
+    // Пересканирование: в файле появилась встроенная обложка — она заменяет поисковую.
+    let mut t = track("/music/a.flac", "A", "X", "Al", Some(1));
+    t.cover_key = Some(CoverKey("cd".repeat(32)));
+    db.upsert_local_track("/music", &t).unwrap();
+    let origin = db.metadata_origin(rid).unwrap().unwrap();
+    assert!(!origin.contains("cover="), "маркер поисковой обложки снят: {origin}");
+    assert_eq!(db.recording_meta(rid).unwrap().unwrap().cover_key.as_deref(), Some("cd".repeat(32).as_str()));
+
+    // Сетевая обложка не перетирает обложку из файла.
+    assert!(!db.set_recording_cover(rid, &"ef".repeat(32), 0, "CoverArtArchive").unwrap());
+    assert_eq!(db.recording_meta(rid).unwrap().unwrap().cover_key.as_deref(), Some("cd".repeat(32).as_str()));
+}
+
+#[test]
+fn root_paths_match_ignoring_case_and_separators() {
+    let mut db = Db::open_in_memory().unwrap();
+    db.add_root("C:\\Music").unwrap();
+    // Та же папка, записанная иначе: второго корня быть не должно.
+    db.add_root("c:/music/").unwrap();
+    assert_eq!(db.list_roots().unwrap(), vec!["C:\\Music".to_string()]);
+    db.upsert_local_track("C:\\Music", &track("C:\\Music\\a.mp3", "A", "X", "", None)).unwrap();
+    assert_eq!(db.known_local_files("c:/music/").unwrap().len(), 1);
+    db.remove_root("c:/MUSIC").unwrap();
+    assert!(db.list_roots().unwrap().is_empty());
+    assert_eq!(db.count_tracks().unwrap(), 0);
+}
+
+#[test]
+fn opened_file_is_local_not_network_source() {
+    let mut db = Db::open_in_memory().unwrap();
+    let t = track("/ext/song.mp3", "Song", "X", "", None);
+    let (rec, _) = db.upsert_opened_file(&t).unwrap();
+    db.set_favorite(rec, true).unwrap();
+    assert_eq!(db.list_favorites().unwrap()[0].source, None);
+    let p = db.create_playlist("Mix", PlaylistKind::Manual, None).unwrap();
+    db.add_playlist_items(
+        p,
+        &[NewPlaylistItem { recording_id: rec, preferred_candidate_id: None, source_key: None, raw_import_ref: None }],
+    )
+    .unwrap();
+    let rows = db.playlist_tracks(p).unwrap();
+    assert_eq!(rows[0].badge, core_model::AvailabilityBadge::LocalReady);
+    assert_eq!(rows[0].source, None);
+}
+
+// ---------------------------------------------------------------- пакетные выборки
+
+#[test]
+fn batch_lookups_match_single_row_lookups() {
+    let mut db = db_with_root();
+    let (a, _) = db.upsert_local_track("/music", &track("/music/a.flac", "A", "X", "Al", Some(1))).unwrap();
+    let (b, _) = db.upsert_local_track("/music", &track("/music/b.flac", "B", "Y", "Al", Some(2))).unwrap();
+    db.append_history(a, 1_000, 40_000).unwrap();
+    db.append_history(a, 2_000, 40_000).unwrap();
+    db.set_favorite(b, true).unwrap();
+    // Запись без локального файла и несуществующий id: в пакетных результатах их быть не должно.
+    let ghost = RecordingId(999_999);
+
+    // Больше одной пачки (ID_CHUNK = 500), чтобы проверить разбиение на чанки.
+    let mut ids: Vec<RecordingId> = (1_000_000..1_000_700).map(RecordingId).collect();
+    ids.extend([a, b, ghost]);
+
+    let tracks = db.tracks_for_recordings(&ids).unwrap();
+    let metas = db.recording_metas(&ids).unwrap();
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(metas.len(), 2);
+    for id in [a, b, ghost] {
+        // LibraryTrackRow не имеет PartialEq: сравниваем полное Debug-представление.
+        let single_track = db.track_for_recording(id).unwrap();
+        assert_eq!(format!("{:?}", tracks.get(&id)), format!("{single_track:?}"), "track {id:?}");
+        assert_eq!(metas.get(&id).cloned(), db.recording_meta(id).unwrap(), "meta {id:?}");
+    }
+    assert_eq!(tracks[&a].plays, 2);
+    assert_eq!(tracks[&b].plays, 0);
+    assert!(tracks[&b].is_favorite);
+
+    assert!(db.tracks_for_recordings(&[]).unwrap().is_empty());
+    assert!(db.recording_metas(&[]).unwrap().is_empty());
+}
+
+#[test]
+fn favorites_and_tracks_report_plays_from_one_aggregate() {
+    let mut db = db_with_root();
+    let (a, _) = db.upsert_local_track("/music", &track("/music/a.flac", "A", "X", "Al", Some(1))).unwrap();
+    let (b, _) = db.upsert_local_track("/music", &track("/music/b.flac", "B", "X", "Al", Some(2))).unwrap();
+    db.append_history(a, 1_000, 40_000).unwrap();
+    db.append_history(a, 2_000, 40_000).unwrap();
+    db.append_history(a, 3_000, 40_000).unwrap();
+    db.set_favorite(a, true).unwrap();
+    db.set_favorite(b, true).unwrap();
+    let favs = db.list_favorites().unwrap();
+    let plays_of = |id: RecordingId| favs.iter().find(|t| t.recording_id == id).unwrap().plays;
+    assert_eq!(plays_of(a), 3);
+    assert_eq!(plays_of(b), 0);
+    let all = db.list_tracks(0, 10).unwrap();
+    assert_eq!(all.iter().find(|t| t.recording_id == a).unwrap().plays, 3);
 }

@@ -1,0 +1,651 @@
+// «Моя волна»: блок на «Главной» (кольца с исполнителями, кнопка, подпись) и панель настройки.
+// Состояние и обработчики — в Rust (presenter/wave.rs); глобальный объект, как MixActions.
+
+import { Button, Chip, CoverAsk, Icon, IconButton, KeyFocus, MenuThrow } from "base.slint";
+import { Icons } from "icons.slint";
+import { MorphBox } from "popups.slint";
+import { Fonts, Glassy, Layout, Motion, Palette, Type } from "theme.slint";
+
+// Обложка исполнителя на кольце: ring — номер кольца, angle — место на нём в градусах (отсюда она плывёт по кругу).
+export struct WaveCoverData {
+    name: string,
+    cover: image,       // уже вырезана кругом
+    has-cover: bool,
+    ring: int,
+    angle: float,
+    size: length,
+}
+
+// Точка кольца в долях полуосей внешнего кольца.
+export struct WavePoint {
+    x: float,
+    y: float,
+}
+
+export global WaveActions {
+    // очередь ведёт волна
+    in property <bool> active: false;
+    // центральная кнопка: 0 — «играть», 1 — «пауза», 2 — треки подбираются
+    in property <int> button: 0;
+    in property <string> caption;
+    in property <bool> failed: false;
+    in property <int> dislikes: 0;
+    // играющему треку можно сказать «Не нравится»
+    in property <bool> can-dislike: false;
+    in property <[WaveCoverData]> covers;
+    // пункты настройки и выбранный в каждой группе (-1 — выбор за потоком)
+    in property <[string]> activities;
+    in property <[string]> familiarities;
+    in property <[string]> moods;
+    in property <int> activity: -1;
+    in property <int> familiarity: -1;
+    in property <int> mood: -1;
+
+    // панель настройки: её показывает окно (app.slint), она выходит из кнопки anchor-* (координаты окна)
+    in-out property <bool> tune-open: false;
+    in-out property <length> anchor-x;
+    in-out property <length> anchor-y;
+    in-out property <length> anchor-w;
+    in-out property <length> anchor-h;
+    public function open-tune(at: Point, w: length, h: length) {
+        self.anchor-x = at.x;
+        self.anchor-y = at.y;
+        self.anchor-w = w;
+        self.anchor-h = h;
+        self.tune-open = true;
+    }
+
+    callback press();           // центральная кнопка
+    callback start();
+    callback pick(int, int);    // группа (0 занятие, 1 знакомство, 2 настроение), пункт
+    callback reset();
+    callback forget();
+    callback dislike();
+    callback request-cover(int);
+    // контур кольца: номер, размер поля и полуоси внешнего кольца, px; часы волн 0…1
+    pure callback ring-path(int, float, float, float, float, float) -> string;
+    // точка кольца: номер, угол в градусах, часы волн
+    pure callback ring-point(int, float, float) -> WavePoint;
+}
+
+// «Не нравится» рядом с сердечком: сразу следующий трек.
+export component DislikeButton inherits IconButton {
+    icon: Icons.thumbs-down;
+    label: @tr("Не нравится");
+    base: transparent;
+    clicked => {
+        Motion.track-dir = 1;
+        WaveActions.dislike();
+    }
+}
+
+// Дуга, которая бежит по кругу, пока подбираются треки.
+component WaveSpinner inherits Path {
+    in property <color> tint;
+    property <angle> at: animation-tick() / 1s * 300deg;
+    viewbox-width: 36;
+    viewbox-height: 36;
+    stroke: root.tint;
+    stroke-width: 3px;
+    stroke-line-cap: round;
+    MoveTo { x: 18 + 14 * Math.cos(root.at); y: 18 + 14 * Math.sin(root.at); }
+    ArcTo {
+        radius-x: 14;
+        radius-y: 14;
+        sweep: true;
+        large-arc: true;
+        x: 18 + 14 * Math.cos(root.at + 250deg);
+        y: 18 + 14 * Math.sin(root.at + 250deg);
+    }
+}
+
+component WaveButton inherits Rectangle {
+    in property <length> size: 84px;
+    property <bool> busy: WaveActions.button == 2;
+    property <bool> down: area.pressed && area.mouse-x > -10px && area.mouse-x < root.width + 10px
+        && area.mouse-y > -10px && area.mouse-y < root.height + 10px;
+    out property <bool> hot: area.has-hover || keys.ring;
+    callback clicked();
+    function fire() {
+        if (!root.busy) {
+            root.clicked();
+        }
+    }
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.down ? Palette.accent-down : area.has-hover ? Palette.accent-hover : Palette.accent;
+    animate background { duration: root.down ? 0ms : Motion.hover; easing: ease-out-quad; }
+    accessible-role: button;
+    accessible-label: root.busy ? @tr("Подбираю музыку…") : WaveActions.button == 1 ? @tr("Пауза") : @tr("Включить «Мою волну»");
+    accessible-enabled: !root.busy;
+    accessible-action-default => { root.fire(); }
+
+    Rectangle {
+        x: -5px;
+        y: -5px;
+        width: root.width + 10px;
+        height: root.height + 10px;
+        border-radius: self.width / 2;
+        border-width: 2px;
+        border-color: Palette.accent;
+        visible: keys.ring;
+    }
+    if !root.busy : Image {
+        source: WaveActions.button == 1 ? Icons.pause : Icons.play;
+        colorize: Palette.on-accent;
+        width: root.size * 0.4;
+        height: self.width;
+        // треугольник «играть» зрительно левее своей середины
+        x: (root.width - self.width) / 2 + (WaveActions.button == 1 ? 0px : 2px);
+        y: (root.height - self.height) / 2 + (root.down ? 1px : 0px);
+        animate y { duration: root.down ? Motion.press : Motion.spring; easing: spring(0.18); }
+    }
+    if root.busy && !Motion.reduced : WaveSpinner {
+        width: 36px;
+        height: 36px;
+        tint: Palette.on-accent;
+    }
+    // «Уменьшить движение»: вместо бегущей дуги — неподвижное многоточие
+    if root.busy && Motion.reduced : Image {
+        source: Icons.more-horizontal;
+        colorize: Palette.on-accent;
+        width: 32px;
+        height: 32px;
+    }
+    keys := KeyFocus {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.fire();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    area := TouchArea {
+        enabled: !root.busy;
+        mouse-cursor: root.busy ? default : pointer;
+        clicked => { root.fire(); }
+    }
+}
+
+// Кольца, обложки и кнопка. По кольцам бегут волны, исполнители плывут по этим же линиям; играет музыка — быстрее.
+// Наведение и включение разово раздвигают кольца от кнопки наружу.
+component WaveArt inherits Rectangle {
+    in property <length> button-size: 84px;
+    // блок на экране: иначе волны стоят и кадры не рисуются
+    in property <bool> live: true;
+    callback open-artist(string);
+
+    // Часы волн и поворот исполнителей, 0…1. Шаг — на каждый кадр монитора: от таймера шаги выходили неровными,
+    // и движение дёргалось. Скорость набирается и гаснет в два приёма (aim → pace): без толчка в начале и в конце.
+    property <float> flow: 0;
+    property <float> turn: 0;
+    property <float> flow-aim: 0;
+    property <float> turn-aim: 0;
+    property <float> flow-pace: 0;
+    property <float> turn-pace: 0;
+    property <duration> frame: root.live && !Motion.reduced ? animation-tick() : 0ms;
+    property <duration> last-frame: 0ms;
+    changed frame => {
+        // первый кадр после остановки и длинная заминка — не прыжок, а обычный шаг
+        let dt = root.last-frame == 0ms || root.frame <= root.last-frame ? 0 : Math.min((root.frame - root.last-frame) / 1s, 0.05);
+        root.last-frame = root.frame;
+        if (dt > 0) {
+            let pace = WaveActions.button == 1 ? 1 : 0.5;
+            let ease = Math.min(1, dt * 5);
+            // исполнитель под курсором останавливается: по нему легко попасть
+            root.flow-aim += ((root.hovered >= 0 ? 0.2 : pace) - root.flow-aim) * ease;
+            root.turn-aim += ((root.hovered >= 0 ? 0 : pace) - root.turn-aim) * ease;
+            root.flow-pace += (root.flow-aim - root.flow-pace) * ease;
+            root.turn-pace += (root.turn-aim - root.turn-pace) * ease;
+            root.flow = Math.mod(root.flow + dt * root.flow-pace / 600, 1);
+            root.turn = Math.mod(root.turn + dt * root.turn-pace / 100, 1);
+        }
+    }
+
+    property <length> rx: root.width / 2 - 44px;
+    property <length> ry: root.height / 2 - 36px;
+    property <float> cover-k: Math.min(1, root.width / 400px);
+    property <bool> kick: false;
+    property <float> swell: Motion.reduced ? 1 : root.kick ? 1.08 : play-btn.hot ? 1.03 : 1;
+    // кольца идут друг за другом: у каждого своя задержка
+    property <float> k0: root.swell;
+    property <float> k1: root.swell;
+    property <float> k2: root.swell;
+    property <float> k3: root.swell;
+    animate k0 { duration: Motion.breathe; easing: spring(0.2); }
+    animate k1 { delay: Motion.reduced ? 0ms : 40ms; duration: Motion.breathe; easing: spring(0.2); }
+    animate k2 { delay: Motion.reduced ? 0ms : 80ms; duration: Motion.breathe; easing: spring(0.2); }
+    animate k3 { delay: Motion.reduced ? 0ms : 120ms; duration: Motion.breathe; easing: spring(0.2); }
+    pure function k(ring: int) -> float {
+        return ring == 0 ? root.k0 : ring == 1 ? root.k1 : ring == 2 ? root.k2 : root.k3;
+    }
+    kick-end := Timer {
+        interval: 200ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.kick = false;
+        }
+    }
+
+    property <int> hovered: -1;
+
+    for ring in 4 : Path {
+        width: root.width;
+        height: root.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        commands: WaveActions.ring-path(ring, root.width / 1px, root.height / 1px, root.rx * root.k(ring) / 1px, root.ry * root.k(ring) / 1px, root.flow);
+        stroke-width: 1.5px;
+        stroke: Palette.accent.with-alpha((WaveActions.button == 1 ? 0.72 : 0.5) - ring * 0.12);
+        animate stroke { duration: Motion.enter; easing: ease-out-quad; }
+    }
+
+    for c[i] in WaveActions.covers : cover := Rectangle {
+        width: c.size * root.cover-k;
+        height: self.width;
+        property <WavePoint> at: WaveActions.ring-point(c.ring, c.angle + root.turn * 360, root.flow);
+        property <length> lift: area.has-hover ? -Motion.lift : 0px;
+        animate lift { duration: Motion.lift-time; easing: ease-out-quad; }
+        x: (root.width - self.width) / 2 + self.at.x * root.rx * root.k(c.ring);
+        y: (root.height - self.height) / 2 + self.at.y * root.ry * root.k(c.ring) + self.lift;
+        border-radius: self.width / 2;
+        // заглушка глухая: сквозь неё не должно быть видно кольцо
+        background: c.has-cover ? transparent : Palette.pressed;
+        accessible-role: button;
+        accessible-label: c.name + @tr(", исполнитель");
+        accessible-action-default => { root.open-artist(c.name); }
+        CoverAsk {
+            index: i;
+            ask(n) => { WaveActions.request-cover(n); }
+        }
+        if c.has-cover : Image {
+            width: parent.width;
+            height: parent.height;
+            source: c.cover;
+            // Картинку без масштаба FemtoVG ставит на целые пиксели: на медленном ходу обложка прыгала бы по пикселю.
+            // Незаметный глазу масштаб снимает округление.
+            transform-scale: Motion.gpu ? 1.001 : 1;
+        }
+        if !c.has-cover : Image {
+            source: Icons.mic;
+            colorize: Palette.secondary;
+            width: 20px;
+            height: 20px;
+        }
+        Rectangle {
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: area.has-hover ? Palette.accent : Palette.accent.transparentize(1);
+            animate border-color { duration: Motion.hover; easing: ease-out-quad; }
+        }
+        area := TouchArea {
+            mouse-cursor: pointer;
+            changed has-hover => {
+                if (self.has-hover) {
+                    root.hovered = i;
+                } else if (root.hovered == i) {
+                    root.hovered = -1;
+                }
+            }
+            clicked => { root.open-artist(c.name); }
+        }
+    }
+
+    play-btn := WaveButton {
+        size: root.button-size;
+        clicked => {
+            if (WaveActions.button == 0) {
+                root.kick = true;
+                kick-end.running = true;
+            }
+            WaveActions.press();
+        }
+    }
+
+    // имя исполнителя под курсором — поверх остальных обложек
+    if root.hovered >= 0 && root.hovered < WaveActions.covers.length : tip := Rectangle {
+        property <WaveCoverData> c: WaveActions.covers[root.hovered];
+        property <WavePoint> at: WaveActions.ring-point(self.c.ring, self.c.angle + root.turn * 360, root.flow);
+        property <bool> shown: false;
+        init => { self.shown = true; }
+        width: Math.min(220px, tip-text.preferred-width + 24px);
+        height: 28px;
+        x: Math.clamp(root.width / 2 + self.at.x * root.rx - self.width / 2, 0px, Math.max(0px, root.width - self.width));
+        // у нижних обложек — над ними, иначе имя вышло бы за блок
+        y: root.height / 2 + self.at.y * root.ry + (self.at.y > 0 ? -self.c.size * root.cover-k / 2 - 10px - self.height
+            : self.c.size * root.cover-k / 2 + 6px);
+        border-radius: self.height / 2;
+        background: Palette.surface;
+        border-width: 1px;
+        border-color: Palette.hairline;
+        opacity: self.shown ? 1 : 0;
+        animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+        tip-text := Text {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            text: parent.c.name;
+            font-family: Fonts.meta;
+            color: Palette.text;
+            font-size: Type.cap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// Первый блок «Главной». Широкая колонка: слева название, подпись и «Настроить», справа кольца; узкая — одно под другим.
+export component WaveBlock inherits Rectangle {
+    in property <int> section: 0;
+    in property <bool> live: true;
+    callback open-artist(string);
+
+    property <bool> wide: root.width >= 680px;
+    property <length> text-w: root.wide ? Math.clamp(root.width * 0.3, 260px, 420px) : root.width - 44px - Layout.space-md;
+    property <length> art-h: root.wide ? 296px : 264px;
+    property <length> art-w: root.wide ? Math.min(root.width - root.text-w - Layout.space-xl, 720px) : Math.min(root.width, 520px);
+
+    height: root.wide ? root.art-h : root.art-h + Layout.space-xs + 60px;
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.section(root.section); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+    accessible-role: groupbox;
+    accessible-label: @tr("Моя волна") + ", " + WaveActions.caption;
+
+    Rectangle {
+        width: root.width;
+        height: root.height;
+        y: Motion.entering ? Motion.rise-offset : 0px;
+        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
+
+        WaveArt {
+            // в широкой колонке кольца — посередине места, оставшегося от текста
+            x: root.wide ? root.text-w + (root.width - root.text-w - self.width) / 2 : (root.width - self.width) / 2;
+            y: 0;
+            width: root.art-w;
+            height: root.art-h;
+            button-size: root.wide ? 84px : 72px;
+            live: root.live;
+            open-artist(n) => { root.open-artist(n); }
+        }
+
+        words := VerticalLayout {
+            x: 0;
+            y: root.wide ? 0px : root.art-h + Layout.space-xs;
+            width: root.text-w;
+            height: root.wide ? root.art-h : 60px;
+            alignment: center;
+            spacing: root.wide ? Layout.space-xs : 2px;
+            Text {
+                text: @tr("Моя волна");
+                color: Palette.text;
+                font-size: root.wide ? Type.h1 : Type.h2;
+                font-weight: Type.semibold;
+                letter-spacing: root.wide ? Type.track-display : Type.track-title;
+                overflow: elide;
+            }
+            Text {
+                text: WaveActions.caption;
+                color: WaveActions.failed ? Palette.error : Palette.secondary;
+                font-size: root.wide ? Type.body : Type.cap;
+                wrap: word-wrap;
+                overflow: elide;
+                max-height: root.wide ? 60px : 34px;
+            }
+            if root.wide : HorizontalLayout {
+                alignment: start;
+                padding-top: Layout.space-xs;
+                tune-wide := Button {
+                    text: @tr("Настроить");
+                    has-icon: true;
+                    icon: Icons.sliders;
+                    clicked => { WaveActions.open-tune(self.absolute-position, self.width, self.height); }
+                }
+            }
+        }
+        if !root.wide : IconButton {
+            x: root.width - 44px;
+            y: root.art-h + Layout.space-xs + 8px;
+            size: 44px;
+            icon: Icons.sliders;
+            label: @tr("Настроить «Мою волну»");
+            base: Glassy.track;
+            clicked => { WaveActions.open-tune(self.absolute-position, self.width, self.height); }
+        }
+    }
+}
+
+// Группа пунктов: подпись и ровные колонки. Второй щелчок по выбранному снимает выбор.
+component WaveChoice inherits Rectangle {
+    in property <string> title;
+    in property <[string]> options;
+    in property <int> current: -1;
+    in property <int> columns: 3;
+    callback pick(int);
+    property <length> gap: Layout.space-xs;
+    property <length> cell-w: (root.width - (root.columns - 1) * root.gap) / root.columns;
+    height: 24px + Math.ceil(root.options.length / root.columns) * (32px + root.gap) - root.gap;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+
+    Text {
+        x: 0;
+        y: 0;
+        height: 20px;
+        text: root.title;
+        color: Palette.secondary;
+        font-size: Type.cap;
+        vertical-alignment: center;
+    }
+    for option[i] in root.options : Chip {
+        x: Math.mod(i, root.columns) * (root.cell-w + root.gap);
+        y: 24px + Math.floor(i / root.columns) * (32px + root.gap);
+        width: root.cell-w;
+        text: option;
+        selected: i == root.current;
+        accent: true;
+        clicked => { root.pick(i); }
+    }
+}
+
+// Панель настройки: слой на всё окно, выходит из кнопки и возвращается в неё (как DevicesPanel).
+// Хозяин создаёт её на время показа и убирает по closed.
+export component WavePanel inherits Rectangle {
+    callback closed();
+
+    // кнопки внизу — какими были при открытии: иначе панель меняла бы высоту под курсором
+    property <bool> with-forget: false;
+    property <bool> with-start: false;
+    init => {
+        root.with-forget = WaveActions.dislikes > 0;
+        root.with-start = !WaveActions.active;
+        scope.focus();
+    }
+
+    property <length> pad: Layout.space-sm;
+    property <length> panel-w: Math.min(356px, root.width - 24px);
+    property <length> col-w: root.panel-w - 2 * root.pad;
+    property <length> foot-y: 40px + act.height + fam.height + mood.height + 3 * Layout.space-sm;
+    property <length> foot-h: (root.with-forget ? 36px : 0px) + (root.with-start ? 36px : 0px)
+        + (root.with-forget && root.with-start ? Layout.space-xs : 0px);
+    property <length> panel-h: root.foot-y + root.foot-h + (root.foot-h > 0 ? root.pad : 0px);
+
+    // shown — через кадр: значение из init приходит без анимации
+    property <bool> shown: false;
+    property <bool> leaving: false;
+    // второй щелчок двойного нажатия по кнопке не должен сразу свернуть панель
+    property <bool> ready: false;
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            MenuThrow.shift = 0px;
+            MenuThrow.away = false;
+            MenuThrow.active = !Motion.reduced;
+            root.shown = true;
+        }
+    }
+    Timer {
+        interval: 300ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.ready = true;
+        }
+    }
+    close-timer := Timer {
+        interval: Motion.morph-done;
+        running: false;
+        triggered => {
+            self.running = false;
+            MenuThrow.away = false;
+            root.closed();
+        }
+    }
+    function dismiss() {
+        if (root.leaving) {
+            return;
+        }
+        MenuThrow.active = false;
+        root.leaving = true;
+        close-timer.running = true;
+    }
+
+    TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && root.ready) {
+                root.dismiss();
+            }
+        }
+        scroll-event(ev) => { return accept; }
+    }
+    // Всё содержимое — внутри области фокуса: Esc доходит до неё от любой кнопки.
+    scope := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.dismiss();
+                return accept;
+            }
+            // с первого места назад — остаёмся в панели, а не на странице под ней
+            if (e.text == Key.Backtab && self.has-focus) {
+                return accept;
+            }
+            return reject;
+        }
+
+        morph := MorphBox {
+            width: root.width;
+            height: root.height;
+            menu-width: root.panel-w + 8px;
+            menu-h: root.panel-h + 8px;
+            anchor-x: WaveActions.anchor-x;
+            anchor-y: WaveActions.anchor-y;
+            anchor-w: WaveActions.anchor-w;
+            anchor-h: WaveActions.anchor-h;
+            shown: root.shown;
+            leaving: root.leaving;
+            changed throw => { MenuThrow.shift = self.throw; }
+            changed away => { MenuThrow.away = self.away; }
+
+            // содержимое постоянного размера, масштабируется целиком: раскладка текста не пересчитывается
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: root.panel-w;
+                height: root.panel-h;
+                transform-scale-x: Motion.gpu ? morph.kx : 1;
+                transform-scale-y: Motion.gpu ? morph.ky : 1;
+                transform-origin: { x: 0px, y: 0px };
+                // щелчки по самой панели её не закрывают
+                TouchArea { }
+                Text {
+                    x: root.pad;
+                    y: 0;
+                    height: 36px;
+                    text: @tr("Моя волна");
+                    color: Palette.text;
+                    font-size: Type.body;
+                    font-weight: Type.semibold;
+                    vertical-alignment: center;
+                }
+                if WaveActions.activity >= 0 || WaveActions.familiarity >= 0 || WaveActions.mood >= 0 : Button {
+                    // текст кнопки кончается на краю колонки
+                    x: root.panel-w - self.width - root.pad + Layout.space-md;
+                    y: 0;
+                    width: self.preferred-width;
+                    kind: 2;
+                    text: @tr("Сбросить");
+                    clicked => {
+                        // кнопка сейчас исчезнет: фокус остаётся в панели
+                        scope.focus();
+                        WaveActions.reset();
+                    }
+                }
+                act := WaveChoice {
+                    x: root.pad;
+                    y: 40px;
+                    width: root.col-w;
+                    title: @tr("Занятие");
+                    options: WaveActions.activities;
+                    current: WaveActions.activity;
+                    pick(i) => { WaveActions.pick(0, i); }
+                }
+                fam := WaveChoice {
+                    x: root.pad;
+                    y: act.y + act.height + Layout.space-sm;
+                    width: root.col-w;
+                    title: @tr("Знакомство");
+                    options: WaveActions.familiarities;
+                    current: WaveActions.familiarity;
+                    pick(i) => { WaveActions.pick(1, i); }
+                }
+                mood := WaveChoice {
+                    x: root.pad;
+                    y: fam.y + fam.height + Layout.space-sm;
+                    width: root.col-w;
+                    columns: 2;
+                    title: @tr("Настроение");
+                    options: WaveActions.moods;
+                    current: WaveActions.mood;
+                    pick(i) => { WaveActions.pick(2, i); }
+                }
+                if root.with-forget : Button {
+                    x: root.pad;
+                    y: root.foot-y;
+                    width: root.col-w;
+                    kind: 2;
+                    has-icon: true;
+                    icon: Icons.thumbs-down;
+                    enabled: WaveActions.dislikes > 0;
+                    text: WaveActions.dislikes > 0 ? @tr("Забыть дизлайки ({})", WaveActions.dislikes) : @tr("Дизлайки забыты");
+                    clicked => { WaveActions.forget(); }
+                }
+                if root.with-start : Button {
+                    x: root.pad;
+                    y: root.foot-y + root.foot-h - 36px;
+                    width: root.col-w;
+                    kind: 0;
+                    enabled: !WaveActions.active && WaveActions.button != 2;
+                    text: @tr("Включить волну");
+                    clicked => {
+                        WaveActions.start();
+                        root.dismiss();
+                    }
+                }
+            }
+        }
+        // после последней кнопки Tab возвращает в начало панели
+        FocusScope {
+            width: 0px;
+            height: 0px;
+            focus-gained(reason) => { scope.focus(); }
+        }
+    }
+}

@@ -92,14 +92,17 @@ pub struct OnlineAlbum {
     pub artist: String,
 }
 
-/// Публичный плейлист из сети (Deezer): строка выдачи «Плейлисты». Открывается импортом по ссылке
-/// (сервис `deezer` адаптера), поэтому здесь только то, что нужно для плитки.
+/// Публичный плейлист из сети (Deezer, YouTube, SoundCloud…): строка выдачи «Плейлисты».
+/// Открывается импортом по ссылке через сервис адаптера, поэтому здесь только то, что нужно для плитки.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OnlinePlaylist {
-    /// Id плейлиста в Deezer (ссылка `https://www.deezer.com/playlist/{id}`).
-    pub id: u64,
+    /// Адаптер и его сервис, через которые плейлист импортируется (`zerodb-ytdlp` + `deezer`, `youtube`…).
+    pub adapter_id: String,
+    pub service: String,
+    /// Ссылка на плейлист (для импорта, она же — ключ без повторов).
+    pub url: String,
     pub title: String,
-    /// Автор плейлиста (пустой, если Deezer не отдал).
+    /// Автор плейлиста (пустой, если сервис не отдал).
     pub owner: String,
     /// Число треков, если известно.
     pub track_count: Option<u32>,
@@ -114,7 +117,8 @@ pub enum OnlineCommand {
     OpenRelease { release_id: u64 },
     /// Альбомы каталога по запросу поиска: придёт `OnlineEvent::Albums`.
     SearchAlbums { query: String },
-    /// Публичные плейлисты по запросу поиска: придёт `OnlineEvent::Playlists`.
+    /// Публичные плейлисты по запросу поиска: придёт по `OnlineEvent::Playlists` от каждого сервиса
+    /// (Deezer и сервисы адаптеров, умеющие искать плейлисты); выдачи складываются.
     SearchPlaylists { query: String },
     /// Сохранить релиз в избранное (без сети): придёт `OnlineEvent::SavedReleases`.
     SaveRelease(OnlineAlbum),

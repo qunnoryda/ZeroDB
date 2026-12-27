@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -17,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use core_model::live::LiveFile;
+use core_model::live::{LIVE_START_BYTES, LiveFile};
 use core_model::{CandidateId, NextAction, ReasonCode, RecordingId, TransferId, TransferPhase, TransferProgressItem};
 use storage::{CacheStatus, CacheTier, NewCachedAsset};
 
@@ -253,8 +254,10 @@ impl TransferManager {
 
         if let Some(&prev) = st.latest.get(&cand) {
             let phase = st.records.get(&prev).map(|r| r.phase);
+            // Загрузка с выставленной отменой уже не будет доведена: новую создаём, а не возвращаем её id.
+            let cancelling = st.records.get(&prev).is_some_and(|r| r.cancel.load(Ordering::SeqCst));
             match phase {
-                Some(TransferPhase::Queued | TransferPhase::Downloading | TransferPhase::Verifying) => {
+                Some(TransferPhase::Queued | TransferPhase::Downloading | TransferPhase::Verifying) if !cancelling => {
                     return Ok(TransferId(prev));
                 }
                 Some(TransferPhase::Ready) if inner.is_cached_file(cand)? => {
@@ -452,10 +455,14 @@ impl TransferManager {
                 continue;
             }
             let rel = rel_path_of(&inner.cfg.cache_dir, &path);
+            // Файл кандидата, которого грузят сейчас (повторная заявка поверх готового), не трогаем:
+            // он может быть рабочим файлом кеша, и его удаление оставило бы строку без файла.
+            if rows_by_rel.get(rel.as_str()).is_some_and(|row| active.contains(&row.candidate_id)) {
+                keep.insert(rel);
+                continue;
+            }
             let valid = rows_by_rel.get(rel.as_str()).is_some_and(|row| {
-                row.status == CacheStatus::Ready
-                    && !active.contains(&row.candidate_id)
-                    && fs::metadata(&path).is_ok_and(|m| m.len() == row.byte_size)
+                row.status == CacheStatus::Ready && fs::metadata(&path).is_ok_and(|m| m.len() == row.byte_size)
             });
             if valid {
                 keep.insert(rel);
@@ -541,12 +548,24 @@ impl State {
 
 /// Запускает загрузки, пока есть свободные слоты и заявки в очереди.
 fn pump(inner: &Arc<Inner>, st: &mut State) {
+    // заявки, чей кандидат ещё занят отменённой загрузкой: вернутся в очередь после прохода
+    let mut deferred = Vec::new();
     while st.running < inner.cfg.max_parallel {
         let Some(id) = st.queue.pop_front() else { break };
         let Some(rec) = st.records.get_mut(&id) else { continue };
         if rec.phase != TransferPhase::Queued {
             continue;
         }
+        // Отменённая, но ещё не остановившаяся загрузка того же кандидата держит `.part`: ждём её конца.
+        let cand = rec.candidate_id;
+        let busy = st.records.iter().any(|(o, r)| {
+            *o != id && r.candidate_id == cand && matches!(r.phase, TransferPhase::Downloading | TransferPhase::Verifying)
+        });
+        if busy {
+            deferred.push(id);
+            continue;
+        }
+        let Some(rec) = st.records.get_mut(&id) else { continue };
         let Some(source) = rec.source.take() else { continue };
         rec.phase = TransferPhase::Downloading;
         let job = Job {
@@ -577,10 +596,22 @@ fn pump(inner: &Arc<Inner>, st: &mut State) {
             }
         }
     }
+    // отложенные — снова в начало очереди, в прежнем порядке; их запустит следующий pump (после finish)
+    for id in deferred.into_iter().rev() {
+        st.queue.push_front(id);
+    }
 }
 
 fn run_worker(inner: Arc<Inner>, job: Job) {
-    let result = run_pipeline(&inner, &job);
+    // Паника в декодере или проверке (битый файл) не должна оставить загрузку в «downloading» навсегда:
+    // слот занят, а повторная заявка вернула бы эту же мёртвую загрузку.
+    let result = match panic::catch_unwind(AssertUnwindSafe(|| run_pipeline(&inner, &job))) {
+        Ok(result) => result,
+        Err(_) => {
+            log::error!("паника в конвейере загрузки {}", job.id);
+            Err(Stop::fail(ReasonCode::CorruptedAudio, NextAction::SelectOtherCandidate, false))
+        }
+    };
     finish(&inner, &job, result);
 }
 
@@ -677,6 +708,8 @@ fn run_pipeline(inner: &Arc<Inner>, job: &Job) -> Result<(), Stop> {
     let mut reader = opened.reader;
     let mut buf = vec![0u8; CHUNK_BYTES];
     let mut received = start;
+    // Локальная метка времени, чтобы не брать мьютекс состояния на каждые 64 КиБ.
+    let mut last_emit = Instant::now();
     loop {
         check_cancel(cancel)?;
         let n = match reader.read(&mut buf) {
@@ -689,7 +722,13 @@ fn run_pipeline(inner: &Arc<Inner>, job: &Job) -> Result<(), Stop> {
         received += n as u64;
         // write_all пишет сразу в ОС, другой дескриптор уже видит байты; буферизации нет.
         live.advance(received);
-        throttled_progress(inner, job.id, received);
+        // рубеж начала воспроизведения сообщаем сразу: ядро ждёт именно его
+        let playable = received >= LIVE_START_BYTES && received - (n as u64) < LIVE_START_BYTES;
+        if playable || last_emit.elapsed() >= PROGRESS_INTERVAL {
+            let now = Instant::now();
+            last_emit = now;
+            throttled_progress(inner, job.id, received, now);
+        }
     }
     drop(reader);
     file.sync_all().map_err(local_io)?;
@@ -728,7 +767,8 @@ fn publish(
     check_cancel(&job.cancel)?;
     let tier = st.records.get(&job.id).map_or(CacheTier::Ephemeral, |r| r.tier);
 
-    remove_file_ok(final_path).map_err(local_io)?;
+    // rename на Windows заменяет существующий файл (MoveFileExW + MOVEFILE_REPLACE_EXISTING), предварительное
+    // удаление не нужно: при сбое rename старый файл остаётся на месте, а не теряется.
     fs::rename(part, final_path).map_err(local_io)?;
     let asset = NewCachedAsset {
         candidate_id: job.candidate_id,
@@ -791,17 +831,14 @@ fn set_phase(inner: &Inner, id: u64, phase: TransferPhase, received: u64, total:
     }
 }
 
-/// Прогресс не чаще `PROGRESS_INTERVAL`; промежуточные значения между событиями теряются, это нормально.
-fn throttled_progress(inner: &Inner, id: u64, received: u64) {
+/// Обновляет прогресс и шлёт событие; вызывается не чаще `PROGRESS_INTERVAL`.
+fn throttled_progress(inner: &Inner, id: u64, received: u64, now: Instant) {
     let mut st = inner.lock();
     if let Some(rec) = st.records.get_mut(&id) {
         rec.received = received;
-        let due = rec.last_emit.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL);
-        if due {
-            rec.last_emit = Some(Instant::now());
-            let item = item_of(id, rec);
-            inner.emit(vec![item]);
-        }
+        rec.last_emit = Some(now);
+        let item = item_of(id, rec);
+        inner.emit(vec![item]);
     }
 }
 
@@ -903,13 +940,11 @@ fn active_candidates(st: &State) -> HashSet<CandidateId> {
 }
 
 /// Не даёт снимку расти бесконечно: оставляет последние `TERMINAL_HISTORY` завершённых записей.
+/// Записи `Ready` тоже обрезаются: готовый файл и без записи находится через индекс кеша
+/// (`enqueue` для уже лежащего в кеше кандидата заводит новую запись `ready`).
 fn prune_terminal(st: &mut State) {
-    let mut terminal: Vec<u64> = st
-        .records
-        .iter()
-        .filter(|(_, r)| !is_active(r.phase) && r.phase != TransferPhase::Ready)
-        .map(|(id, _)| *id)
-        .collect();
+    let mut terminal: Vec<u64> =
+        st.records.iter().filter(|(_, r)| !is_active(r.phase)).map(|(id, _)| *id).collect();
     let excess = terminal.len().saturating_sub(TERMINAL_HISTORY);
     if excess == 0 {
         return;

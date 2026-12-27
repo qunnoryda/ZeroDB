@@ -1,35 +1,17 @@
-// Экран «Главная»: поиск по центру, недавние плейлисты, исполнители (ряд с листанием),
+// Экран «Главная»: приветствие, «Моя волна», миксы, недавние песни и плейлисты, исполнители (ряд с листанием),
 // лайкнутые и недавние песни (свёрнуто — 5 плиток, раскрыто — список строк).
 
-import { TrackRowData, ArtistData, PlaylistTileData } from "types.slint";
-import { Palette, Layout, Type, Fonts, Motion, CoverSync, TrackCols } from "theme.slint";
+import { Button, Cover, CoverAsk, Icon, PageBg, PinActions, Scroll, WheelForward } from "base.slint";
 import { Icons } from "icons.slint";
-import { Button, IconButton, SearchField, TrackRow, Cover, CircleMask, EmptyState, Icon, WheelForward, Scroll, PinActions, Glass, PageBg } from "components.slint";
-import { TrackMenu, TrackTableHead } from "screens.slint";
-import { PlMenuItem, PlMenuSeparator } from "playlists.slint";
-
-// Запрос обложки: когда плитка постоит на месте 120 мс (как AlbumTile).
-component CoverAsk {
-    in property <int> index;
-    callback ask(int);
-    property <int> epoch: CoverSync.epoch;
-    // однократный таймер: взводится свойством, после срабатывания гаснет
-    property <bool> armed: true;
-    function arm() {
-        root.armed = true;
-        t.restart();
-    }
-    changed epoch => { root.arm(); }
-    changed index => { root.arm(); }
-    t := Timer {
-        interval: 120ms;
-        running: root.armed;
-        triggered => {
-            root.armed = false;
-            root.ask(root.index);
-        }
-    }
-}
+import { TrackMenu, TrackTableHead } from "menus.slint";
+import { MixActions, MixCard } from "mix.slint";
+import { PlMenuItem, PlMenuSeparator } from "pl_common.slint";
+import { PopMenuBox } from "popups.slint";
+import { EmptyState, TrackRow } from "rows.slint";
+import { SearchField } from "search_field.slint";
+import { CoverSync, Dock, Fonts, Glassy, Layout, Motion, Palette, TrackCols, Type } from "theme.slint";
+import { ArtistData, PlaylistTileData, TrackRowData } from "types.slint";
+import { WaveBlock } from "wave.slint";
 
 // Заголовок раздела 32: название (h3), счётчик, шеврон-переключатель; справа ссылка.
 // Появление при открытии экрана — каскадом по enter-index.
@@ -48,21 +30,22 @@ component SectionHead inherits Rectangle {
     animate opacity { delay: Motion.entering ? 0ms : Motion.section(root.section); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
 
     head := Rectangle {
-        x: 0;
+        // текст — на поле страницы, подсветка выступает на 8 px
+        x: -8px;
         y: Motion.entering ? Motion.rise-offset : 0px;
-        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
+        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
         width: row.preferred-width + 16px;
         height: parent.height;
         border-radius: Layout.radius-s;
-        background: root.toggle && head-area.pressed ? Palette.pressed : (root.toggle && head-area.has-hover ? Palette.hover : transparent);
-        animate background { duration: Motion.hover; easing: linear; }
+        background: root.toggle && head-area.pressed ? Palette.glass-pressed : (root.toggle && head-area.has-hover ? Palette.glass-hover : transparent);
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
         accessible-role: button;
         accessible-label: root.title + (root.count != "" ? ", " + root.count : "") + (root.toggle ? (root.open ? @tr(", развёрнуто") : @tr(", свёрнуто")) : "");
         accessible-action-default => { if (root.toggle) { root.toggled(); } }
         row := HorizontalLayout {
             x: 8px;
             width: self.preferred-width;
-            spacing: 8px;
+            spacing: Layout.space-xs;
             alignment: start;
             Text {
                 text: root.title;
@@ -92,14 +75,14 @@ component SectionHead inherits Rectangle {
     }
 
     if root.link != "" : Rectangle {
-        x: parent.width - self.width;
+        x: parent.width - self.width + 8px;
         y: Motion.entering ? Motion.rise-offset : 0px;
-        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
+        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
         width: link-row.preferred-width + 16px;
         height: parent.height;
         border-radius: Layout.radius-s;
-        background: link-area.has-hover ? Palette.hover : transparent;
-        animate background { duration: Motion.hover; easing: linear; }
+        background: link-area.has-hover ? Palette.glass-hover : transparent;
+        animate background { duration: Motion.hover; easing: ease-out-quad; }
         accessible-role: button;
         accessible-label: root.link;
         accessible-action-default => { root.link-clicked(); }
@@ -128,7 +111,7 @@ component SectionHead inherits Rectangle {
     }
 }
 
-// Плитка: ширина — из ряда (tile-w), обложка квадратная = ширина − 16 (cw), название и подпись под ней. Hover — подъём обложки с тенью и кнопка «Играть» в углу.
+// Плитка: ширина — из ряда (tile-w), обложка квадратная во всю ширину (cw), название и подпись под ней. Hover — подъём обложки и кнопка «Играть» в углу.
 component HomeTile inherits Rectangle {
     in property <int> index;
     in property <int> enter-index: 0;   // место в ряду: ступень каскада stagger
@@ -142,6 +125,7 @@ component HomeTile inherits Rectangle {
     in property <string> source;   // бейдж источника: «YouTube»/«SoundCloud» — значок в углу обложки
     in property <bool> playing: false;
     in property <bool> show-play: true;
+    in property <bool> want-cover: true;
     callback clicked();
     callback play();
     callback menu-requested(length, length);
@@ -149,21 +133,19 @@ component HomeTile inherits Rectangle {
 
     // курсор над плиткой или кнопкой «Играть»
     property <bool> hot: area.has-hover || play-area.has-hover;
-    // сторона обложки: ширина плитки минус отступы 8 с каждой стороны
-    property <length> cw: root.width - 16px;
+    // сторона обложки: вся ширина — край ряда стоит ровно на поле страницы
+    property <length> cw: root.width;
 
     width: 144px;
-    height: root.cw + 8px + (root.subtitle != "" ? 52px : 32px);
+    height: root.cw + (root.subtitle != "" ? 50px : 32px);
     border-radius: Layout.radius-l;
-    background: area.has-hover ? Palette.hover : transparent;
-    animate background { duration: Motion.hover; easing: linear; }
     opacity: Motion.entering ? 0 : 1;
     animate opacity { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: button;
     accessible-label: root.title + (root.subtitle != "" ? " — " + root.subtitle : "") + (root.heart ? @tr(", в избранном") : "");
     accessible-action-default => { root.clicked(); }
 
-    CoverAsk {
+    if root.want-cover : CoverAsk {
         index: root.index;
         ask(i) => { root.cover-requested(i); }
     }
@@ -183,84 +165,89 @@ component HomeTile inherits Rectangle {
         width: root.width;
         height: root.height;
         y: Motion.entering ? Motion.enter-offset : 0px;
-        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: spring(0); }
 
-        // обложка и значки: подъём на lift при наведении
-        art := Rectangle {
-            width: root.width;
-            height: root.height;
-            y: root.hot ? -Motion.lift : 0px;
-            animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+        // нажатие: обложка и текст проседают на 1 px (Motion.press), отпускание — пружинка (Motion.spring)
+        press := Rectangle {
+            width: parent.width;
+            height: parent.height;
+            y: (area.pressed && !Motion.reduced) ? 1px : 0px;
+            animate y { duration: area.pressed ? Motion.press : Motion.spring; easing: area.pressed ? ease-out-quad : spring(0.18); }
 
-            // тень под обложкой убрана по схеме Apple: плитка меняет фон, обложка скруглена маской
-            Cover {
-                x: 8px;
-                y: 8px;
-                width: root.cw;
-                height: root.cw;
-                source: root.cover;
-                has-image: root.has-cover;
-                radius: Layout.radius-m;
-                masked: false;
-                // цвет маски углов — тот же анимированный фон плитки: без этого маска переключалась
-                // мгновенно, а фон плавно (Motion.hover), и на время перехода по углам обложки был виден шов
-                mask-bg: root.background;
-                icon-size: 40px;
-                source-mark: root.source;
-            }
-            if !root.has-cover && root.playlist-icon : Rectangle {
-                x: 8px;
-                y: 8px;
-                width: root.cw;
-                height: root.cw;
-                border-radius: Layout.radius-m;
-                background: Palette.pressed;
-                Image {
-                    source: Icons.list-music;
-                    colorize: Palette.secondary;
-                    width: 40px;
-                    height: 40px;
+            // обложка и значки: подъём на lift при наведении
+            art := Rectangle {
+                width: root.width;
+                height: root.height;
+                y: root.hot ? -Motion.lift : 0px;
+                animate y { duration: Motion.lift-time; easing: ease-out-quad; }
+
+                // тень под обложкой убрана по схеме Apple: плитка меняет фон, обложка скруглена маской
+                Cover {
+                    x: 0;
+                    y: 4px;
+                    width: root.cw;
+                    height: root.cw;
+                    source: root.cover;
+                    has-image: root.has-cover;
+                    radius: Layout.radius-m;
+                    masked: false;
+                    icon-size: 40px;
+                    source-mark: root.source;
+                }
+                if !root.has-cover && root.playlist-icon : Rectangle {
+                    x: 0;
+                    y: 4px;
+                    width: root.cw;
+                    height: root.cw;
+                    border-radius: Layout.radius-m;
+                    background: Palette.pressed;
+                    Image {
+                        source: Icons.list-music;
+                        colorize: Palette.secondary;
+                        width: 40px;
+                        height: 40px;
+                    }
+                }
+                if root.heart : Rectangle {
+                    x: root.cw - 34px;
+                    y: 4px + 10px;
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: Palette.surface;
+                    Image {
+                        source: Icons.heart-filled;
+                        colorize: Palette.accent;
+                        width: 14px;
+                        height: 14px;
+                    }
                 }
             }
-            if root.heart : Rectangle {
-                x: 8px + root.cw - 32px;
-                y: 8px + 8px;
-                width: 24px;
-                height: 24px;
-                border-radius: 12px;
-                background: Palette.surface;
-                Image {
-                    source: Icons.heart-filled;
-                    colorize: Palette.accent;
-                    width: 14px;
-                    height: 14px;
-                }
+            Text {
+                x: 0;
+                y: root.cw + 12px;
+                width: root.cw;
+                height: 20px;
+                text: root.title;
+                font-family: Fonts.meta;
+                color: root.playing ? Palette.accent : Palette.text;
+                font-size: Type.body;
+                font-weight: Type.semibold;
+                overflow: elide;
+                vertical-alignment: center;
             }
-        }
-        Text {
-            x: 8px;
-            y: 8px + root.cw + 6px;
-            width: root.cw;
-            height: 20px;
-            text: root.title;
-            font-family: Fonts.meta;
-            color: root.playing ? Palette.accent : Palette.text;
-            font-size: Type.body;
-            font-weight: Type.semibold;
-            overflow: elide;
-            vertical-alignment: center;
-        }
-        if root.subtitle != "" : Text {
-            x: 8px;
-            y: 8px + root.cw + 6px + 20px;
-            width: root.cw;
-            height: 18px;
-            text: root.subtitle;
-            font-family: Fonts.meta;
-            color: Palette.secondary;
-            font-size: Type.cap;
-            overflow: elide;
-            vertical-alignment: center;
+            if root.subtitle != "" : Text {
+                x: 0;
+                y: root.cw + 32px;
+                width: root.cw;
+                height: 18px;
+                text: root.subtitle;
+                font-family: Fonts.meta;
+                color: Palette.secondary;
+                font-size: Type.cap;
+                overflow: elide;
+                vertical-alignment: center;
+            }
         }
     }
 
@@ -269,14 +256,17 @@ component HomeTile inherits Rectangle {
     play-btn := Rectangle {
         visible: root.show-play;
         opacity: root.hot ? 1 : 0;
-        x: 8px + root.cw - 48px;
-        y: 8px + root.cw - 48px + (root.hot ? -Motion.lift : 6px);
+        x: root.cw - 50px;
+        y: root.cw - 46px + (root.hot ? -Motion.lift : 6px);
         width: 40px;
         height: 40px;
         border-radius: 20px;
         background: play-area.has-hover ? Palette.accent-hover : Palette.accent;
+        accessible-role: button;
+        accessible-label: root.playing ? @tr("Пауза") : @tr("Играть");
+        accessible-action-default => { root.play(); }
         animate opacity { duration: Motion.pop; easing: ease-out-quad; }
-        animate y { duration: Motion.pop; easing: ease-out-quad; }
+        animate y { duration: Motion.lift-time; easing: ease-out-quad; }
         Image {
             source: root.playing ? Icons.pause : Icons.play;
             colorize: Palette.on-accent;
@@ -290,7 +280,7 @@ component HomeTile inherits Rectangle {
     }
 }
 
-// Плитка исполнителя: ширина — из ряда (artist-w), аватар = ширина − 16, имя под ним. Hover — подъём аватара.
+// Плитка исполнителя: ширина — из ряда (artist-w), аватар во всю ширину, имя под ним. Hover — подъём аватара.
 component ArtistTile inherits Rectangle {
     in property <int> index;
     in property <int> enter-index: 0;   // место в ряду: ступень каскада stagger
@@ -304,8 +294,6 @@ component ArtistTile inherits Rectangle {
     width: 128px;
     height: root.width + 32px;
     border-radius: Layout.radius-l;
-    background: area.has-hover ? Palette.hover : transparent;
-    animate background { duration: Motion.hover; easing: linear; }
     opacity: Motion.entering ? 0 : 1;
     animate opacity { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: button;
@@ -325,13 +313,13 @@ component ArtistTile inherits Rectangle {
         width: root.width;
         height: root.height;
         y: Motion.entering ? Motion.enter-offset : 0px;
-        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: spring(0); }
 
         Rectangle {
-            x: 8px;
-            y: area.has-hover ? 8px - Motion.lift : 8px;
-            width: root.width - 16px;
-            height: root.width - 16px;
+            x: 0;
+            y: area.has-hover ? 4px - Motion.lift : 4px;
+            width: root.width;
+            height: root.width;
             // круглая подложка-заглушка (без неё за круглым фото виден серый квадрат)
             border-radius: self.width / 2;
             background: Palette.pressed;
@@ -358,13 +346,13 @@ component ArtistTile inherits Rectangle {
                     height: 40px;
                 }
             }
-            // кольцо accent при наведении: поверх маски, ровно в её поле 2 px; проявляется цветом
+            // кольцо accent при наведении: по краю; проявляется цветом
             Rectangle {
-                x: -2px;
-                y: -2px;
-                width: root.width - 12px;
-                height: root.width - 12px;
-                border-radius: (root.width - 12px) / 2;
+                x: 0;
+                y: 0;
+                width: root.width;
+                height: root.width;
+                border-radius: root.width / 2;
                 border-width: 2px;
                 border-color: area.has-hover ? Palette.accent : Palette.accent.transparentize(1);
                 animate border-color { duration: Motion.hover; easing: ease-out-quad; }
@@ -372,7 +360,7 @@ component ArtistTile inherits Rectangle {
         }
         Text {
             x: 4px;
-            y: root.width + 8px;
+            y: root.width + 12px;
             width: root.width - 8px;
             height: 20px;
             text: root.name;
@@ -398,6 +386,7 @@ component RowArrow inherits Rectangle {
     border-width: 1px;
     border-color: Palette.hairline;
     background: a.pressed ? Palette.pressed : (a.has-hover ? Palette.hover : Palette.surface);
+    animate background { duration: Motion.hover; easing: ease-out-quad; }
     opacity: root.shown ? 1 : 0;
     animate opacity { duration: Motion.pop; easing: ease-out-quad; }
     init => { root.shown = true; }
@@ -424,12 +413,16 @@ component ListFooter inherits Rectangle {
     callback collapse();
     property <bool> appeared: false;
     height: 52px;
+    // карточка подвала: стеклянная, со скруглением карточек
+    background: Palette.glass-card;
+    border-radius: Layout.radius-l;
     opacity: root.appeared ? 1 : 0;
     animate opacity { duration: Motion.enter; easing: ease-out-quad; }
     init => { root.appeared = true; }
     HorizontalLayout {
-        padding-left: 12px;
-        spacing: 8px;
+        padding-left: Layout.space-md;
+        padding-right: Layout.space-md;
+        spacing: Layout.space-xs;
         alignment: start;
         Text {
             text: @tr("Показано {} из {}", root.shown, root.total);
@@ -482,7 +475,7 @@ component SummaryCard inherits Rectangle {
     height: 132px;
     border-radius: Layout.radius-l;
     // полупрозрачная в своём тоне: сквозь карточку видно фон центра
-    background: Palette.surface.with-alpha(0.55);
+    background: Palette.glass-card;
     opacity: Motion.entering ? 0 : 1;
     animate opacity { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
     accessible-role: groupbox;
@@ -493,10 +486,10 @@ component SummaryCard inherits Rectangle {
         width: root.width;
         height: root.height;
         y: Motion.entering ? Motion.rise-offset : 0px;
-        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
+        animate y { delay: Motion.entering ? 0ms : Motion.section(root.section) + Motion.stagger(root.enter-index); duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
 
         VerticalLayout {
-            padding: 16px;
+            padding: Layout.space-md;
             spacing: 4px;
             alignment: start;
             Text {
@@ -541,9 +534,91 @@ component SummaryCard inherits Rectangle {
     }
 }
 
+// Музыки ещё нет: как её добавить.
+component HomeEmpty inherits EmptyState {
+    in property <bool> scanning: false;
+    in property <string> scan-status;
+    callback add-folder();
+    callback open-sources();
+    icon: Icons.house;
+    title: root.scanning ? @tr("Сканирование…") : @tr("Здесь появится ваша музыка");
+    body: root.scanning ? root.scan-status : @tr("Добавьте папку с музыкой — и на главной появятся недавние плейлисты, исполнители и любимые песни. Пока можно найти трек в сетевых источниках: поиск — вверху.");
+    Button {
+        text: @tr("Добавить папку с музыкой");
+        kind: 0;
+        has-icon: true;
+        icon: Icons.folder-plus;
+        width: 284px;
+        clicked => { root.add-folder(); }
+    }
+    Button {
+        text: @tr("Подключить источник");
+        kind: 1;
+        width: 224px;
+        clicked => { root.open-sources(); }
+    }
+}
+
+// То же под «Моей волной»: она уже занимает экран, поэтому подсказка — невысокая карточка.
+component HomeHint inherits Rectangle {
+    in property <bool> scanning: false;
+    in property <string> scan-status;
+    callback add-folder();
+    callback open-sources();
+    property <bool> stacked: root.width < 564px;
+    background: Palette.glass-card;
+    border-radius: Layout.radius-l;
+    opacity: Motion.entering ? 0 : 1;
+    animate opacity { delay: Motion.entering ? 0ms : Motion.section(1); duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+    VerticalLayout {
+        padding: Layout.space-lg;
+        spacing: Layout.space-xs;
+        Text {
+            text: root.scanning ? @tr("Сканирование…") : @tr("Здесь появится ваша музыка");
+            color: Palette.text;
+            font-size: Type.h3;
+            font-weight: Type.semibold;
+            letter-spacing: Type.track-title;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.scanning ? root.scan-status : @tr("Добавьте папку с музыкой — и на главной появятся недавние плейлисты, исполнители и любимые песни. Пока можно найти трек в сетевых источниках: поиск — вверху.");
+            color: Palette.secondary;
+            font-size: Type.body;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            height: root.stacked ? 88px : 44px;
+            Button {
+                x: 0;
+                y: 8px;
+                width: Math.min(284px, parent.width);
+                text: @tr("Добавить папку с музыкой");
+                kind: 1;
+                has-icon: true;
+                icon: Icons.folder-plus;
+                clicked => { root.add-folder(); }
+            }
+            Button {
+                x: root.stacked ? 0px : 292px;
+                y: root.stacked ? 52px : 8px;
+                width: Math.min(224px, parent.width);
+                text: @tr("Подключить источник");
+                kind: 2;
+                clicked => { root.open-sources(); }
+            }
+        }
+    }
+}
+
 export component HomeScreen inherits PageBg {
     // фон экрана рисует контейнер центра (PageBg steady)
     solid: false;
+    // приветствие по времени суток (собирает presenter/home.rs): целиком — для программ чтения экрана,
+    // и по строкам — «Добрый вечер,» и имя (без имени — одна строка)
+    in property <string> greeting;
+    in property <string> hello;
+    in property <string> user-name;
     in property <[PlaylistTileData]> playlists;
     in property <[ArtistData]> artists;
     // 2.0: новые релизы, «давно не слушали», итоги (заполняет presenter/home.rs)
@@ -593,6 +668,7 @@ export component HomeScreen inherits PageBg {
     callback show-playlists();
     callback show-artists();
     callback open-artist(int);
+    callback open-artist-name(string);   // обложка на кольце «Моей волны»
     callback toggle-liked();
     callback toggle-recent();
     callback more-liked();
@@ -615,26 +691,58 @@ export component HomeScreen inherits PageBg {
     callback play-forgotten-all();
     callback open-release(int);
     callback open-stats();
+    // страница открыта и окно не свёрнуто: волны двигаются
+    in property <bool> live: true;
 
     clip: true;
     accessible-role: groupbox;
     accessible-label: @tr("Главная");
     init => { root.opened(); }
 
-    property <bool> all-empty: root.playlists.length == 0 && root.artists.length == 0 && root.liked.length == 0 && root.recent.length == 0;
-    // колонка: отступы 24 по бокам
-    property <length> col-w: root.width - 48px;
-    property <int> tiles: Math.max(1, Math.min(12, Math.floor((root.col-w + 16px) / 160px)));
-    // ширина плитки: tiles плиток с промежутком 16 занимают всю колонку (последняя кончается у правого края)
-    property <length> tile-w: (root.col-w + 16px) / root.tiles - 16px;
-    // исполнители — той же ширины, что плитки; слот = плитка + промежуток 16
+    property <bool> all-empty: root.playlists.length == 0 && root.artists.length == 0 && root.liked.length == 0 && root.recent.length == 0 && MixActions.rows.length == 0;
+    // без своей музыки волна собирается из популярного — но только из сети
+    property <bool> wave-shown: !root.all-empty || root.online-metadata;
+    // колонка: поля страницы (Layout.page-pad) с обеих сторон
+    property <length> col-w: root.width - 2 * Layout.page-pad;
+    // промежуток между плитками
+    property <length> tile-gap: 24px;
+    // плитка не уже 144: сколько поместится в колонку
+    property <int> tiles: Math.max(1, Math.min(12, Math.floor((root.col-w + root.tile-gap) / (144px + root.tile-gap))));
+    // ширина плитки: tiles плиток с промежутком занимают всю колонку (последняя кончается у правого края)
+    property <length> tile-w: (root.col-w + root.tile-gap) / root.tiles - root.tile-gap;
+    // исполнители — той же ширины, что плитки; слот = плитка + промежуток
     property <length> artist-w: root.tile-w;
-    property <length> artist-slot: root.artist-w + 16px;
+    property <length> artist-slot: root.artist-w + root.tile-gap;
     property <int> row-mode: TrackCols.mode-for(root.col-w);
     // ряд исполнителей: сдвиг (≤ 0) и его предел
     property <length> artists-x: 0px;
-    property <length> artists-min-x: Math.min(0px, root.col-w - root.artists.length * root.artist-slot + 16px);
+    property <length> artists-min-x: Math.min(0px, root.col-w - root.artists.length * root.artist-slot + root.tile-gap);
     property <string> query;
+
+    // поиск стоит на самом экране (узкое окно). Уже 800 px рядом с полем приветствию тесно — оно встаёт под ним
+    property <bool> search-here: !Glassy.bar-search;
+    property <bool> greeting-below: root.search-here && root.width < 800px;
+    property <length> head-h: Layout.page-head-h + (!root.greeting-below ? 0px : root.user-name == "" ? 36px : 56px);
+
+    // карточки миксов шире плиток, но тоже занимают колонку целиком
+    property <int> mix-cols: Math.max(1, Math.floor((root.col-w + root.tile-gap) / (216px + root.tile-gap)));
+    property <length> mix-slot: (root.col-w + root.tile-gap) / root.mix-cols;
+    property <length> mix-w: root.mix-slot - root.tile-gap;
+    // сдвиг ряда в карточках (не в px): место сохраняется при смене ширины окна и обновлении миксов
+    property <float> mixes-at: 0;
+    property <int> mixes-max: Math.max(0, MixActions.rows.length - root.mix-cols);
+    property <float> mixes-pos: Math.min(root.mixes-at, root.mixes-max);
+    function scroll-mixes(dir: int) {
+        root.mixes-at = Math.clamp(Math.round(root.mixes-pos) + dir * Math.max(1, root.mix-cols - 1), 0, root.mixes-max);
+    }
+    // карточка в фокусе клавиатуры должна быть видна
+    function reveal-mix(i: int) {
+        if (i < root.mixes-pos) {
+            root.mixes-at = i;
+        } else if (i > root.mixes-pos + root.mix-cols - 1) {
+            root.mixes-at = i - root.mix-cols + 1;
+        }
+    }
 
     property <int> menu-id: -1;
     property <length> menu-x;
@@ -656,8 +764,6 @@ export component HomeScreen inherits PageBg {
     }
 
     ctx-menu := TrackMenu {
-        frost-x: self.absolute-position.x;
-        frost-y: self.absolute-position.y;
         x: root.menu-x;
         y: root.menu-y;
         play-next => { root.play-next-track(root.menu-id); }
@@ -670,35 +776,68 @@ export component HomeScreen inherits PageBg {
         refresh-metadata => { root.refresh-metadata(root.menu-id); }
     }
 
-    // ---------- топбар 64: заголовок слева (при ширине ≥ 800), поиск по центру
+    // ---------- шапка 84 (как TopBar): приветствие слева, поиск по центру (в узком окне — поиск, под ним приветствие)
     PageBg {
         x: 0;
         y: 0;
         width: root.width;
-        height: Layout.topbar-h;
-        if root.width >= 800px : Text {
-            x: 32px - (Motion.entering ? Motion.slide-offset : 0px);
-            height: parent.height;
-            text: @tr("Главная");
-            color: Palette.text;
-            font-size: Type.h1;
-            font-weight: Type.semibold;
-            letter-spacing: Type.track-display;
-            vertical-alignment: center;
+        height: root.head-h;
+        greet := Rectangle {
+            x: Layout.page-pad - (Motion.entering ? Motion.slide-offset : 0px);
+            y: root.greeting-below ? Layout.page-head-h - 12px : 0px;
+            // рядом с полем поиска — не больше 40 % ширины, длинное имя обрезается
+            width: root.search-here && !root.greeting-below
+                ? Math.min(Math.max(hello-text.preferred-width, name-text.preferred-width), root.width * 0.4) : root.col-w;
+            height: root.greeting-below ? root.head-h - self.y : parent.height;
+            accessible-role: text;
+            accessible-label: root.greeting;
             // заголовок выезжает слева и проявляется
-            animate x { duration: Motion.entering ? 0ms : Motion.slide; easing: ease-out-quint; }
+            animate x { duration: Motion.entering ? 0ms : Motion.slide; easing: spring(0); }
             opacity: Motion.entering ? 0 : 1;
             animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
+            property <bool> named: root.user-name != "";
+            // с именем — две строки одним блоком посередине шапки
+            property <length> name-h: root.greeting-below ? 32px : 42px;
+            property <length> top: self.named ? (self.height - 26px - self.name-h) / 2 : 0px;
+            hello-text := Text {
+                x: 0;
+                y: greet.top;
+                width: parent.width;
+                height: greet.named ? 26px : parent.height;
+                text: root.hello;
+                color: greet.named ? Palette.secondary : Palette.text;
+                font-size: greet.named ? (root.greeting-below ? Type.h3 : Type.tagline) : (root.greeting-below ? Type.h2 : Type.h1);
+                font-weight: Type.semibold;
+                letter-spacing: greet.named ? Type.track-title : Type.track-display;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            name-text := Text {
+                x: 0;
+                y: greet.top + 26px;
+                width: parent.width;
+                height: greet.name-h;
+                visible: greet.named;
+                text: root.user-name;
+                color: Palette.text;
+                font-size: root.greeting-below ? Type.h2 : Type.h1;
+                font-weight: Type.bold;
+                letter-spacing: Type.track-display;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
         }
-        SearchField {
-            // место под заголовок «Главная» (h1): поле по центру, но не залезает на заголовок
-            property <length> left-min: root.width >= 800px ? 212px : 24px;
+        if root.search-here : SearchField {
+            // поле по центру, но не залезает на приветствие
+            property <length> left-min: root.greeting-below ? 24px : Layout.page-pad + greet.width + 24px;
             width: Math.max(160px, Math.min(520px, root.width - self.left-min - 24px));
             x: Math.max((parent.width - self.width) / 2, self.left-min);
             // поле «садится» сверху и проявляется первым
-            y: (parent.height - self.height) / 2 + (Motion.entering ? -Motion.enter-offset / 2 : 0px);
+            y: (Layout.page-head-h - self.height) / 2 + (Motion.entering ? -Motion.enter-offset / 2 : 0px);
             opacity: Motion.entering ? 0 : 1;
-            animate y { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quint; }
+            animate y { duration: Motion.entering ? 0ms : Motion.enter; easing: spring(0); }
             animate opacity { duration: Motion.entering ? 0ms : Motion.enter; easing: ease-out-quad; }
             placeholder: @tr("Поиск по фонотеке и сетевым источникам");
             show-history: true;
@@ -712,40 +851,29 @@ export component HomeScreen inherits PageBg {
         }
     }
 
-    if root.all-empty : EmptyState {
+    if !root.wave-shown : HomeEmpty {
         x: 0;
-        y: Layout.topbar-h;
+        y: root.head-h;
         width: root.width;
-        height: root.height - Layout.topbar-h;
-        icon: Icons.house;
-        title: root.scanning ? @tr("Сканирование…") : @tr("Здесь появится ваша музыка");
-        body: root.scanning ? root.scan-status : @tr("Добавьте папку с музыкой — и на главной появятся недавние плейлисты, исполнители и любимые песни. Пока можно найти трек в сетевых источниках: поиск — вверху.");
-        Button {
-            text: @tr("Добавить папку с музыкой");
-            kind: 0;
-            has-icon: true;
-            icon: Icons.folder-plus;
-            width: 284px;
-            clicked => { root.add-folder(); }
-        }
-        Button {
-            text: @tr("Подключить источник");
-            kind: 1;
-            width: 224px;
-            clicked => { root.open-sources(); }
-        }
+        // центр — над плеером: высота без места под ним
+        height: root.height - root.head-h - Dock.inset;
+        scanning: root.scanning;
+        scan-status: root.scan-status;
+        add-folder => { root.add-folder(); }
+        open-sources => { root.open-sources(); }
     }
 
-    if !root.all-empty : flick := Flickable {
+    if root.wave-shown : flick := Flickable {
         x: 0;
-        y: Layout.topbar-h;
+        y: root.head-h;
         width: root.width;
-        height: root.height - Layout.topbar-h;
+        height: root.height - root.head-h;
         content-width: self.width;
-        content-height: col.preferred-height;
+        // в конце прокрутки — место под плеером (Dock.inset)
+        content-height: col.preferred-height + Dock.inset;
         changed content-y => { Motion.scroll-tick += 1; }
 
-        // колесо без сглаживания (см. Scroll в components.slint)
+        // колесо: плавно или сразу (Motion.smooth-scroll, см. WheelForward в base.slint)
         WheelForward {
             x: 0;
             y: 0;
@@ -759,190 +887,215 @@ export component HomeScreen inherits PageBg {
 
         col := VerticalLayout {
             width: flick.width;
-            padding-left: 24px;
-            padding-right: 24px;
+            padding-left: Layout.page-pad;
+            padding-right: Layout.page-pad;
             padding-top: 8px;
-            padding-bottom: 24px;
-            spacing: 40px;
+            // между разделами 32
+            spacing: Layout.space-xl;
             alignment: start;
 
-            // ---------- Недавние плейлисты
-            if root.playlists.length > 0 : VerticalLayout {
-                spacing: 8px;
-                SectionHead {
-                    title: @tr("Недавние плейлисты");
-                    link: @tr("Все");
-                    section: 0;
-                    link-clicked => { root.show-playlists(); }
-                }
-                HorizontalLayout {
-                    spacing: 16px;
-                    alignment: start;
-                    height: root.tile-w + 40px;
-                    for p[i] in root.playlists : HomeTile {
-                        visible: i < root.tiles;
-                        width: i < root.tiles ? root.tile-w : 0px;
-                        index: i;
-                        enter-index: i;
-                        section: 0;
-                        title: p.name;
-                        subtitle: "";
-                        cover: p.cover;
-                        has-cover: p.has-cover;
-                        playlist-icon: true;
-                        show-play: true;
-                        clicked => { root.open-playlist(p.id); }
-                        play => { root.play-playlist(p.id); }
-                        menu-requested(x, y) => { root.open-pl-menu(p.id, x, y); }
-                        cover-requested(idx) => { root.request-cover(0, idx); }
-                    }
-                }
+            // ---------- Моя волна
+            WaveBlock {
+                section: 0;
+                live: root.live && -flick.content-y < self.height;
+                open-artist(name) => { root.open-artist-name(name); }
             }
 
-            // ---------- Новые релизы любимых исполнителей (2.0): плитки, подпись — исполнитель и дата
-            if root.releases.length > 0 : VerticalLayout {
-                spacing: 8px;
+            if root.all-empty : HomeHint {
+                scanning: root.scanning;
+                scan-status: root.scan-status;
+                add-folder => { root.add-folder(); }
+                open-sources => { root.open-sources(); }
+            }
+
+            // ---------- Миксы для вас: карточки с обложками-столбиками, ряд листается стрелками
+            if MixActions.rows.length > 0 : VerticalLayout {
+                spacing: Layout.space-sm;
                 SectionHead {
-                    title: @tr("Новые релизы");
+                    title: @tr("Миксы для вас");
                     section: 1;
                 }
-                HorizontalLayout {
-                    spacing: 16px;
-                    alignment: start;
-                    height: root.tile-w + 60px;
-                    for p[i] in root.releases : HomeTile {
-                        visible: i < root.tiles;
-                        width: i < root.tiles ? root.tile-w : 0px;
-                        index: i;
-                        enter-index: i;
-                        section: 1;
-                        title: p.name;
-                        subtitle: p.meta;
-                        cover: p.cover;
-                        has-cover: p.has-cover;
-                        show-play: false;
-                        clicked => { root.open-release(p.id); }
-                        cover-requested(idx) => { root.request-cover(4, idx); }
-                    }
-                }
-            }
-
-            // ---------- Исполнители: один ряд, листается стрелками
-            if root.artists.length > 0 : VerticalLayout {
-                spacing: 8px;
-                SectionHead {
-                    title: @tr("Исполнители");
-                    link: @tr("Все");
-                    section: 2;
-                    link-clicked => { root.show-artists(); }
-                }
                 Rectangle {
-                    height: root.artist-w + 32px;
+                    height: 204px;
                     clip: true;
                     // Shift+колесо и горизонтальная прокрутка листают ряд; обычное колесо — страницу
                     TouchArea {
                         scroll-event(e) => {
                             let d = e.delta-x != 0px ? e.delta-x : (e.modifiers.shift ? e.delta-y : 0px);
-                            if (d == 0px) {
+                            if (d == 0px || root.mixes-max == 0) {
                                 return reject;
                             }
-                            root.artists-x = Math.max(root.artists-min-x, Math.min(0px, root.artists-x + d));
+                            root.mixes-at = Math.clamp(root.mixes-pos - d / root.mix-slot, 0, root.mixes-max);
                             return accept;
                         }
                     }
-                    HorizontalLayout {
-                        x: root.artists-x;
+                    Rectangle {
+                        x: -root.mixes-pos * root.mix-slot;
                         y: 0;
-                        width: root.artists.length * root.artist-slot;
-                        spacing: 16px;
-                        alignment: start;
-                        for a[i] in root.artists : ArtistTile {
+                        width: MixActions.rows.length * root.mix-slot;
+                        height: parent.height;
+                        animate x { duration: Motion.pill; easing: spring(0); }
+                        for m[i] in MixActions.rows : MixCard {
+                            x: i * root.mix-slot;
+                            y: 0;
+                            width: root.mix-w;
+                            height: parent.height;
+                            index: i;
+                            section: 1;
+                            data: m;
+                            // обложки грузят только видимые карточки
+                            want-cover: i > root.mixes-pos - 1 && i < root.mixes-pos + root.mix-cols;
+                            clicked => { MixActions.open(m.id); }
+                            play => { MixActions.play(m.id); }
+                            focused => { root.reveal-mix(i); }
+                        }
+                    }
+                    if root.mixes-pos > 0 : RowArrow {
+                        x: 0;
+                        // выше кнопки «Играть» крайней карточки
+                        y: 38px;
+                        icon: Icons.chevron-left;
+                        label: @tr("Предыдущие миксы");
+                        clicked => { root.scroll-mixes(-1); }
+                    }
+                    if root.mixes-pos < root.mixes-max : RowArrow {
+                        x: parent.width - 36px;
+                        y: 38px;
+                        icon: Icons.chevron-right;
+                        label: @tr("Следующие миксы");
+                        clicked => { root.scroll-mixes(1); }
+                    }
+                }
+            }
+
+            // ---------- Недавние песни
+            if root.recent.length > 0 : recent-sec := VerticalLayout {
+                spacing: Layout.space-sm;
+                SectionHead {
+                    title: @tr("Недавние песни");
+                    toggle: true;
+                    open: root.recent-open;
+                    link: root.recent-open ? @tr("Открыть «Историю»") : "";
+                    section: 2;
+                    toggled => {
+                        let opening = !root.recent-open;
+                        root.toggle-recent();
+                        if (opening) {
+                            flick.content-y = Math.max(flick.height - flick.content-height, -recent-sec.y + 8px);
+                        }
+                    }
+                    link-clicked => { root.open-history(); }
+                }
+                if !root.recent-open : Rectangle {
+                    height: root.tile-w + 50px;
+                    for t[i] in root.recent : Rectangle {
+                        x: i * root.artist-slot;
+                        y: 0;
+                        width: root.tile-w;
+                        height: parent.height;
+                        if i < root.tiles : HomeTile {
+                            x: 0;
+                            y: 0;
+                            height: parent.height;
+                            width: root.tile-w;
                             index: i;
                             enter-index: i;
                             section: 2;
-                            width: root.artist-w;
-                            name: a.name;
-                            cover: a.cover;
-                            has-cover: a.has-cover;
-                            clicked => { root.open-artist(i); }
-                            cover-requested(idx) => { root.request-cover(1, idx); }
+                            title: t.title;
+                            subtitle: t.artist;
+                            cover: t.cover;
+                            has-cover: t.has-cover;
+                            playing: t.playing;
+                            source: t.source;
+                            clicked => { root.play-recent(i); }
+                            play => { if (t.playing) { root.toggle-play(); } else { root.play-recent(i); } }
+                            menu-requested(x, y) => { root.open-menu(t.recording-id, x, y); }
+                            cover-requested(idx) => { root.request-cover(3, idx); }
                         }
                     }
-                    if root.artists-x < 0px : RowArrow {
-                        x: 0;
-                        y: root.artist-w / 2 - 18px;
-                        icon: Icons.chevron-left;
-                        label: @tr("Предыдущие исполнители");
-                        clicked => { root.scroll-artists(-1); }
-                    }
-                    if root.artists-x > root.artists-min-x : RowArrow {
-                        x: parent.width - 36px;
-                        y: root.artist-w / 2 - 18px;
-                        icon: Icons.chevron-right;
-                        label: @tr("Следующие исполнители");
-                        clicked => { root.scroll-artists(1); }
-                    }
                 }
-            }
-
-            // ---------- Давно не слушали (2.0): случайные песни, которые слушали часто, но давно
-            if root.forgotten.length > 0 : VerticalLayout {
-                spacing: 8px;
-                SectionHead {
-                    title: @tr("Давно не слушали");
-                    link: @tr("Играть все");
-                    section: 3;
-                    link-clicked => { root.play-forgotten-all(); }
-                }
-                HorizontalLayout {
-                    spacing: 16px;
-                    alignment: start;
-                    height: root.tile-w + 60px;
-                    for t[i] in root.forgotten : HomeTile {
-                        visible: i < root.tiles;
-                        width: i < root.tiles ? root.tile-w : 0px;
+                if root.recent-open : VerticalLayout {
+                    TrackTableHead { mode: root.row-mode; inset: 0px; }
+                    for t[i] in root.recent : TrackRow {
+                        mode: root.row-mode;
+                        // строки в блоке уже с полем 32: своё поле — 0
+                        inset: 0px;
                         index: i;
-                        enter-index: i;
-                        section: 3;
+                        recording-id: t.recording-id;
                         title: t.title;
-                        subtitle: t.artist;
+                        artist: t.artist;
+                        album: t.album;
+                        duration: t.duration;
                         cover: t.cover;
                         has-cover: t.has-cover;
                         source: t.source;
-                        clicked => { root.play-forgotten(i); }
-                        play => { root.play-forgotten(i); }
-                        cover-requested(idx) => { root.request-cover(5, idx); }
+                        favorite: t.favorite;
+                        playing: t.playing;
+                        want-cover: true;
+                        base: transparent;
+                        play => { root.play-recent(i); }
+                        favorite-clicked(id) => { root.toggle-favorite(id); }
+                        menu-requested(id, x, y) => { root.open-menu(id, x, y); }
+                        cover-requested(idx) => { root.request-cover(3, idx); }
+                    }
+                    ListFooter {
+                        shown: root.recent.length;
+                        total: root.recent-total;
+                        more => { root.more-recent(); }
+                        collapse => { root.toggle-recent(); }
                     }
                 }
             }
 
-            // ---------- Итоги месяца и года (2.0): карточки и ссылка на статистику
-            if root.month.caption != "" : VerticalLayout {
-                spacing: 8px;
+            // ---------- Недавние плейлисты
+            if root.playlists.length > 0 : VerticalLayout {
+                spacing: Layout.space-sm;
                 SectionHead {
-                    title: @tr("Итоги");
-                    link: @tr("Вся статистика");
-                    section: 4;
-                    link-clicked => { root.open-stats(); }
+                    title: @tr("Недавние плейлисты");
+                    link: @tr("Все");
+                    section: 3;
+                    link-clicked => { root.show-playlists(); }
                 }
-                HorizontalLayout {
-                    spacing: 16px;
-                    alignment: start;
-                    SummaryCard { title: @tr("Итоги месяца"); summary: root.month; section: 4; enter-index: 0; }
-                    SummaryCard { title: @tr("Итоги года"); summary: root.year; section: 4; enter-index: 1; }
+                Rectangle {
+                    height: root.tile-w + 32px;
+                    for p[i] in root.playlists : Rectangle {
+                        x: i * root.artist-slot;
+                        y: 0;
+                        width: root.tile-w;
+                        height: parent.height;
+                        if i < root.tiles : HomeTile {
+                            x: 0;
+                            y: 0;
+                            height: parent.height;
+                            width: root.tile-w;
+                            index: i;
+                            enter-index: i;
+                            section: 3;
+                            title: p.name;
+                            subtitle: "";
+                            cover: p.cover;
+                            has-cover: p.has-cover;
+                            playlist-icon: true;
+                            show-play: true;
+                            clicked => { root.open-playlist(p.id); }
+                            play => { root.play-playlist(p.id); }
+                            menu-requested(x, y) => { root.open-pl-menu(p.id, x, y); }
+                            cover-requested(idx) => { root.request-cover(0, idx); }
+                        }
+                    }
                 }
             }
 
             // ---------- Избранное (бывш. «Лайкнутые песни»)
             if root.liked.length > 0 : liked-sec := VerticalLayout {
-                spacing: 8px;
+                spacing: Layout.space-sm;
                 SectionHead {
                     title: @tr("Избранное");
                     count: root.liked-total;
                     toggle: true;
                     open: root.liked-open;
                     link: root.liked-open ? @tr("Открыть «Избранное»") : "";
-                    section: 5;
+                    section: 4;
                     toggled => {
                         let opening = !root.liked-open;
                         root.toggle-liked();
@@ -953,33 +1106,41 @@ export component HomeScreen inherits PageBg {
                     }
                     link-clicked => { root.open-favorites(); }
                 }
-                if !root.liked-open : HorizontalLayout {
-                    spacing: 16px;
-                    alignment: start;
-                    height: root.tile-w + 60px;
-                    for t[i] in root.liked : HomeTile {
-                        visible: i < root.tiles;
-                        width: i < root.tiles ? root.tile-w : 0px;
-                        index: i;
-                        enter-index: i;
-                        section: 5;
-                        title: t.title;
-                        subtitle: t.artist;
-                        cover: t.cover;
-                        has-cover: t.has-cover;
-                        heart: true;
-                        source: t.source;
-                        playing: t.playing;
-                        clicked => { root.play-liked(i); }
-                        play => { if (t.playing) { root.toggle-play(); } else { root.play-liked(i); } }
-                        menu-requested(x, y) => { root.open-menu(t.recording-id, x, y); }
-                        cover-requested(idx) => { root.request-cover(2, idx); }
+                if !root.liked-open : Rectangle {
+                    height: root.tile-w + 50px;
+                    for t[i] in root.liked : Rectangle {
+                        x: i * root.artist-slot;
+                        y: 0;
+                        width: root.tile-w;
+                        height: parent.height;
+                        if i < root.tiles : HomeTile {
+                            x: 0;
+                            y: 0;
+                            height: parent.height;
+                            width: root.tile-w;
+                            index: i;
+                            enter-index: i;
+                            section: 4;
+                            title: t.title;
+                            subtitle: t.artist;
+                            cover: t.cover;
+                            has-cover: t.has-cover;
+                            heart: true;
+                            source: t.source;
+                            playing: t.playing;
+                            clicked => { root.play-liked(i); }
+                            play => { if (t.playing) { root.toggle-play(); } else { root.play-liked(i); } }
+                            menu-requested(x, y) => { root.open-menu(t.recording-id, x, y); }
+                            cover-requested(idx) => { root.request-cover(2, idx); }
+                        }
                     }
                 }
                 if root.liked-open : VerticalLayout {
-                    TrackTableHead { mode: root.row-mode; }
+                    TrackTableHead { mode: root.row-mode; inset: 0px; }
                     for t[i] in root.liked : TrackRow {
                         mode: root.row-mode;
+                        // строки в блоке уже с полем 32: своё поле — 0
+                        inset: 0px;
                         index: i;
                         recording-id: t.recording-id;
                         title: t.title;
@@ -1007,74 +1168,149 @@ export component HomeScreen inherits PageBg {
                 }
             }
 
-            // ---------- Недавние песни
-            if root.recent.length > 0 : recent-sec := VerticalLayout {
-                spacing: 8px;
+            // ---------- Новые релизы любимых исполнителей (2.0): плитки, подпись — исполнитель и дата
+            if root.releases.length > 0 : VerticalLayout {
+                spacing: Layout.space-sm;
                 SectionHead {
-                    title: @tr("Недавние песни");
-                    toggle: true;
-                    open: root.recent-open;
-                    link: root.recent-open ? @tr("Открыть «Историю»") : "";
-                    section: 6;
-                    toggled => {
-                        let opening = !root.recent-open;
-                        root.toggle-recent();
-                        if (opening) {
-                            flick.content-y = Math.max(flick.height - flick.content-height, -recent-sec.y + 8px);
+                    title: @tr("Новые релизы");
+                    section: 5;
+                }
+                Rectangle {
+                    height: root.tile-w + 50px;
+                    for p[i] in root.releases : Rectangle {
+                        x: i * root.artist-slot;
+                        y: 0;
+                        width: root.tile-w;
+                        height: parent.height;
+                        if i < root.tiles : HomeTile {
+                            x: 0;
+                            y: 0;
+                            height: parent.height;
+                            width: root.tile-w;
+                            index: i;
+                            enter-index: i;
+                            section: 5;
+                            title: p.name;
+                            subtitle: p.meta;
+                            cover: p.cover;
+                            has-cover: p.has-cover;
+                            show-play: false;
+                            clicked => { root.open-release(p.id); }
+                            cover-requested(idx) => { root.request-cover(4, idx); }
                         }
                     }
-                    link-clicked => { root.open-history(); }
                 }
-                if !root.recent-open : HorizontalLayout {
-                    spacing: 16px;
+            }
+
+            // ---------- Исполнители: один ряд, листается стрелками
+            if root.artists.length > 0 : VerticalLayout {
+                spacing: Layout.space-sm;
+                SectionHead {
+                    title: @tr("Исполнители");
+                    link: @tr("Все");
+                    section: 6;
+                    link-clicked => { root.show-artists(); }
+                }
+                Rectangle {
+                    height: root.artist-w + 32px;
+                    clip: true;
+                    // Shift+колесо и горизонтальная прокрутка листают ряд; обычное колесо — страницу
+                    TouchArea {
+                        scroll-event(e) => {
+                            let d = e.delta-x != 0px ? e.delta-x : (e.modifiers.shift ? e.delta-y : 0px);
+                            if (d == 0px) {
+                                return reject;
+                            }
+                            root.artists-x = Math.max(root.artists-min-x, Math.min(0px, root.artists-x + d));
+                            return accept;
+                        }
+                    }
+                    HorizontalLayout {
+                        x: root.artists-x;
+                        y: 0;
+                        width: root.artists.length * root.artist-slot;
+                        spacing: root.tile-gap;
+                        alignment: start;
+                        for a[i] in root.artists : ArtistTile {
+                            index: i;
+                            enter-index: i;
+                            section: 6;
+                            width: root.artist-w;
+                            name: a.name;
+                            cover: a.cover;
+                            has-cover: a.has-cover;
+                            clicked => { root.open-artist(i); }
+                            cover-requested(idx) => { root.request-cover(1, idx); }
+                        }
+                    }
+                    if root.artists-x < 0px : RowArrow {
+                        x: 0;
+                        y: root.artist-w / 2 - 18px;
+                        icon: Icons.chevron-left;
+                        label: @tr("Предыдущие исполнители");
+                        clicked => { root.scroll-artists(-1); }
+                    }
+                    if root.artists-x > root.artists-min-x : RowArrow {
+                        x: parent.width - 36px;
+                        y: root.artist-w / 2 - 18px;
+                        icon: Icons.chevron-right;
+                        label: @tr("Следующие исполнители");
+                        clicked => { root.scroll-artists(1); }
+                    }
+                }
+            }
+
+            // ---------- Давно не слушали (2.0): случайные песни, которые слушали часто, но давно
+            if root.forgotten.length > 0 : VerticalLayout {
+                spacing: Layout.space-sm;
+                SectionHead {
+                    title: @tr("Давно не слушали");
+                    link: @tr("Играть все");
+                    section: 7;
+                    link-clicked => { root.play-forgotten-all(); }
+                }
+                Rectangle {
+                    height: root.tile-w + 50px;
+                    for t[i] in root.forgotten : Rectangle {
+                        x: i * root.artist-slot;
+                        y: 0;
+                        width: root.tile-w;
+                        height: parent.height;
+                        if i < root.tiles : HomeTile {
+                            x: 0;
+                            y: 0;
+                            height: parent.height;
+                            width: root.tile-w;
+                            index: i;
+                            enter-index: i;
+                            section: 7;
+                            title: t.title;
+                            subtitle: t.artist;
+                            cover: t.cover;
+                            has-cover: t.has-cover;
+                            source: t.source;
+                            clicked => { root.play-forgotten(i); }
+                            play => { root.play-forgotten(i); }
+                            cover-requested(idx) => { root.request-cover(5, idx); }
+                        }
+                    }
+                }
+            }
+
+            // ---------- Итоги месяца и года (2.0): карточки и ссылка на статистику
+            if root.month.caption != "" : VerticalLayout {
+                spacing: Layout.space-sm;
+                SectionHead {
+                    title: @tr("Итоги");
+                    link: @tr("Вся статистика");
+                    section: 8;
+                    link-clicked => { root.open-stats(); }
+                }
+                HorizontalLayout {
+                    spacing: root.tile-gap;
                     alignment: start;
-                    height: root.tile-w + 60px;
-                    for t[i] in root.recent : HomeTile {
-                        visible: i < root.tiles;
-                        width: i < root.tiles ? root.tile-w : 0px;
-                        index: i;
-                        enter-index: i;
-                        section: 6;
-                        title: t.title;
-                        subtitle: t.artist;
-                        cover: t.cover;
-                        has-cover: t.has-cover;
-                        playing: t.playing;
-                        source: t.source;
-                        clicked => { root.play-recent(i); }
-                        play => { if (t.playing) { root.toggle-play(); } else { root.play-recent(i); } }
-                        menu-requested(x, y) => { root.open-menu(t.recording-id, x, y); }
-                        cover-requested(idx) => { root.request-cover(3, idx); }
-                    }
-                }
-                if root.recent-open : VerticalLayout {
-                    TrackTableHead { mode: root.row-mode; }
-                    for t[i] in root.recent : TrackRow {
-                        mode: root.row-mode;
-                        index: i;
-                        recording-id: t.recording-id;
-                        title: t.title;
-                        artist: t.artist;
-                        album: t.album;
-                        duration: t.duration;
-                        cover: t.cover;
-                        has-cover: t.has-cover;
-                        source: t.source;
-                        favorite: t.favorite;
-                        playing: t.playing;
-                        want-cover: true;
-                        base: transparent;
-                        play => { root.play-recent(i); }
-                        favorite-clicked(id) => { root.toggle-favorite(id); }
-                        menu-requested(id, x, y) => { root.open-menu(id, x, y); }
-                        cover-requested(idx) => { root.request-cover(3, idx); }
-                    }
-                    ListFooter {
-                        shown: root.recent.length;
-                        total: root.recent-total;
-                        more => { root.more-recent(); }
-                        collapse => { root.toggle-recent(); }
-                    }
+                    SummaryCard { title: @tr("Итоги месяца"); summary: root.month; section: 8; enter-index: 0; }
+                    SummaryCard { title: @tr("Итоги года"); summary: root.year; section: 8; enter-index: 1; }
                 }
             }
         }
@@ -1086,74 +1322,58 @@ export component HomeScreen inherits PageBg {
         y: root.pl-menu-y;
         width: 232px;
         height: 8px + 4 * 36px + 9px;
-        Rectangle {
-            background: Palette.surface;
-            border-width: 1px;
-            border-color: Palette.hairline;
-            border-radius: Layout.radius-m;
-            // меню выезжает сверху вниз и проявляется
-            opacity: root.pl-menu-anim ? 1 : 0;
-            y: root.pl-menu-anim ? 0px : -Motion.pop-offset;
-            animate opacity { duration: root.pl-menu-anim ? Motion.pop : 0ms; easing: ease-out-quad; }
-            animate y { duration: root.pl-menu-anim ? Motion.pop : 0ms; easing: ease-out-quint; }
-            // «матовое стекло» (origin — положение всплывающего окна в окне приложения)
-            Glass {
-                x: 1px;
-                y: 1px;
-                width: parent.width - 2px;
-                height: parent.height - 2px;
-                border-radius: Layout.radius-m - 1px;
-                origin-x: root.absolute-position.x + (Math.max(0px, Math.min(root.pl-menu-x, root.width - 240px)));
-                origin-y: root.absolute-position.y + (root.pl-menu-y);
-            }
+        menu-box-1 := PopMenuBox {
+            shown: root.pl-menu-anim;
+            anchor-right: false;
+            // пункты: окно-обрезка и сдвиг — внутри PopMenuBox
             VerticalLayout {
-                padding: 4px;
-                PlMenuItem {
-                    text: @tr("Открыть");
-                    has-icon: true;
-                    icon: Icons.arrow-up-right;
-                    shown: root.pl-menu-anim;
-                    enter-index: 0;
-                    clicked => {
-                        root.open-playlist(root.pl-menu-id);
-                        pl-menu.close();
+                    padding: 4px;
+                    PlMenuItem {
+                        text: @tr("Открыть");
+                        has-icon: true;
+                        icon: Icons.arrow-up-right;
+                        shown: root.pl-menu-anim;
+                        enter-index: 0;
+                        clicked => {
+                            root.open-playlist(root.pl-menu-id);
+                            pl-menu.close();
+                        }
+                    }
+                    PlMenuItem {
+                        text: @tr("Играть");
+                        has-icon: true;
+                        icon: Icons.play;
+                        shown: root.pl-menu-anim;
+                        enter-index: 1;
+                        clicked => {
+                            root.play-playlist(root.pl-menu-id);
+                            pl-menu.close();
+                        }
+                    }
+                    PlMenuItem {
+                        text: @tr("Перемешать");
+                        has-icon: true;
+                        icon: Icons.shuffle;
+                        shown: root.pl-menu-anim;
+                        enter-index: 2;
+                        clicked => {
+                            root.shuffle-playlist(root.pl-menu-id);
+                            pl-menu.close();
+                        }
+                    }
+                    PlMenuSeparator { }
+                    PlMenuItem {
+                        text: PinActions.playlist-pinned(root.pl-menu-id, PinActions.revision) ? @tr("Открепить") : @tr("Закрепить");
+                        has-icon: true;
+                        icon: PinActions.playlist-pinned(root.pl-menu-id, PinActions.revision) ? Icons.pin-off : Icons.pin;
+                        shown: root.pl-menu-anim;
+                        enter-index: 3;
+                        clicked => {
+                            PinActions.toggle-playlist(root.pl-menu-id);
+                            pl-menu.close();
+                        }
                     }
                 }
-                PlMenuItem {
-                    text: @tr("Играть");
-                    has-icon: true;
-                    icon: Icons.play;
-                    shown: root.pl-menu-anim;
-                    enter-index: 1;
-                    clicked => {
-                        root.play-playlist(root.pl-menu-id);
-                        pl-menu.close();
-                    }
-                }
-                PlMenuItem {
-                    text: @tr("Перемешать");
-                    has-icon: true;
-                    icon: Icons.shuffle;
-                    shown: root.pl-menu-anim;
-                    enter-index: 2;
-                    clicked => {
-                        root.shuffle-playlist(root.pl-menu-id);
-                        pl-menu.close();
-                    }
-                }
-                PlMenuSeparator { }
-                PlMenuItem {
-                    text: PinActions.playlist-pinned(root.pl-menu-id, PinActions.revision) ? @tr("Открепить") : @tr("Закрепить");
-                    has-icon: true;
-                    icon: PinActions.playlist-pinned(root.pl-menu-id, PinActions.revision) ? Icons.pin-off : Icons.pin;
-                    shown: root.pl-menu-anim;
-                    enter-index: 3;
-                    clicked => {
-                        PinActions.toggle-playlist(root.pl-menu-id);
-                        pl-menu.close();
-                    }
-                }
-            }
         }
     }
 }

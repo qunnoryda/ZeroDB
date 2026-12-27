@@ -1,13 +1,16 @@
 // Фонотека 1.4: редактор тегов, экран «Проверка фонотеки», окно для перетащенных файлов.
 
-import { ProblemRowData } from "types.slint";
-import { Palette, Layout, Type, Motion } from "theme.slint";
+import { Button, Glass, IconButton, PageBg } from "base.slint";
 import { Icons } from "icons.slint";
-import { Button, IconButton, Icon, Glass, PageBg } from "components.slint";
-import { TopBar } from "screens.slint";
+import { TopBar } from "menus.slint";
+import { Dock, Glassy, Layout, Motion, Palette, Type } from "theme.slint";
+import { ProblemRowData } from "types.slint";
 import { ListView, TextEdit } from "std-widgets.slint";
 
-// Рамка диалога поверх окна: проявляется и выезжает снизу, Esc — отмена.
+// Рамка диалога поверх окна: появляется «из центра» — окно поднимается на 12 px и проявляется,
+// содержимое едет следом с задержкой. Esc — отмена.
+// Корень без видимых свойств: вызывающие задают x/y/width/height снаружи. Видимое окно — panel,
+// оно сдвигается своим y и не трогает привязку корня.
 export component DialogFrame inherits Rectangle {
     callback cancel();
     property <bool> shown: false;
@@ -19,40 +22,77 @@ export component DialogFrame inherits Rectangle {
             root.shown = true;
         }
     }
-    background: Palette.surface;
-    // большое модальное окно: радиус 18, тихая граница и мягкая тень (правило 3)
-    border-width: 1px;
-    border-color: Palette.hairline;
-    border-radius: Layout.radius-l;
-    clip: true;
-    opacity: root.shown ? 1 : 0;
-    animate opacity { duration: Motion.enter; easing: ease-out-quad; }
-    drop-shadow-blur: 24px;
-    drop-shadow-offset-y: 6px;
-    drop-shadow-color: #00000026;
+    // Esc ловит содержимое: клавиши из поля ввода (TextInput) идут вверх по дереву и доходят до него
+    // (отклонённое событие передаётся родителю), а не до соседнего FocusScope
+    init => { content.focus(); }
 
-    // «матовое стекло»: размытый снимок окна под вуалью (внутри рамки 1 px)
-    Glass {
-        x: 1px;
-        y: 1px;
-        width: parent.width - 2px;
-        height: parent.height - 2px;
-        border-radius: Layout.radius-l - 1px;
-    }
-    init => { keys.focus(); }
-    keys := FocusScope {
-        key-pressed(event) => {
-            if (event.text == Key.Escape) {
-                root.cancel();
-                return accept;
+    // Большое модальное окно: стеклянная рамка 1 px, без тени и без проявления —
+    // только подъём на 20 px пружиной (тень и opacity у контейнера с детьми software-рендерер рисует дорого).
+    panel := Rectangle {
+        width: root.width;
+        height: root.height;
+        background: transparent;
+        border-width: 1px;
+        border-color: Glassy.lens-rim.with-alpha(Glassy.lens-rim-alpha);
+        border-radius: 28px;
+        clip: true;
+        y: root.shown ? 0px : (Motion.reduced ? 0px : 20px);
+        animate y { duration: Motion.expand; easing: spring(0); }
+
+        // стекло внутри рамки 1 px
+        Glass {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: 28px - 1px;
+        }
+        // содержимое выезжает с отставанием (Motion.stagger(1)) — следом за окном
+        content := FocusScope {
+            width: parent.width;
+            height: parent.height;
+            y: root.shown ? 0px : (Motion.reduced ? 0px : 8px);
+            animate y { delay: root.shown ? Motion.stagger(1) : 0ms; duration: Motion.expand; easing: spring(0); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.cancel();
+                    return accept;
+                }
+                return reject;
             }
-            return reject;
+            @children
         }
     }
-    Rectangle {
-        y: root.shown ? 0px : Motion.enter-offset;
-        animate y { duration: Motion.enter; easing: ease-out-quint; }
-        @children
+}
+
+// Предупреждение или ошибка в диалоге: появляется раскрытием высоты (Motion.expand, ease-out-quint)
+// и проявляется со сдвигом Motion.pop-offset. Строку показывают условием `if текст != "" : DialogNote`.
+export component DialogNote inherits Rectangle {
+    in property <string> text;
+    property <bool> shown: false;
+    clip: true;
+    height: root.shown ? note.preferred-height : 0px;
+    animate height { duration: Motion.expand; easing: spring(0); }
+    opacity: root.shown ? 1 : 0;
+    animate opacity { duration: Motion.pop; easing: ease-out-quad; }
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.shown = true;
+        }
+    }
+    note := VerticalLayout {
+        width: parent.width;
+        y: root.shown ? 0px : Motion.pop-offset;
+        animate y { duration: Motion.pop; easing: ease-out-quad; }
+        Text {
+            text: root.text;
+            color: Palette.error;
+            font-size: Type.cap;
+            wrap: word-wrap;
+        }
     }
 }
 
@@ -62,7 +102,7 @@ export component TagField inherits HorizontalLayout {
     in property <string> placeholder;
     in-out property <string> text;
     in property <length> label-width: 176px;
-    spacing: 12px;
+    spacing: Layout.space-sm;
     height: Layout.control-h;
     Text {
         width: root.label-width;
@@ -73,11 +113,11 @@ export component TagField inherits HorizontalLayout {
     }
     Rectangle {
         horizontal-stretch: 1;
-        // однострочное поле — капсула
+        // однострочное поле — капсула; в Liquid Glass — тонкая «лунка» в стекле (track) с мягкой рамкой
         border-radius: self.height / 2;
-        background: Palette.surface;
+        background: Glassy.track;
         border-width: input.has-focus ? 2px : 1px;
-        border-color: input.has-focus ? Palette.accent : Palette.outline;
+        border-color: input.has-focus ? Palette.accent : (Glassy.track-rim);
         input := TextInput {
             x: 12px;
             width: parent.width - 24px;
@@ -127,8 +167,8 @@ export component TagEditorDialog inherits DialogFrame {
     height: body.preferred-height;
 
     body := VerticalLayout {
-        padding: 24px;
-        spacing: 12px;
+        padding: Layout.space-lg;
+        spacing: Layout.space-sm;
         Text {
             text: root.multi ? @tr("Теги: {n} трек" | "Теги: {n} треков" % root.count) : @tr("Теги трека");
             color: Palette.text;
@@ -150,13 +190,13 @@ export component TagEditorDialog inherits DialogFrame {
         TagField { label: @tr("Альбом"); placeholder: root.keep; text <=> root.t-album; }
         TagField { label: @tr("Исполнитель альбома"); placeholder: root.keep; text <=> root.t-album-artist; }
         HorizontalLayout {
-            spacing: 24px;
+            spacing: Layout.space-lg;
             TagField { label: @tr("Год"); placeholder: root.keep; text <=> root.t-year; }
             if !root.multi : TagField { label: @tr("Номер"); label-width: 56px; text <=> root.t-track; }
         }
         TagField { label: @tr("Жанр"); placeholder: root.keep; text <=> root.t-genre; }
         HorizontalLayout {
-            spacing: 12px;
+            spacing: Layout.space-sm;
             height: Layout.control-h;
             Text {
                 width: 176px;
@@ -180,16 +220,11 @@ export component TagEditorDialog inherits DialogFrame {
                 overflow: elide;
             }
         }
-        if root.error-text != "" : Text {
-            text: root.error-text;
-            color: Palette.error;
-            font-size: Type.cap;
-            wrap: word-wrap;
-        }
+        if root.error-text != "" : DialogNote { text: root.error-text; }
         Rectangle { height: 4px; }
         HorizontalLayout {
             alignment: end;
-            spacing: 8px;
+            spacing: Layout.space-xs;
             Button {
                 text: @tr("Отмена");
                 kind: 1;
@@ -215,8 +250,8 @@ export component LyricsPasteDialog inherits DialogFrame {
     height: body.preferred-height;
 
     body := VerticalLayout {
-        padding: 24px;
-        spacing: 12px;
+        padding: Layout.space-lg;
+        spacing: Layout.space-sm;
         Text {
             text: @tr("Свой текст песни");
             color: Palette.text;
@@ -241,7 +276,7 @@ export component LyricsPasteDialog inherits DialogFrame {
         Rectangle { height: 4px; }
         HorizontalLayout {
             alignment: end;
-            spacing: 8px;
+            spacing: Layout.space-xs;
             Button {
                 text: @tr("Отмена");
                 kind: 1;
@@ -270,8 +305,8 @@ export component DropDialog inherits DialogFrame {
     height: body.preferred-height;
 
     body := VerticalLayout {
-        padding: 24px;
-        spacing: 12px;
+        padding: Layout.space-lg;
+        spacing: Layout.space-sm;
         Text {
             text: root.summary;
             color: Palette.text;
@@ -291,10 +326,10 @@ export component DropDialog inherits DialogFrame {
         Rectangle { height: 8px; }
         HorizontalLayout {
             alignment: end;
-            spacing: 8px;
+            spacing: Layout.space-xs;
             Button {
                 text: @tr("Отмена");
-                kind: 2;
+                kind: 1;
                 base: Palette.surface;
                 clicked => { root.cancel(); }
             }
@@ -328,10 +363,10 @@ export component FavoritesOfferDialog inherits DialogFrame {
     height: body.preferred-height;
 
     body := VerticalLayout {
-        padding: 24px;
-        spacing: 12px;
+        padding: Layout.space-lg;
+        spacing: Layout.space-sm;
         HorizontalLayout {
-            spacing: 12px;
+            spacing: Layout.space-sm;
             alignment: start;
             Image {
                 source: Icons.heart-filled;
@@ -358,7 +393,7 @@ export component FavoritesOfferDialog inherits DialogFrame {
         Rectangle { height: 8px; }
         HorizontalLayout {
             alignment: end;
-            spacing: 8px;
+            spacing: Layout.space-xs;
             Button {
                 text: @tr("Не надо");
                 kind: 2;
@@ -396,7 +431,7 @@ export component ProblemsScreen inherits PageBg {
         PageBg {
             height: Layout.toolbar-h;
             HorizontalLayout {
-                padding-left: 8px;
+                padding-left: Layout.space-xs;
                 padding-top: (Layout.toolbar-h - Layout.control-h) / 2;
                 padding-bottom: (Layout.toolbar-h - Layout.control-h) / 2;
                 alignment: stretch;
@@ -435,6 +470,10 @@ export component ProblemsScreen inherits PageBg {
         if root.rows.length == 0 && !root.loading : Rectangle {
             vertical-stretch: 1;
             Text {
+                x: Layout.page-pad;
+                y: 0;
+                width: Math.max(0px, parent.width - 2 * Layout.page-pad);
+                height: Math.max(0px, parent.height - Dock.inset);
                 text: @tr("Дубликатов и нечитаемых файлов не найдено.");
                 color: Palette.secondary;
                 font-size: Type.body;
@@ -445,11 +484,11 @@ export component ProblemsScreen inherits PageBg {
 
         if root.rows.length > 0 : list := ListView {
             vertical-stretch: 1;
-            for row[i] in root.rows : Rectangle {
-                height: row.kind == 0 ? 52px : row.kind == 1 ? 36px : 52px;
-                border-radius: Layout.radius-s;
-                background: row.kind == 2 && area.has-hover ? Palette.hover : transparent;
-                animate background { duration: Motion.hover; }
+            for row[i] in root.rows : item := Rectangle {
+                property <length> line-h: row.kind == 0 ? 52px : row.kind == 1 ? 36px : 52px;
+                // пустое место под последней строкой списка (Dock.inset)
+                property <length> tail: i == root.rows.length - 1 ? Dock.inset : 0px;
+                height: item.line-h + item.tail;
                 // появление списка лесенкой: первые строки выезжают по номеру
                 opacity: Motion.entering ? 0 : 1;
                 animate opacity {
@@ -457,22 +496,35 @@ export component ProblemsScreen inherits PageBg {
                     duration: Motion.entering ? 0ms : Motion.enter;
                     easing: ease-out-quad;
                 }
-                area := TouchArea { }
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: item.line-h;
+                    border-radius: 12px;
+                    background: row.kind == 2 && area.has-hover ? Palette.glass-hover : transparent;
+                    animate background { duration: Motion.hover; easing: ease-out-quad; }
+                }
+                area := TouchArea {
+                    y: 0;
+                    height: item.line-h;
+                }
                 // содержимое строки выезжает снизу (enter-offset) лесенкой; фон и касания остаются на строке,
                 // сдвигается только внутренний блок — y самой строки задаёт ListView
                 Rectangle {
+                    x: 0;
                     width: parent.width;
-                    height: parent.height;
+                    height: item.line-h;
                     y: Motion.entering ? Motion.enter-offset : 0px;
                     animate y {
                         delay: Motion.entering ? 0ms : Motion.stagger(i);
                         duration: Motion.entering ? 0ms : Motion.enter;
-                        easing: ease-out-quint;
+                        easing: spring(0);
                     }
                 if row.kind == 0 : Text {
-                    x: 24px;
+                    x: Layout.page-pad;
                     y: 20px;
-                    width: parent.width - 48px;
+                    width: parent.width - 2 * Layout.page-pad;
                     text: row.title;
                     color: Palette.text;
                     font-size: Type.h3;
@@ -480,8 +532,8 @@ export component ProblemsScreen inherits PageBg {
                     letter-spacing: Type.track-title;
                 }
                 if row.kind == 1 : Text {
-                    x: 24px;
-                    width: parent.width - 48px;
+                    x: Layout.page-pad;
+                    width: parent.width - 2 * Layout.page-pad;
                     height: parent.height;
                     text: row.title;
                     color: Palette.text;
@@ -491,9 +543,9 @@ export component ProblemsScreen inherits PageBg {
                     overflow: elide;
                 }
                 if row.kind == 2 : HorizontalLayout {
-                    padding-left: 40px;
-                    padding-right: 24px;
-                    spacing: 8px;
+                    padding-left: Layout.page-pad + 16px;
+                    padding-right: Layout.page-pad;
+                    spacing: Layout.space-xs;
                     VerticalLayout {
                         horizontal-stretch: 1;
                         alignment: center;
@@ -534,7 +586,7 @@ export component ProblemsScreen inherits PageBg {
                     if root.confirm-path == row.path : VerticalLayout {
                         alignment: center;
                         HorizontalLayout {
-                            spacing: 8px;
+                            spacing: Layout.space-xs;
                             Text {
                                 text: @tr("Отправить файл в корзину?");
                                 color: Palette.text;

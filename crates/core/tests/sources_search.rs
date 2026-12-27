@@ -55,6 +55,7 @@ fn spec() -> DownloadSpec {
         ext: "mp3".into(),
         expected_size: None,
         supports_range: false,
+        layout: Default::default(),
     }
 }
 
@@ -188,6 +189,7 @@ fn start(fakes: Vec<(ProviderId, Arc<dyn Source>)>, search_timeout: Duration) ->
         builder: Arc::new(FakeBuilder { fakes: fakes.into_iter().collect() }),
         search_timeout,
         sync_api: None,
+        mix_catalog: None,
     };
     let (core, join) = spawn_with_sources(
         config,
@@ -815,4 +817,110 @@ fn default_config_enables_internet_archive_and_audius_only() {
     assert!(find(&ProviderId::Audius).enabled);
     assert!(!find(&ProviderId::Jamendo).enabled);
     assert_eq!(find(&ProviderId::Jamendo).status, SourceStatus::NotConfigured);
+}
+
+/// Источник, который долго готовит ссылку (как адаптер: сам качает файл) и в конце отказывает.
+struct SlowResolve(RemoteTrack);
+
+const SLOW_RESOLVE: Duration = Duration::from_secs(2);
+
+impl Source for SlowResolve {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Jamendo
+    }
+    fn search(&self, _: &str, _: usize) -> sources::Result<Vec<RemoteTrack>> {
+        Ok(vec![self.0.clone()])
+    }
+    fn resolve_stream(&self, t: &RemoteTrack) -> sources::Result<DownloadSpec> {
+        self.resolve_download(t)
+    }
+    fn resolve_download(&self, _: &RemoteTrack) -> sources::Result<DownloadSpec> {
+        thread::sleep(SLOW_RESOLVE);
+        Err(SourceError::Unavailable { provider: ProviderKind::Jamendo, reason: "медленный отказ".into() })
+    }
+}
+
+#[test]
+fn single_download_does_not_block_core_while_source_resolves() {
+    let slow = Arc::new(SlowResolve(remote(ProviderKind::Jamendo, "slow-1", "Slow Tune", "Solo Artist", 200_000)));
+    let h = start(vec![(ProviderId::Jamendo, slow)], TIMEOUT);
+    enable_jamendo(&h);
+    search(&h, 9, "slow", None, false);
+    wait_done(&h.events, 9);
+    let candidate = batches(&h.events)
+        .into_iter()
+        .find(|b| b.request == 9 && b.provider == ProviderId::Jamendo)
+        .unwrap()
+        .rows[0]
+        .preferred_candidate_id
+        .unwrap();
+
+    let from = h.events.lock().unwrap().len();
+    let started = Instant::now();
+    h.core.send(UiCommand::StartCandidateDownload { candidate_id: candidate, pin_offline: false });
+    h.core.send(UiCommand::RequestFreshSnapshot);
+    wait_after(&h.events, from, "снимок во время ожидания ссылки", |e| {
+        matches!(e, CoreEvent::FullSnapshot { .. }).then_some(())
+    });
+    assert!(started.elapsed() < SLOW_RESOLVE / 2, "ядро ждало источник: {:?}", started.elapsed());
+    // отказ источника всё равно доходит до пользователя
+    wait_after(&h.events, from, "ошибка загрузки", |e| match e {
+        CoreEvent::Error { message } if message.contains("медленный отказ") => Some(()),
+        _ => None,
+    });
+}
+
+/// «Повторить» у упавшего источника: те, кто ещё отвечает, не прерываются, выдача та же.
+#[test]
+fn retry_of_one_source_keeps_the_others_running() {
+    let track = remote(ProviderKind::Jamendo, "j1", "Slow Song", "Someone", 200_000);
+    let jamendo = FakeSource::delayed(ProviderKind::Jamendo, vec![track], vec![("slow", Duration::from_millis(1200))]);
+    let audius = FakeSource::failing(ProviderKind::Audius);
+    let h = start(vec![(ProviderId::Jamendo, jamendo), (ProviderId::Audius, audius)], TIMEOUT);
+    enable_jamendo(&h);
+    search(&h, 1, "slow song", None, false);
+    let audius_batches = |e: &Events| batches(e).iter().filter(|b| b.request == 1 && b.provider == ProviderId::Audius).count();
+    wait_for(&h.events, "Audius упал", |e| match e {
+        CoreEvent::SearchBatch { provider_id: ProviderId::Audius, warning: Some(_), .. } => Some(()),
+        _ => None,
+    });
+    h.core.send(UiCommand::RetrySearchSource { request_id: SearchRequestId(1), provider_id: ProviderId::Audius });
+    wait_for(&h.events, "Jamendo ответил после повтора другого источника", |e| match e {
+        CoreEvent::SearchBatch { request_id: SearchRequestId(1), provider_id: ProviderId::Jamendo, rows, .. } if !rows.is_empty() => Some(()),
+        _ => None,
+    });
+    wait_done(&h.events, 1);
+    assert_eq!(audius_batches(&h.events), 2, "упавший источник опрошен ещё раз");
+}
+
+/// «Найти» в отчёте импорта, пока идёт основной поиск: обе выдачи доходят до конца.
+#[test]
+fn match_search_does_not_stop_the_main_search() {
+    let track = remote(ProviderKind::Jamendo, "j1", "Slow Song", "Someone", 200_000);
+    let delays = vec![("slow", Duration::from_millis(1200)), ("Local", Duration::from_millis(300))];
+    let jamendo = FakeSource::delayed(ProviderKind::Jamendo, vec![track], delays);
+    let h = start(vec![(ProviderId::Jamendo, jamendo)], TIMEOUT);
+    enable_jamendo(&h);
+    add_local(&h, &[("Local Song", "Artist", 200_000)]);
+    let recording = Db::open(&h.db_path).unwrap().search("Local", 5).unwrap()[0].recording_id;
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Create { name: "П".into(), recordings: vec![(recording, None)] }));
+    let playlist_id = wait_for(&h.events, "плейлист", |e| match e {
+        CoreEvent::Playlist(PlaylistEvent::Created { playlist_id }) => Some(*playlist_id),
+        _ => None,
+    });
+    h.core.send(UiCommand::Playlist(PlaylistCommand::Open { playlist_id }));
+    let item_id = wait_for(&h.events, "строки плейлиста", |e| match e {
+        CoreEvent::Playlist(PlaylistEvent::Detail { items, .. }) => items.first().map(|i| i.item_id),
+        _ => None,
+    });
+
+    search(&h, 1, "slow song", None, false);
+    h.core.send(UiCommand::Playlist(PlaylistCommand::FindMatches { item_id }));
+    wait_for(&h.events, "варианты для строки", |e| match e {
+        CoreEvent::Playlist(PlaylistEvent::MatchOptions { done: true, .. }) => Some(()),
+        _ => None,
+    });
+    wait_done(&h.events, 1);
+    let got = batches(&h.events);
+    assert!(got.iter().any(|b| b.request == 1 && b.provider == ProviderId::Jamendo), "основной поиск прерван");
 }

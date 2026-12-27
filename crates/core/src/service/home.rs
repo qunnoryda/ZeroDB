@@ -37,9 +37,12 @@ pub(crate) struct HomeRuntime {
     releases_busy: bool,
 }
 
-/// Ответ рабочего потока. `items: None` — ни один запрос в сеть не удался (кеш не трогаем).
+/// Ответ рабочего потока. У релизов `items: None` — ни один запрос в сеть не удался (кеш не трогаем).
 pub(super) enum HomeMsg {
     Releases { tz_offset_min: i32, items: Option<Vec<CachedRelease>> },
+    Mixes(super::mixes::MixesMsg),
+    /// Обложки миксов с другого устройства: адрес → ключ.
+    MixCovers(std::collections::HashMap<String, CoverKey>),
 }
 
 /// Релиз в кеше `kv_settings` (поля плоские, как у сохранённых релизов).
@@ -197,12 +200,16 @@ impl Core {
         match cmd {
             HomeCommand::Open { tz_offset_min } => self.home_open(tz_offset_min),
             HomeCommand::LoadForgotten => self.home_forgotten(),
+            HomeCommand::OpenMix { id } => self.mix_open(&id),
+            HomeCommand::PlayMix { id, start, shuffle } => self.mix_play(&id, start, shuffle),
+            HomeCommand::SaveMix { id, name } => self.mix_save(&id, &name),
         }
     }
 
     /// Открыт экран: итоги пересчитываются; релизы показываем из кеша и, если кеш старше 12 ч,
     /// обновляем в фоне. Настройка «Запросы в сеть» выключена — раздел пуст, сеть не трогаем.
     fn home_open(&mut self, tz: i32) {
+        self.mixes_open(tz);
         let now = now_ms();
         let (month, year) = self.home_periods(now, tz);
         self.emit(CoreEvent::Home(HomeEvent::Overview { month, year }));
@@ -229,17 +236,20 @@ impl Core {
         let (y, m, _) = civil_from_days(local_day(now, tz));
         let month_from = local_day_start_ms(days_from_civil(y, m, 1), tz);
         let year_from = local_day_start_ms(days_from_civil(y, 1, 1), tz);
-        (self.home_period(month_from, now, tz), self.home_period(year_from, now, tz))
+        (self.home_period(month_from), self.home_period(year_from))
     }
 
-    fn home_period(&self, from: i64, now: i64, tz: i32) -> HomePeriod {
-        match self.db.stats_summary(from, i64::MAX, now, tz, 1) {
-            Ok(s) => HomePeriod {
-                listened_ms: s.listened_ms,
-                plays: s.plays,
-                top_artist: s.top_artists.into_iter().next(),
-                top_track: s.top_tracks.into_iter().next(),
-            },
+    fn home_period(&self, from: i64) -> HomePeriod {
+        // Только итоги и топ-1: недельный и почасовой срезы сводки здесь не нужны.
+        let totals = self.db.stats_totals(from, i64::MAX).and_then(|(listened_ms, plays)| {
+            let top_artist = self.db.stats_top_artists(from, i64::MAX, 1)?.into_iter().next();
+            let top_track = self.db.stats_top_tracks(from, i64::MAX, 1)?.into_iter().next();
+            Ok((listened_ms, plays, top_artist, top_track))
+        });
+        match totals {
+            Ok((listened_ms, plays, top_artist, top_track)) => {
+                HomePeriod { listened_ms, plays, top_artist, top_track }
+            }
             Err(e) => {
                 log::warn!("итоги периода: {e}");
                 HomePeriod { listened_ms: 0, plays: 0, top_artist: None, top_track: None }
@@ -286,7 +296,11 @@ impl Core {
 
     /// Ответ рабочего потока: кеш сохраняется (если сеть ответила) и уходит на экран.
     pub(super) fn finish_home(&mut self, msg: HomeMsg) {
-        let HomeMsg::Releases { tz_offset_min: tz, items } = msg;
+        let (tz, items) = match msg {
+            HomeMsg::Releases { tz_offset_min, items } => (tz_offset_min, items),
+            HomeMsg::Mixes(msg) => return self.finish_mixes(msg),
+            HomeMsg::MixCovers(covers) => return self.finish_mix_covers(&covers),
+        };
         self.home.releases_busy = false;
         let Some(items) = items else { return };
         let now = now_ms();

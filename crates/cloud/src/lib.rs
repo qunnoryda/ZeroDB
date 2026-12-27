@@ -4,7 +4,7 @@
 //! вход через Google и GitHub ([`oauth`]: PKCE и локальный приёмник на `127.0.0.1`), продление
 //! сессии, выход, письмо для сброса пароля. Профиль (имя и аватарка, REST `…/rest/v1/profiles`
 //! и Storage `avatars`) — [`profile`]. Синхронизация коллекции — REST `…/rest/v1`, таблицы с `uid`
-//! из ADR 0002 ([`sync`]).
+//! из ADR 0002 ([`sync`]). Устройства в сети — WebSocket `…/realtime/v1` ([`realtime`], ADR 0004).
 //!
 //! Публичный ключ проекта (`sb_publishable_…`) хранится в программе: он открыт по замыслу Supabase,
 //! данные защищают правила доступа в базе (Row Level Security). Секретный ключ сюда не попадает никогда.
@@ -12,15 +12,40 @@
 //! Все вызовы блокирующие: ядро делает их из рабочих потоков. Тексты для пользователя здесь не
 //! пишутся — ошибки типизированы ([`AuthError`]), перевод на язык интерфейса делает ядро.
 
+use std::sync::OnceLock;
+use std::time::Duration;
+
 pub mod auth;
 pub mod oauth;
 pub mod profile;
+pub mod realtime;
 pub mod sync;
 #[cfg(test)]
 mod testutil;
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const TOTAL_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// Общий HTTP-агент (один пул соединений) для клиентов с таймаутами 8/25 с.
+fn shared_agent() -> ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            let config = ureq::Agent::config_builder()
+                .timeout_connect(Some(CONNECT_TIMEOUT))
+                .timeout_global(Some(TOTAL_TIMEOUT))
+                .user_agent(concat!("ZeroDB/", env!("CARGO_PKG_VERSION")))
+                // Коды ответа разбирают сами клиенты, а не библиотека.
+                .http_status_as_error(false)
+                .build();
+            ureq::Agent::new_with_config(config)
+        })
+        .clone()
+}
+
 pub use auth::{AuthClient, AuthError, Session, SignUpOutcome};
 pub use profile::{Profile, ProfileClient};
+pub use realtime::{Device, DeviceLink, LinkEvent, PlaybackState, RemoteAction, RemoteCommand, RoomInfo, SharedQueue, SharedStatus, SharedTrack, Suggestion, register_device};
 pub use sync::{MemoryServer, RestSync, SyncApi, SyncError, SyncRow};
 
 /// Адрес проекта Supabase ZeroDB.

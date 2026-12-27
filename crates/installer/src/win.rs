@@ -64,7 +64,9 @@ pub fn create_shortcut(lnk: &Path, target: &Path, workdir: &Path) -> windows::co
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.SetPath(&HSTRING::from(target))?;
         link.SetWorkingDirectory(&HSTRING::from(workdir))?;
-        link.SetIconLocation(&HSTRING::from(target), 0)?;
+        // значок по номеру ресурса (-1), а не по порядку (0): под «exe,0» кеш Windows мог запомнить
+        // прежнюю иконку, и панель задач показывала её у запущенного с ярлыка окна
+        link.SetIconLocation(&HSTRING::from(target), -1)?;
         link.SetDescription(&HSTRING::from(format!("{APP_NAME} — музыкальный плеер")))?;
         let file: IPersistFile = link.cast()?;
         file.Save(&HSTRING::from(lnk), true)?;
@@ -97,6 +99,9 @@ pub fn remove_uninstall_entry(dir: &Path) {
 
 /// Тип файла ZeroDB для «Открыть с помощью» (HKCU\Software\Classes).
 const PROG_ID: &str = "ZeroDB.Audio";
+/// Ссылки на комнаты и запуск из Discord («Присоединиться», когда программа закрыта; число — ID приложения, как в
+/// `app-slint/src/discord.rs`).
+const URL_SCHEMES: &[&str] = &["zerodb", "discord-1579987821387718820"];
 const AUDIO_EXTS: &[&str] = &[
     "mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "aif", "aiff", "alac",
 ];
@@ -121,6 +126,13 @@ pub fn register_file_types(exe: &Path) -> io::Result<()> {
         types.set_value(format!(".{ext}"), &"")?;
         classes.create_subkey(format!(r".{ext}\OpenWithProgids"))?.0.set_value(PROG_ID, &"")?;
     }
+    for scheme in URL_SCHEMES {
+        let (key, _) = classes.create_subkey(scheme)?;
+        key.set_value("", &"URL:ZeroDB")?;
+        key.set_value("URL Protocol", &"")?;
+        key.create_subkey("DefaultIcon")?.0.set_value("", &icon)?;
+        key.create_subkey(r"shell\open\command")?.0.set_value("", &command)?;
+    }
     notify_assoc_changed();
     Ok(())
 }
@@ -132,6 +144,9 @@ pub fn unregister_file_types() {
         return;
     };
     let _ = classes.delete_subkey_all(PROG_ID);
+    for scheme in URL_SCHEMES {
+        let _ = classes.delete_subkey_all(scheme);
+    }
     let _ = classes.delete_subkey_all(format!(r"Applications\{EXE_NAME}"));
     for ext in AUDIO_EXTS {
         if let Ok(k) = classes.open_subkey_with_flags(format!(r".{ext}\OpenWithProgids"), winreg::enums::KEY_ALL_ACCESS) {
